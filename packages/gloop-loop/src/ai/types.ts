@@ -143,6 +143,13 @@ export interface AIProviderConfig {
   httpReferer?: string;
   /** Optional app name shown on OpenRouter dashboard */
   xTitle?: string;
+  /**
+   * Ask for token usage on streamed responses (`stream_options.include_usage`).
+   * Default: true.  Set false for an OpenAI-compatible server that answers
+   * with `usage: null` on every non-final chunk (OpenAI's own API does),
+   * which the SDK's chunk schema rejects — the stream would fail.
+   */
+  streamUsage?: boolean;
 }
 
 /** A value or a function that returns a value (resolved at query time). */

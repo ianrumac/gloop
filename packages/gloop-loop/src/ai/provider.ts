@@ -26,6 +26,7 @@ export class OpenRouterProvider implements AIProvider {
   private client: OpenRouter;
   private httpReferer?: string;
   private xTitle?: string;
+  private streamUsage: boolean;
 
   constructor(config: AIProviderConfig) {
     this.client = new OpenRouter({
@@ -38,6 +39,7 @@ export class OpenRouterProvider implements AIProvider {
     });
     this.httpReferer = config.httpReferer;
     this.xTitle = config.xTitle;
+    this.streamUsage = config.streamUsage ?? true;
   }
 
   async complete(config: AIRequestConfig): Promise<AIResponse> {
@@ -83,8 +85,9 @@ export class OpenRouterProvider implements AIProvider {
           ...buildChatParams(config),
           stream: true,
           // OpenRouter always reports usage; OpenAI-compatible servers only
-          // put it on the final chunk when asked.
-          streamOptions: { includeUsage: true },
+          // put it on the final chunk when asked.  `streamUsage: false`
+          // opts out, for servers whose `usage: null` chunks the SDK rejects.
+          ...(this.streamUsage && { streamOptions: { includeUsage: true } }),
         },
       },
       { signal: controller.signal },
