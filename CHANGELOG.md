@@ -18,6 +18,7 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 - **Token usage.** The TUI shows a dim `ctx 42.1k/200k (21%) · in 310k · out 12k` line (last request's context against the model's context window, session totals; restored on `--resume`). Headless `complete` / `usage` JSONL events and the final console line carry real totals instead of zeros. `runTaskSubagent` returns the child's `usage`.
 - TUI notices for LLM retries and automatic compaction; `--resume` starts with `resumed session <file>, N turns`.
 - Root `test`, `test:cli` and `typecheck` scripts. CI also typechecks and tests the CLI and runs gloop-effect's typecheck and tests; Bun is pinned to 1.4.4 in all workflows.
+- `GLOOP_STREAM_USAGE=0` stops gloop sending `stream_options.include_usage` (interactive, headless, `--task`), for OpenAI-compatible servers that answer it with `usage: null` chunks the SDK rejects.
 
 ### Fixed
 - **Long-running Bash is no longer reported as a failure.** A command still running after 60 s was shown to the model as `(exit code 1)`; it now sees that it is still running in the background, its PID, where its output keeps going, how to stop it, and the last lines of output.

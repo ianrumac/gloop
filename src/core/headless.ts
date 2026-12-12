@@ -34,6 +34,7 @@ import {
   inheritedFlags,
   loadSettings,
   missingApiKeyMessage,
+  providerEnvOptions,
   resolveCompactAt,
   ConfigError,
   type ResolvedSettings,
@@ -122,8 +123,7 @@ if (cause) debugLog("CAUSE", `${cause.agent} ${cause.eventId} ${cause.log ?? ""}
 
 const provider = new OpenRouterProvider({
   apiKey: process.env.OPENROUTER_API_KEY!,
-  // OPENROUTER_BASE_URL points gloop at any OpenAI-compatible endpoint.
-  ...(process.env.OPENROUTER_BASE_URL && { baseUrl: process.env.OPENROUTER_BASE_URL }),
+  ...providerEnvOptions(),
 });
 
 const agent: AgentLoop = await AgentLoop.resume({

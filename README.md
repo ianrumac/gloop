@@ -80,7 +80,7 @@ gloop graph # print the last session's turn graph as Mermaid
 gloop graph --html # write a self-contained interactive log viewer next to the log
 ```
 
-`OPENROUTER_API_KEY` must be set (gloop exits with a one-line hint if it isn't), unless `OPENROUTER_BASE_URL` points at another OpenAI-compatible endpoint. `gloop --help` lists everything.
+`OPENROUTER_API_KEY` must be set (gloop exits with a one-line hint if it isn't), unless `OPENROUTER_BASE_URL` points at another OpenAI-compatible endpoint. If streams from such an endpoint fail on `usage: null` chunks, set `GLOOP_STREAM_USAGE=0` (token totals then read 0). `gloop --help` lists everything.
 
 ### Options
 

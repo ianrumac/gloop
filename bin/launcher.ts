@@ -94,6 +94,9 @@ ENVIRONMENT
   OPENROUTER_API_KEY   Required (unless OPENROUTER_BASE_URL is set).
   OPENROUTER_BASE_URL  Optional.  Any OpenAI-compatible API root (a local
                        model, a proxy) — requests go to <url>/chat/completions.
+  GLOOP_STREAM_USAGE   Optional.  Set to 0 to stop asking for token usage on
+                       streamed responses, for a server whose streams fail
+                       when stream_options.include_usage is sent.
 
 EXAMPLES
   # Interactive session with the default model
