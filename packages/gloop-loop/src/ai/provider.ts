@@ -204,6 +204,9 @@ export class OpenRouterProvider implements AIProvider {
         }
       },
       async return() {
+        // The consumer stopped early (`break` out of `for await`): tear the
+        // request down, or the response body stays open and leaks.
+        if (!finalized) controller.abort();
         finalize();
         return { value: undefined as any, done: true };
       },

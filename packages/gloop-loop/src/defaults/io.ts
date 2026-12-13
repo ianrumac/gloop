@@ -15,6 +15,8 @@ const DEFAULT_TIMEOUT = 120_000; // 2 minutes
 // Hard memory safety cap per stream.  What the model sees is capped much
 // lower, centrally, by `maxToolOutputChars` (head + tail are kept there).
 const MAX_BUFFER = 10 * 1024 * 1024;
+// setTimeout fires at once (after a warning) for delays past 2^31-1 ms.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export function createNodeIO(): BuiltinIO {
   return {
@@ -67,15 +69,19 @@ export function createNodeIO(): BuiltinIO {
           }
         };
         // Hard memory cap — kill the command rather than buffer without bound.
-        const collect = (append: (d: string) => void) => (d: Buffer) => {
+        const collect = (append: (d: string) => void) => (d: string) => {
           if (stdout.length + stderr.length >= MAX_BUFFER) return;
-          append(String(d));
+          append(d);
           if (stdout.length + stderr.length >= MAX_BUFFER) {
             note = `\n[output exceeded ${MAX_BUFFER} characters — process killed]`;
             killTree();
             finish(1);
           }
         };
+        // Decode as a stream so a multi-byte character split across two
+        // chunks is not turned into replacement characters.
+        proc.stdout?.setEncoding("utf8");
+        proc.stderr?.setEncoding("utf8");
         proc.stdout?.on("data", collect((d) => { stdout += d; }));
         proc.stderr?.on("data", collect((d) => { stderr += d; }));
         proc.on("error", (err) => {
@@ -88,7 +94,7 @@ export function createNodeIO(): BuiltinIO {
         const timer = setTimeout(() => {
           killTree();
           finish(124, true);
-        }, timeout);
+        }, Math.min(timeout, MAX_TIMER_MS));
         const onAbort = () => {
           note = `${stderr ? "\n" : ""}[interrupted — process killed]`;
           killTree();

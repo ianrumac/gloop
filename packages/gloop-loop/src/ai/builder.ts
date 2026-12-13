@@ -302,23 +302,28 @@ export class AIConversation {
     // Wrap the text stream to capture content for conversation history
     const self = this;
     let fullContent = "";
+    let recorded = false;
+    // Record the reply once, however the stream ends (done, then a cleanup
+    // `return()`, must not push it twice).
+    const record = () => {
+      if (recorded) return;
+      recorded = true;
+      if (fullContent) self.history.push({ role: "assistant", content: fullContent });
+    };
     const wrappedTextStream: AsyncIterableIterator<string> = {
       [Symbol.asyncIterator]() { return this; },
       async next() {
+        if (recorded) return { done: true, value: undefined };
         const { done, value } = await result.textStream.next();
         if (done) {
-          if (fullContent) {
-            self.history.push({ role: "assistant", content: fullContent });
-          }
+          record();
           return { done: true, value: undefined };
         }
         fullContent += value;
         return { done: false, value };
       },
       async return(v?: unknown) {
-        if (fullContent) {
-          self.history.push({ role: "assistant", content: fullContent });
-        }
+        record();
         return result.textStream.return?.(v) ?? { done: true, value: undefined };
       },
     };

@@ -27,7 +27,7 @@
  */
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { resolve as resolvePath } from "node:path";
 
 // ============================================================================
 // Config
@@ -73,11 +73,11 @@ function resolve(opts: FileMemoryOptions = {}): ResolvedConfig {
 // ============================================================================
 
 function getPath(cfg: ResolvedConfig): string {
-  return join(process.cwd(), cfg.dir, cfg.file);
+  return resolvePath(cfg.dir, cfg.file);
 }
 
 async function ensureDir(cfg: ResolvedConfig): Promise<void> {
-  await mkdir(join(process.cwd(), cfg.dir), { recursive: true });
+  await mkdir(resolvePath(cfg.dir), { recursive: true });
 }
 
 async function readFileSafe(cfg: ResolvedConfig): Promise<string> {
@@ -101,7 +101,27 @@ function compactEntry(content: string, maxLen: number): string {
   return `${prefix}${singleLine.slice(0, Math.max(0, remaining)).trimEnd()}…`;
 }
 
-async function append(content: string, cfg: ResolvedConfig): Promise<void> {
+// remember / forget are read-modify-write: run them one at a time per file,
+// or concurrent calls (e.g. several Remember tool calls) lose entries.
+const writeQueues = new Map<string, Promise<void>>();
+function serialized(cfg: ResolvedConfig, op: () => Promise<void>): Promise<void> {
+  const key = getPath(cfg);
+  const run = (writeQueues.get(key) ?? Promise.resolve()).then(op);
+  const tail = run.catch(() => {});
+  writeQueues.set(key, tail);
+  tail.then(() => { if (writeQueues.get(key) === tail) writeQueues.delete(key); });
+  return run;
+}
+
+function append(content: string, cfg: ResolvedConfig): Promise<void> {
+  return serialized(cfg, () => appendNow(content, cfg));
+}
+
+function remove(content: string, cfg: ResolvedConfig): Promise<void> {
+  return serialized(cfg, () => removeNow(content, cfg));
+}
+
+async function appendNow(content: string, cfg: ResolvedConfig): Promise<void> {
   const normalized = compactEntry(content, cfg.maxEntryLength);
   if (!normalized) return;
   await ensureDir(cfg);
@@ -110,7 +130,7 @@ async function append(content: string, cfg: ResolvedConfig): Promise<void> {
   await writeFile(getPath(cfg), newContent, "utf-8");
 }
 
-async function remove(content: string, cfg: ResolvedConfig): Promise<void> {
+async function removeNow(content: string, cfg: ResolvedConfig): Promise<void> {
   const existing = await readFileSafe(cfg);
   if (!existing) return;
 
