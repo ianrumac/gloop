@@ -346,6 +346,12 @@ describe("runTaskSubagent", () => {
     expect(opts.classifySpawn({ name: "Bash", args: { command: 'gloop --task "x" --max-iterations 3' } })).toBe("x");
   });
 
+  test("taskSpawnOptions: a Subagent tool call is a spawn", () => {
+    const opts = taskSpawnOptions({ model: "parent/model", cwd: "/", parentLog: "/p.jsonl", inheritFlags: {}, timeoutMs: 0 });
+    expect(opts.classifySpawn({ name: "Subagent", args: { task: " count the files " } })).toBe("count the files");
+    expect(opts.classifySpawn({ name: "Subagent", args: { task: "  " } })).toBeNull();
+  });
+
   test("childInheritFlags: the resolved context window goes to a child on the same model only", () => {
     const parent = { model: "a/m", inheritFlags: { retries: "2" }, contextWindow: 200_000 };
     expect(childInheritFlags(parent, "a/m")).toEqual({ retries: "2", contextWindow: "200000" });

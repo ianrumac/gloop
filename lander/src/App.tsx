@@ -23,16 +23,16 @@ function step(world: World, form: Form): Form {
 `;
 
 const models = [
-  "arcee-ai/trinity-large-preview:free",
-  "minimax/minimax-m2.5",
-  "google/gemini-3-flash-preview",
-  "deepseek/deepseek-v3.2",
-  "stepfun/step-3.5-flash:free",
-  "anthropic/claude-opus-4.6",
-  "anthropic/claude-sonnet-4.6",
-  "moonshotai/kimi-k2.5",
-  "x-ai/grok-4.1-fast",
-  "google/gemini-2.5-flash",
+  "anthropic/claude-opus-5.5",
+  "anthropic/claude-sonnet-5.5",
+  "openai/gpt-6-luna",
+  "google/gemini-4-hydrogen",
+  "x-ai/grok-4.7",
+  "moonshotai/kimi-k3.1-pro",
+  "deepseek/deepseek-v4.1-flash",
+  "z-ai/glm-5.4",
+  "minimax/minimax-m4",
+  "qwen/qwen4-max",
 ];
 
 function buildLoopExample(model: string) {

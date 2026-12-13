@@ -18,7 +18,7 @@ import { AgentLoop, OpenRouterProvider } from "@hypen-space/gloop-loop";
 
 const agent = new AgentLoop({
   provider: new OpenRouterProvider({ apiKey: process.env.OPENROUTER_API_KEY! }),
-  model: "anthropic/claude-sonnet-4.5",
+  model: "anthropic/claude-sonnet-5.5",
   system: "You are a deploy bot. Use the tools to help the user.",
 
   tools: [
@@ -543,6 +543,76 @@ agent.addTool({
 
 If the model sends arguments that are not valid JSON (typically a response cut off by `max_tokens`), the tool is **not** run; the model gets a failed result saying so (and that the response was truncated, when it was).
 
+### Code mode — tools and skills as an SDK
+
+With `codeMode: true` the model no longer gets a function per tool. It gets one tool, `RunCode`, whose description carries TypeScript declarations generated from your tools and skills, and it writes code against them:
+
+```ts
+const agent = new AgentLoop({ provider, model, codeMode: true, skills });
+
+// what the model can now send as one tool call:
+//   const files = (await shell.run("git ls-files '*.ts'")).split("\n");
+//   const todos = [];
+//   for (const f of files) {
+//     const text = await fs.read(f);
+//     if (text.includes("TODO")) todos.push(f);
+//   }
+//   return todos;
+```
+
+One model call does what would otherwise be a round trip per file, and only the returned value lands in the context.
+
+**Where a tool lands.** `ToolDefinition.sdk` is its path, `"object.method"`; tools without one go under `tools.<Name>`. The built-ins are `fs.read` / `fs.write` / `fs.patch`, `shell.run`, `user.ask`, `memory.remember` / `memory.forget`, `context.manage`.
+
+```ts
+const deployTool: ToolDefinition = {
+  name: "Deploy",
+  sdk: "deploy.run",          // → await deploy.run("api", "prod")
+  description: "Deploy a service",
+  arguments: [
+    { name: "service", description: "Service name" },
+    { name: "env", description: "Target environment", optional: true },
+    { name: "replicas", description: "Instance count", optional: true, type: "number" },
+  ],
+  returns: "{ url: string; version: number }",   // what code gets back
+  execute: async (args, ctx) => {
+    const { url, version } = await deployService(args.service, args.env);
+    ctx?.setData?.({ url, version });             // the structured value, for code
+    return `deployed ${args.service} v${version} at ${url}`;   // the text, for native mode / logs / UI
+  },
+};
+```
+
+The model reads this (`agent.sdk().declarations`, also what `/tools` prints in code mode):
+
+```ts
+declare const deploy: {
+  /**
+   * Deploy a service
+   * @param service Service name
+   * @param env Target environment
+   * @param replicas Instance count
+   */
+  run(service: string, env?: string, replicas?: number): Promise<{ url: string; version: number }>;
+};
+```
+
+- **Calls.** Up to three arguments are positional (in declared order); more become one named-args object. Either form is accepted at run time, non-string values are coerced (objects as JSON), and a wrong call fails with the usage: `Missing required argument "service" — usage: deploy.run(service, env?, replicas?)`.
+- **Structured results.** A method resolves to the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); a tool that attaches nothing resolves to its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut }` (a non-zero exit is a result, not an error), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
+- **Failures.** A failing tool throws `ToolError` (`.tool`, `.output`), so code can `try/catch`; uncaught, the run fails and the model sees the error after anything it logged.
+- **Skills** are objects: `skills.deployApp` has `name`, `description`, `dir` and `load(args?)`, which returns the `SKILL.md` body with `$ARGUMENTS` filled in. (`skills["deploy-app"]` works too; `InvokeSkill` is left out of the SDK.)
+- **`state`** is an object that persists between runs for the life of the agent (in memory — not restored by `resume`). `console.log` output is returned ahead of the return value.
+- **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); leading `import … from` statements become dynamic imports and `require` exists on Node / Bun; `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
+- **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Calls are run one at a time, so `Promise.all` is fine but not parallel. A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
+- **Output cap.** Results handed to code are not capped — only what the run returns is (`maxToolOutputChars`).
+- `CompleteTask` stays a native function call. The SDK is rebuilt on every model call, so `addTool` / `setTools` show up immediately. A tool registered while code is running (a reload) is callable later in the same run as `tools.<Name>` — every tool is reachable there by its registered name, whatever its `sdk` path.
+
+Options (`codeMode: { … }`): `toolName` (default `"RunCode"`), `nativeTools` (default `["CompleteTask"]`), `exclude` (default `["InvokeSkill"]`), `globals` (extra objects in scope) and `guide` (text appended to the tool description — describe your `globals` there).
+
+The code runs **in-process**, as the body of an async function (TypeScript is stripped on Bun; elsewhere write JavaScript). It is not a sandbox: it can do what your process can, and a synchronous infinite loop cannot be interrupted. Use it with tools you would hand the model anyway.
+
+The pieces are exported for hosts that want them without the loop: `buildSdk(tools, skills)` → `{ declarations, bind(invoke) }`, and `runCode(code, globals)`.
+
 ### Common one-liners
 
 | I want to… | Code |
@@ -682,10 +752,11 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 | Option | Default | Purpose |
 |---|---|---|
 | `provider` | **required** | `AIProvider` (e.g. `new OpenRouterProvider({apiKey})`) |
-| `model` | **required** | Model id (e.g. `"anthropic/claude-sonnet-4.5"`) |
+| `model` | **required** | Model id (e.g. `"anthropic/claude-sonnet-5.5"`) |
 | `system` | — | Initial system prompt |
 | `skills` | — | `Skill[]` — merged into system prompt; powers `/…` parsing and should pair with `createInvokeSkillTool` if you want **`InvokeSkill`** |
 | `tools` | `primitiveTools()` | Tool set |
+| `codeMode` | off | `true` or `CodeModeConfig` — one `RunCode` tool and an SDK generated from tools + skills instead of a function per tool (see "Code mode") |
 | `io` | `createNodeIO()` | Custom fs/shell adapter for `primitiveTools()` |
 | `confirm` | emit `confirm_request` event | Direct answer to a permission prompt |
 | `ask` | emit `ask_request` event | Direct answer to a free-form question |

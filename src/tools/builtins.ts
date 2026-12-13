@@ -32,6 +32,7 @@ const BUILTIN_NAMES = new Set([
   "Remember",
   "Forget",
   "InvokeSkill",
+  "Subagent",
 ]);
 const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
 
@@ -89,10 +90,30 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   const invokeSkill = createInvokeSkillTool(options.skills ?? []);
   if (invokeSkill) registry.register(invokeSkill);
 
+  // Gloop-specific: Subagent.  The loop's `classifySpawn` (taskSpawnOptions)
+  // turns a call into a linked `gloop --task` child, so `execute` only runs
+  // in a host that did not wire spawning.
+  registry.register({
+    name: "Subagent",
+    sdk: "agents.run",
+    description:
+      "Hand a self-contained task to a fresh gloop subagent and wait for its summary. Use it for long or separable work (explore, refactor, plan). The subagent starts with no knowledge of this conversation — put everything it needs in the task.",
+    arguments: [
+      { name: "task", description: "What the subagent should do, with all the context it needs" },
+      { name: "model", description: "Model id for the subagent. Default: the current model.", optional: true },
+    ],
+    // The engine attaches the spawn result; a failed subagent is a failed call.
+    returns: "{ summary: string; exitCode: number; log?: string }",
+    execute: async () => {
+      throw new Error("Subagents are not available in this session.");
+    },
+  });
+
   // Gloop-specific: Reboot tool (only in clone mode)
   if (options.clone) {
     registry.register({
       name: "Reboot",
+      sdk: "gloop.reboot",
       description:
         "Save the current conversation history, restart with fresh code, and resume where you left off. Use this after modifying the agent's own codebase so changes take effect.",
       arguments: [
@@ -107,9 +128,11 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   // Gloop-specific: Reload custom tools from .gloop/tools/
   registry.register({
     name: "Reload",
+    sdk: "gloop.reload",
     description: "Reload custom tools from .gloop/tools/ directory",
     arguments: [],
-    execute: async () => {
+    returns: "{ loaded: number; tools: string[]; errors: string[] }",
+    execute: async (_args, ctx) => {
       // Remove all non-builtin tools
       for (const name of registry.names()) {
         if (!BUILTIN_NAMES.has(name)) {
@@ -161,6 +184,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       if (errors.length) {
         result += `\nErrors:\n${errors.map((e) => `  - ${e}`).join("\n")}`;
       }
+      ctx?.setData?.({ loaded, tools: registry.names(), errors });
       return result;
     },
   });

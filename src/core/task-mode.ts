@@ -481,8 +481,11 @@ export function childInheritFlags(parent: Pick<TaskSpawnParent, "model" | "inher
   return flags;
 }
 
+/** The tool that starts a subagent — see `taskSpawnOptions` and src/tools/builtins.ts. */
+export const SUBAGENT_TOOL_NAME = "Subagent";
+
 /**
- * `classifySpawn` + `spawn` for an `AgentLoop`: a Bash call that is exactly
+ * `classifySpawn` + `spawn` for an `AgentLoop`: a `Subagent` tool call, or a Bash call that is exactly
  * `gloop --task "…" [flags]` runs as a linked subagent.  The engine hands
  * `spawn` only the task text, so the parsed request (model, provider,
  * setting flags) is remembered by task between the two calls.
@@ -494,8 +497,12 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
   const requests = new Map<string, TaskRequest>();
   return {
     classifySpawn: (call) => {
-      if (call.name !== "Bash") return null;
-      const req = parseGloopTaskBashCommand(call.args.command ?? "");
+      // The Subagent tool is a spawn by definition; a Bash call only when it
+      // is exactly one `gloop --task …` invocation.
+      const req: TaskRequest | null =
+        call.name === SUBAGENT_TOOL_NAME
+          ? (call.args.task?.trim() ? { task: call.args.task.trim(), ...(call.args.model?.trim() && { model: call.args.model.trim() }) } : null)
+          : call.name === "Bash" ? parseGloopTaskBashCommand(call.args.command ?? "") : null;
       if (!req) return null;
       requests.set(req.task, req);
       return req.task;

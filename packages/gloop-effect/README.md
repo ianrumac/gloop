@@ -62,7 +62,7 @@ const deploy: Tool<never> = {
 
 const program = Effect.gen(function* () {
   const agent = yield* Agent.make({
-    model: "anthropic/claude-sonnet-4.5",
+    model: "anthropic/claude-sonnet-5.5",
     system: "You are a deploy bot. Use the tools to help the user.",
     tools: [listEnvs, getStatus, deploy],
     // Auto-approve every confirm. For a TUI, omit this and listen for

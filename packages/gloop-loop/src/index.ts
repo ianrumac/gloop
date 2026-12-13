@@ -245,6 +245,31 @@ export {
   keepLastTurns,
 } from "./context.js";
 
+// --- Code mode: tools and skills as an SDK the model programs against ---
+export {
+  buildSdk,
+  ToolError,
+  runCode,
+  formatValue,
+  supportsTypeScript,
+  resolveCodeMode,
+  codeModeSdk,
+  codeToolJson,
+  runCodeForHost,
+  CodeRunError,
+  DEFAULT_CODE_TOOL_NAME,
+} from "./codemode/index.js";
+export type {
+  Sdk,
+  SdkMethod,
+  SdkInvoke,
+  BuildSdkOptions,
+  RunCodeResult,
+  CodeModeConfig,
+  ResolvedCodeMode,
+  CodeToolHost,
+} from "./codemode/index.js";
+
 // --- AgentLoop: high-level actor-style entry point ---
 export { AgentLoop } from "./agent.js";
 export type { AgentLoopOptions, ContextOptions, HydrateOptions } from "./agent.js";

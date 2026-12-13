@@ -106,7 +106,7 @@ debugLog("CONFIG", `compactAtTokens ${JSON.stringify(compactAt.tokens)}`);
 const skills = await discoverSkills(process.cwd());
 
 // Build system prompt
-let systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput });
+let systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput, codeMode: settings.toolMode === "code" });
 debugLog("SYSTEM", systemPrompt);
 
 // Which event log is this session?  A reboot pointer wins, then --resume,
@@ -179,7 +179,7 @@ const agent: AgentLoop = await AgentLoop.resume({
   },
 
   refreshSystem: async () => {
-    systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput });
+    systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput, codeMode: settings.toolMode === "code" });
     debugLog("SYSTEM", "System prompt refreshed");
     return systemPrompt;
   },

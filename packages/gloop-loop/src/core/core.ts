@@ -43,6 +43,15 @@ import type {
   SpawnContext,
 } from "../interceptors.js";
 import { chainBoundary } from "../interceptors.js";
+import type { ToolDefinition } from "../tools/types.js";
+import type { CodeModeConfig, ResolvedCodeMode } from "../codemode/index.js";
+import {
+  CodeRunError,
+  codeModeSdk,
+  codeToolJson,
+  resolveCodeMode,
+  runCodeForHost,
+} from "../codemode/index.js";
 
 // ============================================================================
 // FORMS — The S-expressions of our agent loop
@@ -185,6 +194,10 @@ export interface World {
    * re-run every iteration.  Undefined means armed.
    */
   compactArmed?: boolean;
+  /** Code mode: the `state` object that persists between code runs. */
+  codeState?: Record<string, unknown>;
+  /** Code mode: a `Reload` ran inside a code run — refresh the system prompt after the batch. */
+  refreshPending?: boolean;
 }
 
 export { AbortError, raceAbort };
@@ -377,6 +390,15 @@ export interface LoopConfig {
    * `retry.tool` retries tools that declare `retryable: true`.  Off by default.
    */
   retry?: RetryConfig;
+
+  /**
+   * Code mode: offer the model one code tool (`RunCode`) instead of a
+   * function per tool.  Its description carries an SDK generated from the
+   * registry and `skills`; the code it sends calls tools as methods
+   * (`await fs.read(path)`), each through the normal tool boundary.
+   * `true` uses the defaults — see `CodeModeConfig`.
+   */
+  codeMode?: boolean | CodeModeConfig;
 }
 
 /** Thrown when a turn exceeds `LoopConfig.maxIterations` LLM calls. */
@@ -708,7 +730,8 @@ async function evalThink(
   const idleMs = config?.llmIdleTimeoutMs ?? 120_000;
 
   // Set tools on the conversation for this request
-  const jsonTools = world.registry.toJsonTools();
+  const codeMode = resolveCodeMode(config?.codeMode);
+  const jsonTools = codeMode ? codeModeJsonTools(world, config, codeMode) : world.registry.toJsonTools();
   world.convo.setJsonTools(jsonTools);
 
   // The user turn is written to history HERE (paired with a `user_message`
@@ -862,7 +885,9 @@ async function evalThink(
     const truncated = llmResult.finishReason === "length";
     const toolCalls = jsonToolCallsToToolCalls(
       [...llmResult.toolCalls],
-      world.registry,
+      codeMode
+        ? { get: (name) => (name === codeMode.toolName ? codeToolShape(codeMode) : world.registry.get(name)) }
+        : world.registry,
     ).map((c) =>
       truncated && c.parseError !== undefined
         ? { ...c, parseError: `${c.parseError}; the response hit the max_tokens limit, so the arguments were probably cut off — split large content into smaller calls` }
@@ -1081,12 +1106,64 @@ async function withToolEvents(
   }
 }
 
+// ---- Code mode --------------------------------------------------------------
+
+/** The code tool's argument shape, for parsing the model's call. */
+function codeToolShape(mode: ResolvedCodeMode): ToolDefinition {
+  return {
+    name: mode.toolName,
+    description: "Run code against the session's SDK",
+    arguments: [{ name: "code", description: "The function body to run" }],
+    execute: async () => "",
+  };
+}
+
+/** What the model is offered in code mode: the code tool plus the tools kept native. */
+function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: ResolvedCodeMode) {
+  const sdk = codeModeSdk(world.registry.getAll(), config?.skills ?? [], mode);
+  const native = world.registry
+    .toJsonTools()
+    .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
+  return [codeToolJson(sdk, mode, native.map((t) => t.function.name)), ...native];
+}
+
+/**
+ * The code tool for this turn.  Tool methods the code calls come back
+ * through `invokeOne` (nested), so they get permission prompts,
+ * interceptors, events and spawn classification like any other call.
+ */
+function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mode: ResolvedCodeMode): ToolDefinition {
+  return {
+    ...codeToolShape(mode),
+    execute: async (args) => {
+      const r = await runCodeForHost(
+        args.code ?? "",
+        {
+          tools: () => world.registry.getAll(),
+          skills: () => config?.skills ?? [],
+          state: (world.codeState ??= {}),
+          invoke: async (name, toolArgs) => {
+            if (world.signal?.aborted) throw new AbortError();
+            if (name === "Reload") world.refreshPending = true;
+            return invokeOne({ name, args: toolArgs }, world, fx, config, true);
+          },
+        },
+        mode,
+      );
+      if (!r.ok) throw new CodeRunError(r.output, r.error);
+      return r.output;
+    },
+  };
+}
+
 /** Execute one tool call and produce its result (never throws for ordinary tool failures). */
 async function invokeOne(
   call: ToolCall,
   world: World,
   fx: Effects,
   config?: LoopConfig,
+  /** Set for a call made from inside a code run. */
+  nested = false,
 ): Promise<ToolResult> {
   const ok = (output: string): ToolResult => ({ name: call.name, output, success: true, id: call.id });
   const fail = (output: string): ToolResult => ({ name: call.name, output, success: false, id: call.id });
@@ -1108,7 +1185,7 @@ async function invokeOne(
     return withToolEvents(fx, call, `spawn: ${spawnTask.substring(0, 50)}`, async () => {
       const r = await runSpawn(world, fx, spawnTask);
       const result = spawnToToolResult(r);
-      return { result: { ...result, name: call.name, id: call.id }, done: r.success ? "ok" : result.output };
+      return { result: { ...result, name: call.name, id: call.id, ...(r.success && { data: r }) }, done: r.success ? "ok" : result.output };
     });
   }
 
@@ -1117,7 +1194,7 @@ async function invokeOne(
     const question = call.args.question ?? "What would you like to do?";
     return withToolEvents(fx, call, question.substring(0, 60), async () => {
       const answer = await runAsk(world, fx, question);
-      return { result: ok(`User answered: ${answer}`), done: "answered" };
+      return { result: { ...ok(`User answered: ${answer}`), data: answer }, done: "answered" };
     });
   }
 
@@ -1160,8 +1237,12 @@ async function invokeOne(
     .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
     .join(", ");
 
-  // Resolve the tool early so askPermission is available
-  const tool = world.registry.get(call.name);
+  // Resolve the tool early so askPermission is available.  In code mode the
+  // code tool is synthesised here — it is not in the registry.
+  const codeMode = nested ? null : resolveCodeMode(config?.codeMode);
+  const tool = codeMode && call.name === codeMode.toolName
+    ? codeTool(world, fx, config, codeMode)
+    : world.registry.get(call.name);
   if (!tool) {
     return withToolEvents(fx, call, preview, async () => ({ result: fail(`Unknown tool: ${call.name}`) }));
   }
@@ -1187,7 +1268,9 @@ async function invokeOne(
     }
   }
 
-  const cap = tool.maxOutputChars ?? config?.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
+  // A result handed to code is data for the program, not context for the
+  // model — only what the code run itself returns is capped.
+  const cap = nested ? 0 : tool.maxOutputChars ?? config?.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
 
   return withToolEvents(fx, call, preview, () => withWorldSpan(
     world,
@@ -1217,6 +1300,8 @@ async function invokeOne(
                   !mustPropagate(err, config) && (configured.retryIf ?? defaultRetryIf)(err, attempt),
               }
             : undefined;
+          // What the tool attached with `ctx.setData` on its last attempt.
+          let data: unknown;
           try {
             // Race against the turn's signal so an interrupt unwinds
             // promptly even for a tool that ignores `ctx.signal`.
@@ -1224,7 +1309,13 @@ async function invokeOne(
               world.signal,
               withRetry(
                 policy,
-                () => resolved.execute(innerCtx.args, { signal: world.signal }),
+                () => {
+                  data = undefined;
+                  return resolved.execute(innerCtx.args, {
+                    signal: world.signal,
+                    setData: (value) => { data = value; },
+                  });
+                },
                 {
                   signal: world.signal,
                   onRetry: (info) =>
@@ -1240,7 +1331,7 @@ async function invokeOne(
                 },
               ),
             );
-            return { success: true, output };
+            return { success: true, output, ...(data !== undefined && { data }) };
           } catch (err) {
             // Interrupts and fatal errors (e.g. a Reboot signal) unwind the turn.
             if (mustPropagate(err, config)) throw err;
@@ -1260,7 +1351,13 @@ async function invokeOne(
         span.recordException(result.error);
       }
       return {
-        result: { name: call.name, output, success: result.success, id: call.id },
+        result: {
+          name: call.name,
+          output,
+          success: result.success,
+          id: call.id,
+          ...(result.success && result.data !== undefined && { data: result.data }),
+        },
         done: result.success ? "ok" : output,
       };
     },
@@ -1307,7 +1404,8 @@ async function evalInvoke(
   recordNativeToolMessages(world, fx, results);
 
   // Refresh system prompt if Reload was called
-  if (hasReload) {
+  if (hasReload || world.refreshPending) {
+    world.refreshPending = false;
     await fx.refreshSystem();
   }
 
