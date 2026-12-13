@@ -14,7 +14,7 @@
  * catalogue, in the voice panel.
  */
 
-import { pcm16ToWav, type AudioIO, type Recording } from "./audio.js";
+import { pcm16ToWav, recordFromDevice, type AudioIO, type DeviceMic, type Recording } from "./audio.js";
 import { FALLBACK_CATALOG, type VoiceApi, type VoiceCatalog, type VoiceModel } from "./voice-api.js";
 import type { Store } from "./store.js";
 
@@ -94,6 +94,12 @@ export interface VoiceOptions {
   api: VoiceApi;
   audio: AudioIO;
   settings?: Partial<VoiceSettings>;
+  /**
+   * Record through the acting client's microphone when it has one.
+   * Default true; false always uses `audio` (the demo, which must not
+   * open a real microphone).
+   */
+  clientMic?: boolean;
   /** Hand a transcribed request to the agent, as if typed and sent. */
   send(text: string): void;
   saveSettings(settings: VoiceSettings): void;
@@ -228,24 +234,38 @@ export class Voice {
   // ── Microphone ─────────────────────────────────────────────────────
 
   /** Start recording for `purpose`, or finish the recording under way. */
-  async toggle(purpose: "dictate" | "talk"): Promise<void> {
+  /**
+   * `device` is the acting client's device plane (`context.device`): its own
+   * microphone is used when it offers one, else the system recorder.
+   */
+  async toggle(purpose: "dictate" | "talk", device?: DeviceMic): Promise<void> {
     if (this.recording) {
       // Whichever control ends it, the recording is used for what it was started for.
       await this.finish(this.v.recording || purpose);
       return;
     }
-    const problem = this.o.audio.recordProblem();
-    if (problem) {
-      this.o.store.push("error", `Can't record: ${problem}.`);
-      return;
-    }
     this.stopSpeaking();
+    let recording: Recording | null = null;
     try {
-      this.recording = this.o.audio.record();
+      recording = this.o.clientMic === false ? null : recordFromDevice(device);
+      if (!recording) {
+        const problem = this.o.audio.recordProblem();
+        if (problem) {
+          this.o.store.push("error", `Can't record: ${problem}.`);
+          return;
+        }
+        recording = this.o.audio.record();
+      }
     } catch (err) {
       this.o.store.push("error", `Can't record: ${err instanceof Error ? err.message : err}`);
       return;
     }
+    this.recording = recording;
+    // Stop pressed on the client's indicator (or a microphone that never
+    // started) finishes the recording just as the second key press does.
+    void recording.ended?.then(() => {
+      if (this.recording === recording) void this.finish(this.v.recording || purpose);
+    });
     this.set({ recording: purpose, status: purpose === "dictate" ? "listening — press again to finish" : "listening — press again to send" });
   }
 

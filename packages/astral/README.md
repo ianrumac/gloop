@@ -92,8 +92,7 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 
 ## Voice
 
-Speech models come from OpenRouter; microphone and speaker are the machine's
-own (the server runs locally, so audio is done there for every client).
+Speech models come from OpenRouter.
 
 - **Dictate** (`Cmd/Ctrl+D` in the native window, or the button): record,
   transcribe, and the text lands in the composer. Press again to finish.
@@ -113,11 +112,19 @@ own (the server runs locally, so audio is done there for every client).
 
 ![The voice panel in the native window with a model dropdown open](docs/voice.png)
 
-Recording and playback use a command-line tool found on the PATH: `rec`
-(sox), `pw-record`, `parecord`, `arecord` or `ffmpeg` to record; `afplay`,
-`ffplay`, `mpv`, `play` and others to play. `ASTRAL_RECORD_CMD` /
-`ASTRAL_PLAY_CMD` override the choice. macOS can play out of the box but
-needs sox or ffmpeg to record.
+The **microphone** is the window's own. The native app records through
+Hypen's `mic.record` (built into the binary, no extra tools) and streams the
+audio to the server, with the renderer's recording indicator and Stop button
+showing for as long as it runs. Hypen normally asks for consent on every
+recording; the Astral window pre-grants it, because it is the front end of its
+own local server — the operating system's microphone permission still applies,
+and the pre-grant only holds for a loopback server. A client with no
+microphone of its own (the web client) falls back to a command-line recorder
+on the server's machine: `rec` (sox), `pw-record`, `parecord`, `arecord` or
+`ffmpeg`, or `ASTRAL_RECORD_CMD`. `ASTRAL_CLIENT_MIC=0` forces that fallback.
+
+**Playback** is a command-line player on the server's machine: `afplay`
+(built into macOS), `ffplay`, `mpv`, `play` and others, or `ASTRAL_PLAY_CMD`.
 
 Untested against real hardware and real speech models: the request and
 response shapes follow OpenRouter's documentation and are covered by tests
@@ -157,7 +164,9 @@ mounting after a live reload, clicks inside apps, pin to stage, `ui.reshape`
 and `ui.setTheme`. Known gaps:
 
 - The renderer comes from a branch of the Hypen repository (it carries the
-  `.onKey` support the composer needs); pin a release once that has merged.
+  `.onKey`, app-font and microphone pre-grant support Astral needs); pin a
+  release once that has merged.
+- Building on Linux needs `libasound2-dev` and `pkg-config` (the microphone).
 - The compiled `astral-server` does not serve the web client (the bundle is
   built from `@hypen-space/web` on disk); the native window does not need it.
 - macOS and Windows builds are untried.

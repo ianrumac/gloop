@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use hypen_renderer_desktop::{DesktopApp, Shortcut};
+use hypen_renderer_desktop::{DesktopApp, DeviceConfig, RemoteOptions, Shortcut};
 
 const HELP: &str = "astral — a canvas for the agent
 
@@ -83,11 +83,24 @@ fn main() -> ExitCode {
             None,
         )
         .shortcut(Shortcut::plain("Escape"), "voiceStop", None)
-        .connect(url, "App")
+        .connect_with(url, "App", RemoteOptions::default().device(Some(microphone())))
         .run();
 
     drop(server);
     ExitCode::SUCCESS
+}
+
+/// The one device capability Astral uses: the microphone, for dictation.
+///
+/// This window is Astral's own front end to its own local server, so the
+/// renderer's per-use consent dialog ("ws://127.0.0.1 wants to record…")
+/// is pre-granted. The OS permission prompt and the recording indicator
+/// with its Stop button still appear, and the grant only holds for a
+/// loopback server — `--connect` to another machine is prompted as usual.
+fn microphone() -> DeviceConfig {
+    DeviceConfig::native()
+        .capabilities(&["mic.record"])
+        .pregrant(&["mic.record"])
 }
 
 fn value_of(args: &[String], flag: &str) -> Option<String> {

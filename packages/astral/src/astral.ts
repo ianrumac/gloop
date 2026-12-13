@@ -40,8 +40,10 @@ export interface AstralOptions {
   resetShell?: boolean;
   /** Speech models.  Without it the voice controls report that voice is not set up. */
   voiceApi?: VoiceApi;
-  /** Microphone and speaker.  Default: the system's command-line recorder and player. */
+  /** Speaker, and the microphone for clients that have none of their own.  Default: system commands. */
   audio?: AudioIO;
+  /** Use the client's microphone (Hypen `mic.record`) when it offers one.  Default true. */
+  clientMic?: boolean;
   /** Continue a conversation: `true` for the most recent, or its id. */
   resume?: boolean | string;
 }
@@ -229,6 +231,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
         api: options.voiceApi,
         audio: options.audio ?? new CommandAudio(),
         settings: voiceSettings,
+        clientMic: options.clientMic,
         send,
         saveSettings: (settings) => writeFileSync(voiceFile, JSON.stringify(settings, null, 2) + "\n"),
       })
@@ -252,8 +255,8 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       send(text);
     })
     .onAction("stop", () => { agent.interrupt(); voice?.stopSpeaking(); })
-    .onAction("dictate", () => (voice ? voice.toggle("dictate") : noVoice()))
-    .onAction("talk", () => (voice ? voice.toggle("talk") : noVoice()))
+    .onAction("dictate", ({ context }) => (voice ? voice.toggle("dictate", context?.device) : noVoice()))
+    .onAction("talk", ({ context }) => (voice ? voice.toggle("talk", context?.device) : noVoice()))
     .onAction("voicePanel", () => (voice ? voice.togglePanel() : noVoice()))
     .onAction("voiceSpeak", () => { voice?.toggleSpeak(); })
     .onAction("voiceStop", () => { voice?.stopSpeaking(); })

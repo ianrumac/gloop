@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CommandAudio, pcm16ToWav, type AudioIO, type Recording } from "../src/audio.js";
+import { CommandAudio, pcm16ToWav, recordFromDevice, type AudioIO, type DeviceMic, type Recording } from "../src/audio.js";
 import { OpenRouterVoice, readSpokenStream, FALLBACK_CATALOG, type VoiceApi } from "../src/voice-api.js";
 import { Voice, speakable } from "../src/voice.js";
 import { Store, type AstralState } from "../src/store.js";
@@ -137,6 +137,58 @@ describe("audio", () => {
   });
 });
 
+/** A client microphone: feeds chunks, settles on cancel or when told to. */
+function fakeDevice(supported = true) {
+  let onData: (c: Uint8Array) => void = () => {};
+  let settle: (r: any) => void = () => {};
+  const calls: string[] = [];
+  const device: DeviceMic = {
+    supports: (c) => supported && c === "mic.record",
+    mic: {
+      record: (params, cb) => {
+        calls.push(`record:${params.sampleRate}:${params.format}`);
+        onData = cb;
+        const settled = new Promise<any>((r) => { settle = r; });
+        return { settled, cancel: () => { calls.push("cancel"); settle({ ok: false, error: { code: "cancelled" } }); } };
+      },
+    },
+  };
+  return {
+    device, calls,
+    feed: (bytes: number[]) => onData(new Uint8Array(bytes)),
+    stopOnClient: () => settle({ ok: true, value: {} }),
+    fail: (code: string, platformDetail?: string) => settle({ ok: false, error: { code, platformDetail } }),
+  };
+}
+
+describe("client microphone", () => {
+  test("collects the PCM stream into a WAV when stopped", async () => {
+    const mic = fakeDevice();
+    const recording = recordFromDevice(mic.device)!;
+    expect(mic.calls).toEqual(["record:16000:pcm16"]);
+    mic.feed([1, 2]);
+    mic.feed([3, 4]);
+    const wav = await recording.stop();
+    expect(mic.calls).toContain("cancel");
+    expect(Buffer.from(wav.slice(0, 4)).toString()).toBe("RIFF");
+    expect([...wav.slice(44)]).toEqual([1, 2, 3, 4]);
+    expect(new DataView(wav.buffer).getUint32(24, true)).toBe(16000);
+  });
+
+  test("a client without a microphone yields no recording, so the caller falls back", () => {
+    expect(recordFromDevice(fakeDevice(false).device)).toBeNull();
+    expect(recordFromDevice(undefined)).toBeNull();
+  });
+
+  test("a refused microphone is an error naming the reason", async () => {
+    const mic = fakeDevice();
+    const recording = recordFromDevice(mic.device)!;
+    mic.fail("denied", "microphone");
+    await recording.ended;
+    expect(recording.stop()).rejects.toThrow("the microphone was not available: denied (microphone)");
+  });
+});
+
 describe("voice controller", () => {
   function setup(overrides: Partial<VoiceApi> = {}) {
     const store = new Store("t");
@@ -171,6 +223,29 @@ describe("voice controller", () => {
     expect(store.state.voice.recording).toBe("");
     expect(session.input).toBe("please open the tree");
     expect(sent).toEqual([]);
+  });
+
+  test("the client's microphone is preferred, and Stop on its indicator finishes the dictation", async () => {
+    const { voice, session, store, log } = setup();
+    const mic = fakeDevice();
+    await voice.toggle("dictate", mic.device);
+    expect(log).not.toContain("record"); // the system recorder was not used
+    expect(store.state.voice.recording).toBe("dictate");
+    mic.feed([5, 6]);
+    mic.stopOnClient();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.state.voice.recording).toBe("");
+    expect(session.input).toBe("open the tree");
+  });
+
+  test("a microphone the client refuses is reported", async () => {
+    const { voice, store } = setup();
+    const mic = fakeDevice();
+    await voice.toggle("dictate", mic.device);
+    mic.fail("unavailable", "no-microphone");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.state.voice.recording).toBe("");
+    expect(store.state.messages.at(-1)!.text).toBe("Voice: the microphone was not available: unavailable (no-microphone)");
   });
 
   test("talk sends the transcript to the agent and speaks only that reply", async () => {

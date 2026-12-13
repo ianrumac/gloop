@@ -16,6 +16,78 @@ export interface Recording {
   stop(): Promise<Uint8Array>;
   /** Stop and throw the audio away. */
   cancel(): void;
+  /**
+   * Resolves if the recording ends by itself — the user pressed Stop on the
+   * client's recording indicator, or it could not start.  `stop()` then
+   * returns what was captured (or throws why there is nothing).
+   */
+  ended?: Promise<void>;
+}
+
+/**
+ * The part of Hypen's device plane a recording needs — `context.device` in
+ * an action handler satisfies it.
+ */
+export interface DeviceMic {
+  supports(capability: string): boolean;
+  mic: {
+    record(
+      params: { sampleRate: number; format: "pcm16"; channels?: 1 | 2; maxDurationMs?: number },
+      onData: (chunk: Uint8Array) => void,
+    ): {
+      settled: Promise<{ ok: true; value: unknown } | { ok: false; error: { code: string; platformDetail?: string } }>;
+      cancel(): void;
+    };
+  };
+}
+
+/** Longest single recording asked of a client's microphone. */
+const MAX_RECORDING_MS = 5 * 60_000;
+
+/**
+ * Record through the client's own microphone (Hypen `mic.record`): PCM16
+ * streamed up from the window, with its recording indicator showing.
+ * Returns null when this client offers no microphone, so the caller can
+ * fall back to a system recorder.
+ */
+export function recordFromDevice(device: DeviceMic | undefined): Recording | null {
+  if (!device?.supports("mic.record")) return null;
+  const chunks: Uint8Array[] = [];
+  let failure: string | null = null;
+  let over = false;
+  const stream = device.mic.record(
+    { sampleRate: RECORD_RATE, format: "pcm16", channels: 1, maxDurationMs: MAX_RECORDING_MS },
+    (chunk) => { chunks.push(chunk.slice()); },
+  );
+  const ended = stream.settled.then((result) => {
+    over = true;
+    // Our own cancel() ends it as "cancelled": that is a stop, not a failure.
+    if (!result.ok && result.error.code !== "cancelled") {
+      failure = result.error.platformDetail ? `${result.error.code} (${result.error.platformDetail})` : result.error.code;
+    }
+  });
+  const collected = () => {
+    const pcm = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) { pcm.set(c, at); at += c.length; }
+    return pcm;
+  };
+  return {
+    ended,
+    stop: async () => {
+      if (!over) {
+        // Let audio already captured finish its way up before ending the stream.
+        await Promise.race([ended, new Promise((r) => setTimeout(r, 250))]);
+        if (!over) stream.cancel();
+        await ended;
+      }
+      if (failure) throw new Error(`the microphone was not available: ${failure}`);
+      const pcm = collected();
+      if (pcm.length === 0) throw new Error("the microphone captured nothing");
+      return pcm16ToWav(pcm, RECORD_RATE);
+    },
+    cancel: () => { if (!over) stream.cancel(); },
+  };
 }
 
 export interface AudioIO {

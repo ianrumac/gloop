@@ -38,7 +38,8 @@ const astral = await startAstral({
   model: value("model") ?? process.env.ASTRAL_MODEL ?? "anthropic/claude-sonnet-5.5",
   provider: demo ? new DemoProvider() : new OpenRouterProvider({ apiKey: apiKey! }),
   voiceApi: demo ? new DemoVoiceApi() : new OpenRouterVoice({ apiKey: apiKey! }),
-  ...(demo ? { audio: new SilentAudio() } : {}),
+  // The demo never opens a real microphone (ASTRAL_CLIENT_MIC=1 forces it, to try the device path).
+  ...(demo ? { audio: new SilentAudio(), clientMic: process.env.ASTRAL_CLIENT_MIC === "1" } : { clientMic: process.env.ASTRAL_CLIENT_MIC !== "0" }),
   resetShell: flag("reset-shell"),
   resume: flag("resume") ? (value("resume") && !value("resume")!.startsWith("--") ? value("resume")! : true) : false,
 });

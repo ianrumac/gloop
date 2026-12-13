@@ -13,9 +13,10 @@ path = "src/main.rs"
 [dependencies]
 # The Hypen desktop renderer (winit + wgpu + Vello). Not on crates.io; this
 # branch carries the `.onKey` support Astral's composer needs — move to a
-# release tag once it has merged. Device capabilities (camera, microphone,
-# Bluetooth) are left out, so the build needs no system `-dev` packages.
-hypen-renderer-desktop = { git = "https://github.com/hypen-lang/hypen", branch = "ir/adoring-shannon-5n1oz1", default-features = false }
+# release tag once it has merged. Of the device capabilities only the
+# microphone is built in (dictation); on Linux that needs `libasound2-dev`
+# and `pkg-config` to build. Camera and Bluetooth are left out.
+hypen-renderer-desktop = { git = "https://github.com/hypen-lang/hypen", branch = "ir/adoring-shannon-5n1oz1", default-features = false, features = ["mic"] }
 log = "0.4"
 env_logger = "0.11"
 
