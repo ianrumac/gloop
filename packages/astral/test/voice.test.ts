@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandAudio, pcm16ToWav, recordFromDevice, type AudioIO, type DeviceMic, type Recording } from "../src/audio.js";
@@ -118,7 +118,7 @@ describe("audio", () => {
     dir = mkdtempSync(join(tmpdir(), "astral-audio-"));
     // A recorder that writes on SIGINT, like the real ones finalise their file.
     const rec = join(dir, "rec.sh");
-    writeFileSync(rec, `#!/bin/sh\ntrap 'printf RIFFdata > "$1"; exit 0' INT\nwhile :; do sleep 0.05; done\n`);
+    writeFileSync(rec, `#!/bin/sh\ntrap 'printf RIFFdata > "$1"; exit 0' INT\ntouch "${dir}/ready"\nwhile :; do sleep 0.05; done\n`);
     const play = join(dir, "play.sh");
     writeFileSync(play, `#!/bin/sh\ncp "$1" "${dir}/played"\n`);
     chmodSync(rec, 0o755);
@@ -129,7 +129,9 @@ describe("audio", () => {
     const audio = new CommandAudio();
     expect(audio.recordProblem()).toBeNull();
     const recording = audio.record();
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait until the script has installed its handler: a signal that beats
+    // it there would simply kill the shell (slow first exec on macOS).
+    for (let i = 0; i < 200 && !existsSync(join(dir, "ready")); i++) await new Promise((r) => setTimeout(r, 25));
     expect(Buffer.from(await recording.stop()).toString()).toBe("RIFFdata");
 
     await audio.play(new Uint8Array([9, 8, 7]), "mp3");
