@@ -2,7 +2,7 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0]
 
 ### Added
 - **Code mode** (`codeMode: true | CodeModeConfig`). The model is offered one tool, `RunCode`, whose description carries TypeScript declarations generated from the registry and the skills; the code it sends calls tools as methods (`await fs.read(path)`) and skills as objects (`await skills.deployApp.load()`). Each method call goes through the normal tool boundary (permission, interceptors, spawn classification, retries, nested `tool_start` / `tool_done`), one at a time; a failing tool throws `ToolError`; results handed to code are not capped, the run's own output is. `state` persists between runs. `CompleteTask` stays native. Leading `import` statements and `require` work. A final expression is the run's result, `globalThis` exposes the SDK, syntax errors name the line, and a tool registered mid-run is callable in the same run. See the README's "Code mode" section.

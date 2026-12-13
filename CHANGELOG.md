@@ -2,7 +2,7 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.5.0]
 
 ### Added
 - **Code mode**: `--tool-mode code` (or `"toolMode": "code"` in `.gloop/config.json`; default `native`). The model gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills — `fs.read`, `fs.write`, `fs.patch`, `shell.run`, `user.ask`, `memory.remember` / `forget`, `context.manage`, `gloop.reload` (`gloop.reboot` with `--clone`), custom tools as `tools.<Name>`, skills as `skills.<name>.load()`. The system prompt explains the mapping; `--task` subagents inherit the mode. A custom tool can pick its place with `sdk: "object.method"`.
