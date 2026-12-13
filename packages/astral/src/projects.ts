@@ -46,6 +46,19 @@ export class Projects {
     return entry;
   }
 
+  /** Add a directory to the list without marking it as just opened. */
+  know(path: string): void {
+    const full = resolve(path);
+    const list = this.list();
+    if (list.some((p) => p.path === full)) return;
+    try {
+      mkdirSync(dirname(this.file), { recursive: true });
+      writeFileSync(this.file, JSON.stringify([...list, { path: full, name: basename(full) || full, openedAt: 0 }].slice(0, 30), null, 2) + "\n");
+    } catch {
+      // As with `touch`: a convenience, not a requirement.
+    }
+  }
+
   /** Why `path` cannot be opened as a project, or null. */
   static problem(path: string): string | null {
     const typed = path.trim();

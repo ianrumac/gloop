@@ -100,7 +100,8 @@ function price(list: any[], id: string): number {
 }
 
 export interface OpenRouterVoiceOptions {
-  apiKey: string;
+  /** The key, or where to read it: a function is asked at each call, so a key saved in settings applies at once. */
+  apiKey: string | (() => string);
   baseUrl?: string;
   fetch?: typeof fetch;
 }
@@ -115,7 +116,9 @@ export class OpenRouterVoice implements VoiceApi {
   }
 
   private headers(): Record<string, string> {
-    return { Authorization: `Bearer ${this.options.apiKey}`, "Content-Type": "application/json", "X-Title": "Astral" };
+    const key = typeof this.options.apiKey === "function" ? this.options.apiKey() : this.options.apiKey;
+    if (!key) throw new Error("no OpenRouter key is set — add one in Settings");
+    return { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Title": "Astral" };
   }
 
   private async fail(what: string, res: Response): Promise<never> {

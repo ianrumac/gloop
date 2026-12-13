@@ -6,7 +6,8 @@
 //   Message.hypen   what one conversation entry looks like
 //   Composer.hypen  the input card (and the voice-mode bar)
 //   Canvas.hypen    the board: apps (and the chat, once apps are open) as draggable cards
-//   Voice.hypen     voice status and the model settings panel
+//   Voice.hypen     voice status and the voice model panel
+//   Settings.hypen  the settings screen (agent, key, models, import, theme)
 //
 // State: @state.messages (see Message.hypen), @state.empty, @state.busy, @state.status,
 //        @state.title, @state.apps [{ id, name, description }], @state.data.<App>,
@@ -57,5 +58,7 @@ Row {
     }.flex(1).minHeight(0).alignItems("stretch")
   }
     .flex(1).minWidth(0).height("100vh").backgroundColor(@state.theme.bg)
+
+  If(@state.settings.open) { Settings() }
 }
-  .width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)
+  .position("relative").width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)

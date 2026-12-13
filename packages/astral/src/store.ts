@@ -52,7 +52,23 @@ export interface AstralState {
   /** Voice: what is recording or playing, and the model choices. */
   voice: VoiceState;
   /** Threads of the open project, most recent first. */
-  threads: { id: string; title: string; when: string; active: boolean; busy: boolean }[];
+  threads: { id: string; title: string; when: string; active: boolean; busy: boolean; badge: string }[];
+  /** The agent the thread on screen runs on, and whether that can still be changed. */
+  engine: { id: string; label: string; locked: boolean };
+  /** The settings screen.  Never holds a key: only whether one is set. */
+  settings: {
+    open: boolean;
+    engines: { id: string; label: string; active: boolean; hint: string }[];
+    keySet: boolean; keyHint: string;
+    model: string; claudeModel: string; codexModel: string;
+    claudeOpenRouter: boolean; codexOpenRouter: boolean;
+    importClaude: boolean; importCodex: boolean;
+    imported: string;
+    themes: { id: string; active: boolean }[];
+    notice: string;
+  };
+  /** What is being typed into settings fields — each window's own, like `input`. */
+  draft: { key: string; model: string; claudeModel: string; codexModel: string };
   /** The open project and the ones opened before. */
   project: { name: string; path: string };
   projects: { id: string; name: string; path: string; active: boolean }[];
@@ -76,11 +92,17 @@ export function initialState(title: string): AstralState {
     threads: [], project: { name: "", path: "" }, projects: [],
     nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },
     suggestions: [],
+    engine: { id: "gloop", label: "Gloop", locked: false },
+    settings: {
+      open: false, engines: [], keySet: false, keyHint: "", model: "", claudeModel: "", codexModel: "",
+      claudeOpenRouter: false, codexOpenRouter: false, importClaude: true, importCodex: true, imported: "", themes: [], notice: "",
+    },
+    draft: { key: "", model: "", claudeModel: "", codexModel: "" },
   };
 }
 
 /** Keys that belong to one surface, not to the conversation. */
-const LOCAL_KEYS = new Set<keyof AstralState>(["input"]);
+const LOCAL_KEYS = new Set<keyof AstralState>(["input", "draft"]);
 
 export class Store {
   readonly state: AstralState;

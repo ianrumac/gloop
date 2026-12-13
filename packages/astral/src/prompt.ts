@@ -31,6 +31,18 @@ export const UI_GUIDE = `The ui object draws on the user's screen.
 
 import { ICON_NAMES } from "./icons.js";
 
+/**
+ * The same guidance for engines that call the canvas tools one at a time
+ * (Claude Code) rather than programming against the `ui` object.
+ */
+export const TOOLS_GUIDE = `You have tools that draw on the user's screen, named mcp__astral__<Tool>:
+
+- RenderApp(name, brief, data) builds an app and opens it as a card on the board. Gather the real data first; pass it as JSON. The brief says what to show and how it should behave; a render agent decides how it looks. Shape the data for display (flatten trees into rows with a depth, precompute labels) — the UI language has no loops other than over a list and no recursion.
+- Apps are cached per project. Call ListApps first: if one already fits, refresh it with SetAppData(name, data) and ShowApp(name) instead of rebuilding. ShowApp(name, "inline") embeds an app in the conversation; the board is the default.
+- An app can talk back: describe a button in the brief ("a Refresh button that emits 'refresh'") and its click arrives to you as a message "[ui event] {...}".
+- SetTheme(theme) restyles everything at once. ReshapeShell(part, brief) changes the interface itself; RevertShell(part) and ResetShell undo that.
+- Never invent data to fill a view.`;
+
 export const HYPEN_REFERENCE = `# Hypen in one page
 
 Components take arguments, children in braces, and styling applicators AFTER the children:

@@ -1,0 +1,153 @@
+// The settings screen, laid over the window while @state.settings.open.
+// State: @state.settings { engines [{ id, label, active, hint }], keySet, keyHint, model, claudeModel,
+//        codexModel, claudeOpenRouter, codexOpenRouter, importClaude, importCodex, imported,
+//        themes [{ id, active }], notice }, and what is being typed in @state.draft { key, model, claudeModel, codexModel }.
+//        The key itself is never in state.
+// Actions: settings (open / close), setEngine(id), saveKey, clearKey, saveModels, toggleAuth(engine),
+//          toggleImport(source), importNow, pickTheme(id), voicePanel
+Column {
+  Column {
+    Row {
+      Text("Settings").fontSize(17).fontWeight(600).color(@state.theme.text)
+      Spacer()
+      Text("@{state.settings.notice}").fontSize(12).color(@state.theme.accent)
+      Button { Icon(@resources.close, size: 14) }
+        .onClick(@actions.settings)
+        .padding(7).border("none").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+    }.gap(12).alignItems("center")
+
+    // ── Agent ──
+    Text("AGENT").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted).marginTop(6)
+    Column {
+      ForEach(items: @state.settings.engines, key: "id") {
+        Row {
+          Button {
+            Row {
+              Text("@{item.active ? '●' : '○'}").fontSize(12).color("@{item.active ? state.theme.accent : state.theme.textMuted}")
+              Column {
+                Text("@{item.label}").fontSize(13).fontWeight(600).color(@state.theme.text)
+                Text("@{item.hint}").fontSize(12).color(@state.theme.textMuted).lineHeight(1.45).textAlign("left")
+              }.gap(3).alignItems("flex-start").flex(1).minWidth(0)
+            }.gap(12).alignItems("flex-start").width("100%")
+          }
+            .onClick(@actions.setEngine, id: @item.id)
+            .width("100%").padding(11).paddingLeft(13).paddingRight(13).border("none").borderRadius(@state.theme.radius)
+            .cursor("pointer").textAlign("left")
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        }
+          .borderRadius(@state.theme.radius)
+          .border("1px solid @{item.active ? state.theme.accentBorder : state.theme.border}")
+          .backgroundColor("@{item.active ? state.theme.accentSoft : 'transparent'}")
+      }
+    }.gap(6)
+
+    // ── Key ──
+    Text("OPENROUTER KEY").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted).marginTop(10)
+    Text("@{state.settings.keySet ? state.settings.keyHint : 'No key set. The Gloop engine, the render agent and voice need one.'}")
+      .fontSize(12).color("@{state.settings.keySet ? state.theme.textDim : state.theme.danger}")
+    Row {
+      Input(placeholder: "sk-or-v1-…", type: "password")
+        .bind(@state.draft.key).onKey(@actions.saveKey)
+        .flex(1).minWidth(0).padding(9).paddingLeft(11).paddingRight(11).fontSize(13).color(@state.theme.text)
+        .backgroundColor(@state.theme.bg).border("1px solid @{state.theme.border}").borderRadius(8).outline("none")
+      Button { Text("Save").fontSize(12).fontWeight(600).color(@state.theme.accentText) }
+        .onClick(@actions.saveKey)
+        .padding(9).paddingLeft(14).paddingRight(14).backgroundColor(@state.theme.accentFill).border("none").borderRadius(8)
+        .cursor("pointer").opacity({default: 1, hover: 0.86, active: 0.72}).transition(120)
+      If(@state.settings.keySet) {
+        Button { Text("Remove").fontSize(12).color(@state.theme.textDim) }
+          .onClick(@actions.clearKey)
+          .padding(9).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      }
+    }.gap(8).alignItems("center")
+
+    // ── Models ──
+    Text("MODELS").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted).marginTop(10)
+    Row {
+      Text("Gloop").fontSize(13).color(@state.theme.text).width(96)
+      Input(placeholder: "@{state.settings.model}").bind(@state.draft.model).onKey(@actions.saveModels)
+        .flex(1).minWidth(0).padding(8).paddingLeft(11).paddingRight(11).fontSize(13).color(@state.theme.text)
+        .backgroundColor(@state.theme.bg).border("1px solid @{state.theme.border}").borderRadius(8).outline("none")
+    }.gap(10).alignItems("center")
+    Row {
+      Text("Claude Code").fontSize(13).color(@state.theme.text).width(96)
+      Input(placeholder: "@{state.settings.claudeModel == '' ? 'its default — or a model id' : state.settings.claudeModel}").bind(@state.draft.claudeModel).onKey(@actions.saveModels)
+        .flex(1).minWidth(0).padding(8).paddingLeft(11).paddingRight(11).fontSize(13).color(@state.theme.text)
+        .backgroundColor(@state.theme.bg).border("1px solid @{state.theme.border}").borderRadius(8).outline("none")
+      Button { Text("@{state.settings.claudeOpenRouter ? 'via OpenRouter' : 'own login'}").fontSize(12).color(@state.theme.textDim) }
+        .onClick(@actions.toggleAuth, engine: "claude")
+        .padding(8).paddingLeft(11).paddingRight(11).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+    }.gap(10).alignItems("center")
+    Row {
+      Text("Codex").fontSize(13).color(@state.theme.text).width(96)
+      Input(placeholder: "@{state.settings.codexModel == '' ? 'its default — or a model id' : state.settings.codexModel}").bind(@state.draft.codexModel).onKey(@actions.saveModels)
+        .flex(1).minWidth(0).padding(8).paddingLeft(11).paddingRight(11).fontSize(13).color(@state.theme.text)
+        .backgroundColor(@state.theme.bg).border("1px solid @{state.theme.border}").borderRadius(8).outline("none")
+      Button { Text("@{state.settings.codexOpenRouter ? 'via OpenRouter' : 'own login'}").fontSize(12).color(@state.theme.textDim) }
+        .onClick(@actions.toggleAuth, engine: "codex")
+        .padding(8).paddingLeft(11).paddingRight(11).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+    }.gap(10).alignItems("center")
+    Row {
+      Text('Type a model id and press Enter. "default" clears one.').fontSize(12).color(@state.theme.textMuted)
+      Spacer()
+      Button { Text("Save models").fontSize(12).color(@state.theme.textDim) }
+        .onClick(@actions.saveModels)
+        .padding(7).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+    }.alignItems("center")
+
+    // ── Import ──
+    Text("IMPORT").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted).marginTop(10)
+    Text("Sessions of this project from other tools appear as threads; sending a message continues the session there.")
+      .fontSize(12).color(@state.theme.textMuted).lineHeight(1.45)
+    Row {
+      Button { Text("Claude Code · @{state.settings.importClaude ? 'on' : 'off'}").fontSize(12).color("@{state.settings.importClaude ? state.theme.accent : state.theme.textDim}") }
+        .onClick(@actions.toggleImport, source: "claude")
+        .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      Button { Text("Codex · @{state.settings.importCodex ? 'on' : 'off'}").fontSize(12).color("@{state.settings.importCodex ? state.theme.accent : state.theme.textDim}") }
+        .onClick(@actions.toggleImport, source: "codex")
+        .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      Spacer()
+      Button {
+        Row { Icon(@resources.download, size: 13) Text("Import now").fontSize(12).color(@state.theme.textDim) }.gap(6).alignItems("center")
+      }
+        .onClick(@actions.importNow)
+        .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+    }.gap(8).alignItems("center")
+    Text("@{state.settings.imported}").fontSize(12).color(@state.theme.textDim)
+
+    // ── Appearance and voice ──
+    Text("APPEARANCE").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted).marginTop(10)
+    Row {
+      ForEach(items: @state.settings.themes, key: "id") {
+        Button { Text("@{item.id}").fontSize(12).color("@{item.active ? state.theme.accent : state.theme.textDim}") }
+          .onClick(@actions.pickTheme, id: @item.id)
+          .padding(8).paddingLeft(13).paddingRight(13).borderRadius(999).cursor("pointer")
+          .border("1px solid @{item.active ? state.theme.accentBorder : state.theme.border}")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      }
+      Spacer()
+      Button {
+        Row { Icon(@resources.wave, size: 13) Text("Voice models…").fontSize(12).color(@state.theme.textDim) }.gap(6).alignItems("center")
+      }
+        .onClick(@actions.voicePanel)
+        .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+    }.gap(8).alignItems("center").flexWrap("wrap")
+
+    Text("Shortcuts: ⌘/Ctrl+N new thread · ⌘/Ctrl+D dictate · ⌘/Ctrl+Shift+D voice mode · ⌘/Ctrl+, settings · Esc stop speech")
+      .fontSize(11).color(@state.theme.textMuted).marginTop(8).lineHeight(1.5)
+  }
+    .gap(9).width(640).maxWidth("92vw").maxHeight("88vh").overflow("auto").padding(22)
+    .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(16)
+    .boxShadow("0 24px 60px rgba(0,0,0,0.4)").enter(fade, scale)
+}
+  .position("absolute").top(0).left(0).width("100vw").height("100vh")
+  .alignItems("center").justifyContent("center").backgroundColor("rgba(0,0,0,0.45)").zIndex(50).enter(fade)

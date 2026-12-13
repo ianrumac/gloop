@@ -37,6 +37,12 @@ Column {
           .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
           .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
         Spacer()
+        // Which agent answers. A thread that has not started yet can be moved to another by clicking.
+        Button { Text("@{state.engine.label}").fontSize(12).color(@state.theme.textMuted) }
+          .onClick(@actions.cycleEngine)
+          .padding(6).paddingLeft(9).paddingRight(9).border("none").borderRadius(999).cursor("pointer")
+          .opacity("@{state.engine.locked ? 0.6 : 1}")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
         If(@state.busy) {
           Button {
             Row { Icon(@resources.stop, size: 13) Text("Stop").fontSize(12).color(@state.theme.textDim) }.gap(6).alignItems("center")

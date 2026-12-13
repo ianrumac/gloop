@@ -7,6 +7,9 @@ import type { AIProvider } from "@hypen-space/gloop-loop";
 import { runAstral, startAstral, type Astral } from "../src/astral.js";
 import { DemoProvider, EXPERIMENT_TREE_SOURCE } from "../src/demo.js";
 import { Store, setPath } from "../src/store.js";
+import { SettingsStore } from "../src/settings.js";
+import { claudeProjectDir } from "../src/import.js";
+import { mkdirSync, statSync } from "node:fs";
 import { toBlocks } from "../src/messages.js";
 import { checkAppName } from "../src/workspace.js";
 
@@ -21,7 +24,11 @@ async function boot(extra: Partial<Parameters<typeof startAstral>[0]> = {}): Pro
   dir ||= tmp();
   astral = await startAstral({
     projectDir: dir, provider: new DemoProvider(), model: "demo", port: port++,
-    registryFile: join(dir, "registry.json"), ...extra,
+    registryFile: join(dir, "registry.json"),
+    // Nothing from the machine running the tests: its own settings and sessions stay out.
+    settings: new SettingsStore(join(dir, "settings.json")),
+    claudeHome: join(dir, "claude-home"), codexHome: join(dir, "codex-home"),
+    ...extra,
   });
   return astral;
 }
@@ -229,7 +236,7 @@ describe("canvas", () => {
     expect(a.store.state.theme).toMatchObject({ name: "paper", bg: "#f7f6f2" });
     expect(await tool(a, "SetTheme").execute({ theme: '{"accent":"#f59e0b","radius":4}' })).toBe("Theme set to paper*.");
     expect(await tool(a, "SetTheme").execute({ theme: '{"acent":"#fff"}' })).toStartWith('Error: unknown token "acent"');
-    for (const part of ["App", "Sidebar", "Chat", "Message", "Composer", "Canvas", "Voice"] as const) {
+    for (const part of ["App", "Sidebar", "Chat", "Message", "Composer", "Canvas", "Voice", "Settings"] as const) {
       expect(a.workspace.readShell(part)).not.toMatch(/#[0-9a-f]{6}/i);
     }
     await a.stop();
@@ -318,7 +325,10 @@ describe("threads and projects", () => {
     const one = tmp();
     const two = tmp();
     const registryFile = join(one, "registry.json");
-    const running = await runAstral({ projectDir: one, provider: new DemoProvider(), model: "demo", port: port++, registryFile });
+    const running = await runAstral({
+      projectDir: one, provider: new DemoProvider(), model: "demo", port: port++, registryFile,
+      settings: new SettingsStore(join(one, "settings.json")), claudeHome: join(one, "claude-home"), codexHome: join(one, "codex-home"),
+    });
     const first = running.current();
     await say(first, "show experiments");
 
@@ -336,6 +346,120 @@ describe("threads and projects", () => {
     expect(second.store.state.messages).toHaveLength(0);
     expect(second.store.state.projects.map((p) => [p.path, p.active])).toEqual([[two, true], [one, false]]);
     await running.stop();
+  });
+});
+
+describe("settings, engines and import", () => {
+  const act = (a: Astral, name: string, payload: unknown = {}, state: any = a.store.state) =>
+    (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state, context: undefined });
+
+  test("without a key the settings screen opens, and sending says what is missing", async () => {
+    const a = await boot({ provider: undefined, model: undefined });
+    expect(a.store.state.settings).toMatchObject({ open: true, keySet: false });
+    await new Promise<void>((done) => { a.send("hello"); setTimeout(done, 50); });
+    expect(a.store.state.messages.at(-1)).toMatchObject({ kind: "error", text: "Add an OpenRouter key in Settings to use the Gloop engine." });
+  });
+
+  test("a saved key is kept privately and never reaches the window", async () => {
+    const a = await boot();
+    const session = structuredClone(a.store.state);
+    session.draft.key = "sk-or-v1-secret-1234";
+    act(a, "saveKey", {}, session);
+    expect(session.draft.key).toBe(""); // the field is cleared
+    expect(a.store.state.settings).toMatchObject({ keySet: true, keyHint: "saved · ends in 1234" });
+    expect(JSON.stringify(a.store.state)).not.toContain("sk-or-v1-secret");
+    const file = join(dir, "settings.json");
+    expect(JSON.parse(readFileSync(file, "utf8")).openrouterKey).toBe("sk-or-v1-secret-1234");
+    expect(statSync(file).mode & 0o077).toBe(0); // readable by the user only
+    act(a, "clearKey");
+    expect(a.store.state.settings.keySet).toBe(false);
+  });
+
+  test("the engine is chosen in settings, per thread until the thread starts", async () => {
+    const a = await boot();
+    expect(a.store.state.engine).toEqual({ id: "gloop", label: "Gloop", locked: false });
+    act(a, "setEngine", { id: "claude" });
+    expect(a.store.state.engine).toMatchObject({ id: "claude", label: "Claude Code" });
+    expect(a.store.state.settings.engines.find((e) => e.active)!.id).toBe("claude");
+    act(a, "cycleEngine");
+    expect(a.threads.active.engine).toBe("codex");
+    act(a, "cycleEngine");
+    expect(a.threads.active.engine).toBe("gloop");
+    await say(a, "hello");
+    expect(a.store.state.engine.locked).toBe(true);
+    act(a, "cycleEngine"); // a started thread stays where it is
+    expect(a.threads.active.engine).toBe("gloop");
+    // New threads use the default from settings.
+    a.threads.startNew();
+    expect(a.threads.active.engine).toBe("claude");
+  });
+
+  test("an engine whose SDK is missing says how to get it", async () => {
+    const a = await boot();
+    const thread = a.threads.active;
+    thread.setEngine("codex");
+    // Not installed in this package: the dynamic import fails.
+    let installed = true;
+    try { await import("@openai/codex-sdk" as string); } catch { installed = false; }
+    if (installed) return;
+    await new Promise<void>((done) => { thread.send("hi"); setTimeout(done, 100); });
+    expect(thread.messages.at(-1)!.text).toContain("Codex is not installed. Run `bun add @openai/codex-sdk`");
+  });
+
+  test("Claude Code and Codex sessions of the project come in as threads that continue there", async () => {
+    dir = tmp();
+    const claude = claudeProjectDir(dir, join(dir, "claude-home"));
+    mkdirSync(claude, { recursive: true });
+    const line = (o: unknown) => JSON.stringify(o) + "\n";
+    writeFileSync(join(claude, "11111111-aaaa.jsonl"),
+      line({ type: "user", sessionId: "11111111-aaaa", cwd: dir, message: { role: "user", content: "fix the flaky test" } }) +
+      line({ type: "user", sessionId: "11111111-aaaa", isMeta: true, message: { role: "user", content: "<local-command-stdout>noise</local-command-stdout>" } }) +
+      line({ type: "assistant", sessionId: "11111111-aaaa", message: { role: "assistant", content: [
+        { type: "text", text: "Looking at it." }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "bun test" } }] } }) +
+      line({ type: "user", sessionId: "11111111-aaaa", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "1 fail" }] } }) +
+      line({ type: "assistant", sessionId: "11111111-aaaa", isSidechain: true, message: { role: "assistant", content: [{ type: "text", text: "subagent chatter" }] } }) +
+      line({ type: "assistant", sessionId: "11111111-aaaa", message: { role: "assistant", content: [{ type: "text", text: "It was a timing issue; **fixed**." }] } }));
+    const codex = join(dir, "codex-home", "sessions", "2026", "12", "01");
+    mkdirSync(codex, { recursive: true });
+    writeFileSync(join(codex, "rollout-2026-12-01T10-00-00-22222222-bbbb.jsonl"),
+      line({ type: "session_meta", payload: { id: "22222222-bbbb", cwd: dir } }) +
+      line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>cwd</environment_context>" }] } }) +
+      line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "add a changelog" }] } }) +
+      line({ type: "response_item", payload: { type: "function_call", call_id: "c1", name: "shell", arguments: JSON.stringify({ command: ["git", "log"] }) } }) +
+      line({ type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "{}" } }) +
+      line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Added CHANGELOG.md." }] } }));
+    // A session from another directory is not this project's.
+    writeFileSync(join(codex, "rollout-2026-12-01T11-00-00-33333333-cccc.jsonl"),
+      line({ type: "session_meta", payload: { id: "33333333-cccc", cwd: "/somewhere/else" } }) +
+      line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "other project" }] } }));
+
+    const a = await boot();
+    expect(a.store.state.settings.imported).toBe("1 Claude Code and 1 Codex sessions for this project.");
+    const listed = a.store.state.threads.filter((t) => t.badge);
+    expect(listed.map((t) => [t.title, t.badge]).sort()).toEqual([["add a changelog", "Codex"], ["fix the flaky test", "Claude"]]);
+
+    const claudeThread = a.threads.list().find((t) => t.source === "claude")!;
+    expect(claudeThread).toMatchObject({ engine: "claude", sessionId: "11111111-aaaa", started: true });
+    a.threads.open(claudeThread.id);
+    expect(a.store.state.messages.map((m) => [m.kind, m.text])).toEqual([
+      ["user", "fix the flaky test"], ["assistant", "Looking at it."], ["steps", "1 step · 1 failed"], ["assistant", "It was a timing issue; **fixed**."],
+    ]);
+    expect(a.store.state.messages[2]!.steps[0]).toMatchObject({ label: "Bash(bun test)", state: "failed" });
+    expect(a.store.state.messages[3]!.blocks[0]!.text).toBe("It was a timing issue; fixed.");
+    expect(a.store.state.engine).toEqual({ id: "claude", label: "Claude Code", locked: true });
+
+    const codexThread = a.threads.list().find((t) => t.source === "codex")!;
+    expect(codexThread.messages.map((m) => [m.kind, m.text])).toEqual([
+      ["user", "add a changelog"], ["steps", "1 step"], ["assistant", "Added CHANGELOG.md."],
+    ]);
+    expect(codexThread.messages[1]!.steps[0]!.label).toBe("shell(git log)");
+
+    // Importing again adds nothing; turning a source off stops counting it.
+    act(a, "importNow");
+    expect(a.threads.list().filter((t) => t.source)).toHaveLength(2);
+    act(a, "toggleImport", { source: "codex" });
+    act(a, "importNow");
+    expect(a.store.state.settings.imported).toBe("1 Claude Code and 0 Codex session for this project.");
   });
 });
 

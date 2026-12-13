@@ -10,11 +10,8 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isAbsolute, resolve } from "node:path";
-import {
-  AgentLoop, createJsonlEventStore, createNodeIO, isEphemeralEvent,
-  type AgentLoopOptions, type BuiltinIO, type ToolDefinition,
-} from "@hypen-space/gloop-loop";
+import type { ToolDefinition } from "@hypen-space/gloop-loop";
+import type { Engine, EngineContext, EngineEvents, EngineKind } from "./engine.js";
 import { message, stepsState, summarizeSteps, toBlocks, type Message, type MessageKind, type Step } from "./messages.js";
 
 /** An app open on the board, and where its card sits. */
@@ -37,13 +34,18 @@ export interface ThreadMeta {
   id: string;
   title: string;
   updatedAt: number;
+  engine: EngineKind;
 }
 
 export interface ThreadHost {
-  /** Options every thread's agent is built with (provider, model, prompt, code mode). */
-  agentOptions(): Omit<AgentLoopOptions, "store">;
+  /** The engine new threads run on. */
+  defaultEngine(): EngineKind;
+  /** Build the engine for a thread (its kind is `thread.engine`). */
+  createEngine(thread: Thread, ctx: EngineContext): Promise<Engine>;
   /** The canvas tools, bound to this thread's transcript. */
   tools(thread: Thread): ToolDefinition[];
+  /** How a tool is shown, e.g. "RenderApp" → "ui.render". */
+  toolLabel(name: string): string;
   /** Apply a transcript change to the screen (called only for the active thread). */
   view(fn: (data: TranscriptData) => void): void;
   /** The active thread's busy / status changed, or the thread list did. */
@@ -53,23 +55,6 @@ export interface ThreadHost {
 }
 
 const NEW_TITLE = "New thread";
-
-/**
- * File and shell access rooted in the project: relative paths resolve
- * against it and commands start in it, wherever Astral itself was launched
- * from (and whichever project is open).
- */
-export function projectIO(projectDir: string): BuiltinIO {
-  const base = createNodeIO();
-  const at = (path: string) => (isAbsolute(path) ? path : resolve(projectDir, path));
-  const quoted = `'${projectDir.replaceAll("'", `'\\''`)}'`;
-  return {
-    readFile: (path) => base.readFile(at(path)),
-    fileExists: (path) => base.fileExists(at(path)),
-    writeFile: (path, content) => base.writeFile(at(path), content),
-    exec: (command, timeoutMs, signal) => base.exec(`cd ${quoted} && ${command}`, timeoutMs, signal),
-  };
-}
 
 export class Thread implements TranscriptData {
   messages: Message[] = [];
@@ -81,13 +66,15 @@ export class Thread implements TranscriptData {
   updatedAt = Date.now();
   active = false;
 
-  private agentPromise: Promise<AgentLoop> | null = null;
-  private agent: AgentLoop | null = null;
+  /** Which agent runs this thread, and that agent's own session id (for resuming it). */
+  engine: EngineKind;
+  sessionId = "";
+  /** Where the thread came from, when it was imported: "claude" or "codex". */
+  source = "";
+
+  private enginePromise: Promise<Engine> | null = null;
+  private running: Engine | null = null;
   private nextId = 1;
-  private readonly sdkNames = new Map<string, string>([
-    ["Bash", "shell.run"], ["ReadFile", "fs.read"], ["WriteFile", "fs.write"], ["Patch_file", "fs.patch"],
-    ["AskUser", "user.ask"], ["Remember", "memory.remember"], ["Forget", "memory.forget"], ["ManageContext", "context.manage"],
-  ]);
   // Per-turn display state.
   private streaming: { id: string; text: string } | null = null;
   private run: { id: string; steps: Step[] } | null = null;
@@ -101,13 +88,13 @@ export class Thread implements TranscriptData {
 
   constructor(readonly id: string, readonly dir: string, private readonly host: ThreadHost) {
     mkdirSync(dir, { recursive: true });
+    this.engine = host.defaultEngine();
     this.load();
   }
 
   // ── Persistence ────────────────────────────────────────────────────
 
   private get transcriptFile() { return join(this.dir, "ui.json"); }
-  private get logFile() { return join(this.dir, "log.jsonl"); }
 
   private load(): void {
     try {
@@ -127,6 +114,9 @@ export class Thread implements TranscriptData {
       }));
       if (saved.chatAt) this.chatAt = saved.chatAt;
       this.title = saved.title ?? NEW_TITLE;
+      if (saved.engine) this.engine = saved.engine;
+      this.sessionId = saved.sessionId ?? "";
+      this.source = saved.source ?? "";
       this.updatedAt = saved.updatedAt ?? this.updatedAt;
       for (const m of this.messages) {
         const n = Number(/^m(\d+)$/.exec(m.id)?.[1] ?? 0);
@@ -141,12 +131,15 @@ export class Thread implements TranscriptData {
     if (this.messages.length === 0 && this.title === NEW_TITLE) return; // nothing worth a file yet
     writeFileSync(
       this.transcriptFile,
-      JSON.stringify({ title: this.title, updatedAt: this.updatedAt, messages: this.messages, pinned: this.pinned, chatAt: this.chatAt }, null, 2) + "\n",
+      JSON.stringify({
+        title: this.title, updatedAt: this.updatedAt, engine: this.engine, sessionId: this.sessionId, source: this.source,
+        messages: this.messages, pinned: this.pinned, chatAt: this.chatAt,
+      }, null, 2) + "\n",
     );
   }
 
   meta(): ThreadMeta {
-    return { id: this.id, title: this.title, updatedAt: this.updatedAt };
+    return { id: this.id, title: this.title, updatedAt: this.updatedAt, engine: this.engine };
   }
 
   get isEmpty(): boolean {
@@ -191,26 +184,33 @@ export class Thread implements TranscriptData {
     this.host.changed(this);
   }
 
-  // ── Agent ──────────────────────────────────────────────────────────
+  // ── Engine ─────────────────────────────────────────────────────────
 
-  private ensureAgent(): Promise<AgentLoop> {
-    this.agentPromise ??= (async () => {
-      const options: AgentLoopOptions = {
-        ...this.host.agentOptions(),
-        store: createJsonlEventStore(this.logFile, { filter: (e) => !isEphemeralEvent(e) }),
-      };
-      const agent = existsSync(this.logFile) ? await AgentLoop.resume(options) : new AgentLoop(options);
-      // The conversation ends a turn by answering, not by declaring a task done.
-      agent.removeTool("CompleteTask");
-      for (const tool of this.host.tools(this)) {
-        agent.addTool(tool);
-        this.sdkNames.set(tool.name, tool.sdk ?? tool.name);
-      }
-      this.listen(agent);
-      this.agent = agent;
-      return agent;
-    })();
-    return this.agentPromise;
+  /** A thread that has not run yet can still be moved to another engine. */
+  get started(): boolean {
+    return this.enginePromise !== null || this.sessionId !== "" || existsSync(join(this.dir, "log.jsonl"));
+  }
+
+  setEngine(kind: EngineKind): boolean {
+    if (this.started) return false;
+    this.engine = kind;
+    this.host.changed(this);
+    return true;
+  }
+
+  private ensureEngine(): Promise<Engine> {
+    this.enginePromise ??= this.host
+      .createEngine(this, {
+        projectDir: "", // filled in by the host, which knows the project
+        threadDir: this.dir,
+        tools: this.host.tools(this),
+        events: this.events(),
+        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+      })
+      .then((engine) => (this.running = engine));
+    // A failed start (a missing SDK, say) must not be remembered: the next message tries again.
+    this.enginePromise.catch(() => { this.enginePromise = null; });
+    return this.enginePromise;
   }
 
   private say(text: string): void {
@@ -225,7 +225,8 @@ export class Thread implements TranscriptData {
     this.setText(this.streaming.id, this.streaming.text);
   }
 
-  private listen(agent: AgentLoop): void {
+  /** What the engine tells the thread, turned into the conversation on screen. */
+  private events(): EngineEvents {
     const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
     const updateRun = () => {
       const run = this.run;
@@ -236,11 +237,11 @@ export class Thread implements TranscriptData {
         m.text = summarizeSteps(run.steps);
       });
     };
-
-    agent
-      .on("busy", () => { this.spoke = false; this.setStatus(true, "Thinking"); })
-      .on("idle", () => { this.setStatus(false, "ready"); })
-      .on("turn_end", () => {
+    return {
+      busy: () => { this.spoke = false; this.setStatus(true, "Thinking"); },
+      idle: () => { this.setStatus(false, "ready"); },
+      session: (id) => { this.sessionId = id; this.save(); },
+      turnEnd: () => {
         this.streaming = null;
         this.run = null;
         // A turn that produced neither words nor an error should not look like nothing happened.
@@ -262,65 +263,66 @@ export class Thread implements TranscriptData {
         } else {
           this.host.replied(this, reply);
         }
-      })
-      .on("stream_chunk", (e) => this.say(e.text))
-      .on("stream_done", () => { this.streaming = null; })
+      },
+      text: (delta) => this.say(delta),
+      textDone: () => { this.streaming = null; },
       // A model that still declares the task complete: its summary is the reply.
-      .on("task_complete", (e) => {
+      complete: (given) => {
         // Without the tool registered its summary is dropped for a stock phrase.
-        const summary = !e.summary || e.summary === "Task complete" ? "Done." : e.summary;
+        const summary = !given || given === "Task complete" ? "Done." : given;
         if (!this.spoke || (summary !== "Done." && !this.lastReply.includes(summary))) {
           this.streaming = null;
           this.say(summary);
           this.streaming = null;
         }
-      })
+      },
       // A question from the agent is a reply; the user's next message answers it.
-      .on("ask_request", (e) => {
+      ask: (id, question) => {
         this.streaming = null;
-        this.say(e.question);
+        this.say(question);
         this.streaming = null;
-        this.pendingAsk = e.id;
+        this.pendingAsk = id;
         this.setStatus(true, "Waiting for your answer");
-      })
-      .on("tool_start", (e) => {
+      },
+      toolStart: (call) => {
         this.streaming = null;
         const nested = this.openCalls.size > 0;
-        const preview = e.preview.replace(/\s+/g, " ");
-        const label = e.name === "RunCode"
-          ? short(e.args?.code?.replace(/\s+/g, " ") ?? preview, 96)
-          : `${this.sdkNames.get(e.name) ?? e.name}(${short(preview, 72)})`;
+        const preview = call.preview.replace(/\s+/g, " ");
+        const label = call.code !== undefined
+          ? short(call.code.replace(/\s+/g, " "), 96)
+          : `${this.host.toolLabel(call.name)}(${short(preview, 72)})`;
         if (!this.run) this.run = { id: this.push("steps").id, steps: [] };
         const step: Step = { id: `s${this.run.steps.length}`, label, state: "running", nested };
         this.run.steps.push(step);
-        this.openCalls.set(e.id, step.id);
+        this.openCalls.set(call.id, step.id);
         updateRun();
-        this.setStatus(true, nested ? `Running ${this.sdkNames.get(e.name) ?? e.name}` : "Working");
-      })
-      .on("tool_done", (e) => {
-        const stepId = this.openCalls.get(e.id);
-        this.openCalls.delete(e.id);
+        this.setStatus(true, nested ? `Running ${this.host.toolLabel(call.name)}` : "Working");
+      },
+      toolDone: (call) => {
+        const stepId = this.openCalls.get(call.id);
+        this.openCalls.delete(call.id);
         const step = this.run?.steps.find((s) => s.id === stepId);
-        if (step) step.state = e.ok ? "ok" : "failed";
+        if (step) step.state = call.ok ? "ok" : "failed";
         updateRun();
-        if (!e.ok && !step?.nested) {
+        // A failed code run is the agent's whole action failing: say why.  Other
+        // engines' tools fail routinely (a grep with no match) and the agent carries on.
+        if (!call.ok && step && !step.nested && this.engine === "gloop") {
           this.spoke = true;
-          this.push("error", e.output.slice(0, 600));
+          this.push("error", call.output.slice(0, 600));
           this.run = null;
         }
         if (this.openCalls.size === 0) this.setStatus(true, "Thinking");
-      })
-      .on("llm_error", (e) => { this.spoke = true; this.push("error", e.error.message); })
-      .on("error", (e) => { this.spoke = true; this.push("error", e.error.message); })
-      .on("fatal", (e) => { this.spoke = true; this.push("error", e.error.message); })
-      .on("interrupted", () => {
+      },
+      error: (text) => { this.spoke = true; this.streaming = null; this.push("error", text); },
+      interrupted: () => {
         this.streaming = null;
         for (const step of this.run?.steps ?? []) if (step.state === "running") step.state = "failed";
         updateRun();
         this.openCalls.clear();
         this.spoke = true;
         this.push("note", "Interrupted.");
-      });
+      },
+    };
   }
 
   /** A message from the user (typed, spoken, or a UI event when `shown` is false). */
@@ -336,18 +338,18 @@ export class Thread implements TranscriptData {
     this.updatedAt = Date.now();
     this.spoke = false;
     this.setStatus(true, "Thinking");
-    void this.ensureAgent().then((agent) => {
-      if (this.pendingAsk) {
+    void this.ensureEngine().then((engine) => {
+      if (this.pendingAsk && engine.answer) {
         const ask = this.pendingAsk;
         this.pendingAsk = null;
-        agent.respondToAsk(ask, trimmed);
+        engine.answer(ask, trimmed);
         return;
       }
-      agent.send(trimmed);
-      agent.start();
+      engine.send(trimmed);
     }).catch((err) => {
       this.push("error", err instanceof Error ? err.message : String(err));
       this.setStatus(false, "ready");
+      for (const resolve of this.waiters.splice(0)) resolve("");
     });
   }
 
@@ -360,28 +362,28 @@ export class Thread implements TranscriptData {
   }
 
   interrupt(): void {
-    if (this.pendingAsk && this.agent) {
-      this.agent.respondToAsk(this.pendingAsk, "(the user did not answer)");
+    if (this.pendingAsk && this.running?.answer) {
+      this.running.answer(this.pendingAsk, "(the user did not answer)");
       this.pendingAsk = null;
     }
-    void this.agent?.interrupt();
+    this.running?.interrupt();
   }
 
   /** Resolves when the agent has nothing left to do. */
   async idle(): Promise<void> {
-    const agent = await this.ensureAgent();
-    await agent.awaitIdle();
+    const engine = await this.ensureEngine();
+    await engine.idle();
   }
 
   /** The agent's conversation history (tests, diagnostics). */
   async history(): Promise<unknown> {
-    return (await this.ensureAgent()).snapshot().history;
+    return (await this.ensureEngine()).history();
   }
 
   async stop(): Promise<void> {
     this.save();
-    const agent = this.agentPromise ? await this.agentPromise.catch(() => null) : null;
-    await agent?.stop();
+    const engine = this.enginePromise ? await this.enginePromise.catch(() => null) : null;
+    await engine?.stop();
   }
 }
 
@@ -404,6 +406,15 @@ export class Threads {
       wanted = this.list()[0];
     }
     this.show(wanted ?? this.create());
+  }
+
+  /** Pick up thread directories written since start (an import). */
+  rescan(): void {
+    for (const entry of readdirSync(this.dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || this.all.has(entry.name)) continue;
+      if (!existsSync(join(this.dir, entry.name, "ui.json"))) continue;
+      this.all.set(entry.name, new Thread(entry.name, join(this.dir, entry.name), this.host));
+    }
   }
 
   /** Most recently used first. */
