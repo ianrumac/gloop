@@ -3,6 +3,11 @@ export interface ToolArgument {
   description: string;
   /** Leave the argument out of the JSON schema's `required` list.  Default: false. */
   optional?: boolean;
+  /**
+   * The argument's type in the code-mode SDK declarations.  Default
+   * `"string"`.  The tool still receives it as a string.
+   */
+  type?: "string" | "number" | "boolean";
 }
 
 /** What the interpreter hands a tool alongside its arguments. */
@@ -12,6 +17,13 @@ export interface ToolContext {
    * work when it fires; the interpreter stops waiting either way.
    */
   signal?: AbortSignal;
+  /**
+   * Attach a structured value to this call's result.  In code mode the
+   * calling code receives it instead of the returned text (declare its
+   * shape with `ToolDefinition.returns`); the model in native mode, the
+   * event log and the UI still get the text.
+   */
+  setData?: (value: unknown) => void;
 }
 
 export interface ToolDefinition {
@@ -37,6 +49,13 @@ export interface ToolDefinition {
    * one are exposed as `tools.<name>`.  Ignored outside code mode.
    */
   sdk?: string;
+  /**
+   * TypeScript type of the structured value the tool attaches with
+   * `ctx.setData(…)` — e.g. `"{ stdout: string; exitCode: number }"`.  Shown
+   * as the method's return type in the code-mode SDK.  Default `"string"`
+   * (the code gets the returned text).
+   */
+  returns?: string;
 }
 
 export interface ToolCall {
@@ -67,4 +86,6 @@ export interface ToolResult {
   success: boolean;
   /** Tool call id this result answers (copied from `ToolCall.id`). */
   id?: string;
+  /** Structured value the tool attached (`ToolContext.setData`) — what code-mode code receives. */
+  data?: unknown;
 }

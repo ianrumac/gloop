@@ -78,7 +78,7 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): s
     "",
     "- `code` is the body of an async function — write statements directly, no wrapper function. `await` freely and `return` the result (a final expression is returned for you). You get back that value plus anything it console.logs — nothing else.",
     "- Do the work in code: loop, branch, call several tools, parse their output and feed it into the next call, all in one run. Return the distilled answer rather than raw dumps.",
-    "- Tool methods resolve to the tool's output as a string and throw `ToolError` when the tool fails; use try/catch where a failure is expected.",
+    "- Tool methods resolve to the declared type — an object where one is declared, else the tool's text output — and throw `ToolError` when the tool fails; use try/catch where a failure is expected.",
     "- Variables do not survive between runs; put what you need later on `state`.",
     supportsTypeScript()
       ? "- JavaScript or TypeScript (types are stripped). Everything below is a global — nothing to import."
@@ -162,13 +162,22 @@ function liveGlobals(host: CodeToolHost, mode: ResolvedCodeMode, invoke: SdkInvo
       out[name] = value;
       continue;
     }
+    // An object whose tools were all unloaded mid-run reads as empty.
+    const gone = Object.freeze({});
     const target = (): object => {
       const now = current()[name];
-      if (typeof now !== "object" || now === null) throw new TypeError(`${name} is no longer available`);
-      return now;
+      return typeof now === "object" && now !== null ? now : gone;
     };
     out[name] = new Proxy({}, {
-      get: (_t, prop) => Reflect.get(target(), prop),
+      get: (_t, prop) => {
+        const now = target();
+        if (now === gone && typeof prop === "string" && prop !== "then" && prop !== "toJSON") {
+          throw new TypeError(
+            `${name}.${prop} is not available any more — the tool behind it was unloaded. Every loaded tool is also at tools.<Name>.`,
+          );
+        }
+        return Reflect.get(now, prop);
+      },
       has: (_t, prop) => Reflect.has(target(), prop),
       ownKeys: () => Reflect.ownKeys(target()),
       getOwnPropertyDescriptor: (_t, prop) => {

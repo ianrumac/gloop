@@ -156,7 +156,8 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
           "The EXACT, LITERAL text content to write to the file. This is NOT a description — it is the raw file content.",
       },
     ],
-    execute: async (args) => {
+    returns: "{ path: string; bytes: number }",
+    execute: async (args, ctx) => {
       const content = args.content!;
       const path = args.path!;
 
@@ -177,6 +178,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       }
 
       await io.writeFile(path, content);
+      ctx?.setData?.({ path, bytes: content.length });
       return `Successfully wrote ${content.length} bytes to ${path}`;
     },
   }, {
@@ -184,7 +186,8 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     sdk: "fs.patch",
     description: "Apply a unified diff patch to files. Supports both relative and absolute paths in patch headers.",
     arguments: [{ name: "patch", description: "The full unified diff patch text to apply" }],
-    execute: async (args) => {
+    returns: "{ files: string[] }",
+    execute: async (args, ctx) => {
       const patch = args.patch ?? "";
       if (!patch.trim()) {
         throw new Error("Patch_file requires a non-empty patch argument");
@@ -268,6 +271,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
         await io.writeFile(filePath, content);
       }
 
+      ctx?.setData?.({ files: applied });
       return `Patch applied successfully to ${applied.length} file(s): ${applied.join(", ")}`;
     },
   }, {
@@ -277,8 +281,9 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       "Execute a command in the shell. For long-running commands (servers/watchers), run them in the background (e.g. `... > /tmp/file.log 2>&1 &`) and then inspect logs in follow-up commands so the session does not block.",
     arguments: [
       { name: "command", description: "The command to execute" },
-      { name: "timeoutMs", description: "Optional timeout in milliseconds (e.g. 30000). If exceeded, the command is terminated.", optional: true },
+      { name: "timeoutMs", description: "Optional timeout in milliseconds (e.g. 30000). If exceeded, the command is terminated.", optional: true, type: "number" },
     ],
+    returns: "{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }",
     askPermission: (args) => {
       const cmd = args.command ?? "";
       const dangerous = [/\brm\b/, /\brmdir\b/, /\brm\s+-rf?\b/, /\brm\s+-fr?\b/];
@@ -298,6 +303,12 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       }
 
       const result = await io.exec(args.command!, timeoutMs, ctx?.signal);
+      ctx?.setData?.({
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exitCode: result.exitCode,
+        timedOut: result.timedOut ?? false,
+      });
       return formatShellResult(result);
     },
   }, {

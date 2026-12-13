@@ -70,9 +70,15 @@ const MyTool: ToolDefinition = {
     if (args.input?.includes("dangerous")) return \`MyTool will process dangerous input: \${args.input}\`;
     return null;
   },
+  // Optional: where the tool lives in code mode ("object.method"; default tools.MyTool)
+  // and the TypeScript type of the structured value it hands to code.
+  sdk: "my.process",
+  returns: "{ input: string; length: number }",
   // ctx.signal aborts when the user interrupts the turn — pass it to fetch()
   // or kill child processes with it in long-running tools.
+  // ctx.setData(value) attaches the structured value; the returned string is the text form.
   execute: async (args, ctx) => {
+    ctx?.setData?.({ input: args.input, length: args.input.length });
     return \`Processed: \${args.input}\`;
   },
 };
@@ -100,6 +106,7 @@ If you need to patch a file or just modify a part of it, use Patch_file instead 
 ${options.codeMode
   ? `You work in code mode: your tools are an SDK, and you use them by calling RunCode with code that calls it. The RunCode description lists the SDK — it is always current, including custom tools after a reload.
 Wherever this prompt names a tool, use its SDK method: ReadFile → fs.read, WriteFile → fs.write, Patch_file → fs.patch, Bash → shell.run, AskUser → user.ask, Remember / Forget → memory.remember / memory.forget, ManageContext → context.manage, Subagent → agents.run, Reload → gloop.reload${options.clone ? ", Reboot → gloop.reboot" : ""}, InvokeSkill → skills.<name>.load(). Custom tools from .gloop/tools/ appear as tools.<Name>.
+SDK methods return objects where the SDK declares them: shell.run gives { stdout, stderr, exitCode, timedOut } and does not throw on a non-zero exit — check exitCode.
 Prefer one program over many small runs: read several files, run a command, filter the output and return only what you need. Only what the code returns or logs reaches you.
 CompleteTask stays an ordinary function call.`
   : `Tools are available as function calls. The system will present available tools and you can call them directly.

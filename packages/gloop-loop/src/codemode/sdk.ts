@@ -25,7 +25,7 @@ import { applySkillSubstitutions } from "../skills.js";
 export type SdkInvoke = (
   name: string,
   args: Record<string, string>,
-) => Promise<{ success: boolean; output: string }>;
+) => Promise<{ success: boolean; output: string; data?: unknown }>;
 
 /** One tool's place in the SDK. */
 export interface SdkMethod {
@@ -153,6 +153,10 @@ export function usageOf(m: SdkMethod): string {
   return `${path}({ ${args.map((a) => propertyKey(a.name) + (a.optional ? "?" : "")).join(", ")} })`;
 }
 
+function returnType(tool: ToolDefinition): string {
+  return tool.returns?.trim().replace(/\s+/g, " ") || "string";
+}
+
 function declareMethod(m: SdkMethod, indent: string): string {
   const args = m.tool.arguments;
   if (m.positional) {
@@ -160,14 +164,14 @@ function declareMethod(m: SdkMethod, indent: string): string {
       [m.tool.description, ...args.map((a) => `@param ${toIdentifier(a.name)} ${a.description}`)],
       indent,
     );
-    const params = args.map((a) => `${toIdentifier(a.name)}${a.optional ? "?" : ""}: string`).join(", ");
-    return `${doc}${indent}${m.method}(${params}): Promise<string>;\n`;
+    const params = args.map((a) => `${toIdentifier(a.name)}${a.optional ? "?" : ""}: ${a.type ?? "string"}`).join(", ");
+    return `${doc}${indent}${m.method}(${params}): Promise<${returnType(m.tool)}>;\n`;
   }
   const inner = `${indent}  `;
   const fields = args
-    .map((a) => `${jsDoc([a.description], inner)}${inner}${propertyKey(a.name)}${a.optional ? "?" : ""}: string;\n`)
+    .map((a) => `${jsDoc([a.description], inner)}${inner}${propertyKey(a.name)}${a.optional ? "?" : ""}: ${a.type ?? "string"};\n`)
     .join("");
-  return `${jsDoc([m.tool.description], indent)}${indent}${m.method}(args: {\n${fields}${indent}}): Promise<string>;\n`;
+  return `${jsDoc([m.tool.description], indent)}${indent}${m.method}(args: {\n${fields}${indent}}): Promise<${returnType(m.tool)}>;\n`;
 }
 
 function skillKeys(skills: Skill[]): Map<string, Skill> {
@@ -325,12 +329,13 @@ function bind(methods: SdkMethod[], skills: Skill[], invoke: SdkInvoke): Record<
   const objects: Record<string, Record<string, unknown>> = {};
   for (const m of methods) {
     const path = `${m.object}.${m.method}`;
-    const fn = (...callArgs: unknown[]): Promise<string> => {
+    const fn = (...callArgs: unknown[]): Promise<unknown> => {
       const p = (async () => {
         const args = toToolArgs(m, callArgs);
         const r = await invoke(m.tool.name, args);
         if (!r.success) throw new ToolError(path, r.output);
-        return r.output;
+        // The structured value when the tool attached one, else its text.
+        return r.data !== undefined ? r.data : r.output;
       })();
       // A call the code forgot to await must not become an unhandled rejection.
       p.catch(() => {});
@@ -340,8 +345,16 @@ function bind(methods: SdkMethod[], skills: Skill[], invoke: SdkInvoke): Record<
     (objects[m.object] ??= {})[m.method] = fn;
   }
 
-  // `tools` always exists, so a tool loaded mid-session has somewhere to appear.
-  objects[FALLBACK_OBJECT] ??= {};
+  // `tools` always exists, and reaches every tool by its registered name —
+  // also the ones declared elsewhere — so a tool loaded mid-run is callable
+  // whatever `sdk` path it chose.
+  const all = (objects[FALLBACK_OBJECT] ??= {});
+  for (const m of methods) {
+    const alias = toIdentifier(m.tool.name);
+    if (!(alias in all)) {
+      Object.defineProperty(all, alias, { value: objects[m.object]![m.method], enumerable: false });
+    }
+  }
 
   const globals: Record<string, unknown> = {};
   for (const [name, members] of Object.entries(objects)) {

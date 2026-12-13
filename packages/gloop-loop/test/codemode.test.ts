@@ -136,6 +136,78 @@ describe("buildSdk — runtime", () => {
   });
 });
 
+describe("structured results", () => {
+  const stat: ToolDefinition = {
+    name: "Stat",
+    sdk: "fs.stat",
+    description: "Stat a file",
+    arguments: [
+      { name: "path", description: "The path" },
+      { name: "follow", description: "Follow links", optional: true, type: "boolean" },
+    ],
+    returns: "{ path: string; size: number }",
+    execute: async (a, ctx) => {
+      ctx?.setData?.({ path: a.path, size: 12 });
+      return `${a.path}: 12 bytes`;
+    },
+  };
+
+  test("declared return and argument types", () => {
+    const { declarations } = buildSdk([stat, ...primitiveTools()]);
+    expect(declarations).toContain("stat(path: string, follow?: boolean): Promise<{ path: string; size: number }>;");
+    expect(declarations).toContain("run(command: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }>;");
+    expect(declarations).toContain("write(path: string, content: string): Promise<{ path: string; bytes: number }>;");
+    expect(declarations).toContain("read(path: string): Promise<string>;");
+  });
+
+  test("code gets the object; the model, natively, gets the text", async () => {
+    const provider = new ScriptedProvider([
+      { toolCalls: [tc("c1", "RunCode", { code: `const s = await fs.stat("a.txt"); return s.size + 1;` })] },
+      { text: "done" },
+    ]);
+    const coded = new AgentLoop({ provider, model: "m", tools: [stat], codeMode: true });
+    await coded.sendSync("go");
+    expect(coded.convo.getHistory().find((m) => m.role === "tool")!.content).toBe("13");
+    await coded.stop();
+
+    const native = new AgentLoop({
+      provider: new ScriptedProvider([{ toolCalls: [tc("c1", "Stat", { path: "a.txt" })] }, { text: "done" }]),
+      model: "m",
+      tools: [stat],
+    });
+    await native.sendSync("go");
+    expect(native.convo.getHistory().find((m) => m.role === "tool")!.content).toBe("a.txt: 12 bytes");
+    await native.stop();
+  });
+
+  test("builtins: shell.run and fs.write return objects, user.ask the answer", async () => {
+    const files = new Map<string, string>();
+    const io = {
+      readFile: async (p: string) => files.get(p) ?? "",
+      fileExists: async (p: string) => files.has(p),
+      writeFile: async (p: string, c: string) => { files.set(p, c); },
+      exec: async (command: string) => ({ stdout: `ran ${command}\n`, stderr: "warn", exitCode: 3 }),
+    };
+    const provider = new ScriptedProvider([
+      { toolCalls: [tc("c1", "RunCode", { code: `
+        const w = await fs.write("a.txt", "hello");
+        const r = await shell.run("false", 1000);
+        const answer = await user.ask("ok?");
+        return { w, r, answer, text: await fs.read("a.txt") };` })] },
+      { text: "done" },
+    ]);
+    const agent = new AgentLoop({ provider, model: "m", io, codeMode: true, ask: async () => "yes" });
+    await agent.sendSync("go");
+    expect(JSON.parse(agent.convo.getHistory().find((m) => m.role === "tool")!.content)).toEqual({
+      w: { path: "a.txt", bytes: 5 },
+      r: { stdout: "ran false\n", stderr: "warn", exitCode: 3, timedOut: false },
+      answer: "yes",
+      text: "hello",
+    });
+    await agent.stop();
+  });
+});
+
 describe("runCode", () => {
   test("returns the value after console output", async () => {
     const r = await runCode(`console.log("a", { b: 1 }); return [1, 2];`);
@@ -375,6 +447,29 @@ describe("AgentLoop — codeMode", () => {
     });
     await agent.sendSync("go");
     expect(JSON.parse(toolMessages(agent)[0]!)).toEqual([["Install"], "echo:late"]);
+    await agent.stop();
+  });
+
+  test("a tool loaded mid-run with its own sdk path is reachable as tools.<Name>; an unloaded object reads as empty", async () => {
+    const placed: ToolDefinition = { ...echoTool, name: "Shout", sdk: "text.shout" };
+    const { agent } = agentWith(
+      [
+        { toolCalls: [tc("c1", "RunCode", { code: `await tools.Swap();\nconst viaAlias = await tools.Shout("x");\nlet gone;\ntry { await old.echo("y"); } catch (e) { gone = e.message; }\nreturn { viaAlias, gone, listed: Object.keys(tools) };` })] },
+        { text: "done" },
+      ],
+      { tools: [{ ...echoTool, name: "Old", sdk: "old.echo" }] },
+    );
+    agent.addTool({
+      name: "Swap",
+      description: "swap tools",
+      arguments: [],
+      execute: async () => { agent.removeTool("Old"); agent.addTool(placed); return "swapped"; },
+    });
+    await agent.sendSync("go");
+    const out = JSON.parse(toolMessages(agent)[0]!);
+    expect(out.viaAlias).toBe("echo:x");
+    expect(out.gone).toContain("old.echo is not available any more");
+    expect(out.listed).toEqual(["Swap"]);
     await agent.stop();
   });
 

@@ -102,6 +102,8 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       { name: "task", description: "What the subagent should do, with all the context it needs" },
       { name: "model", description: "Model id for the subagent. Default: the current model.", optional: true },
     ],
+    // The engine attaches the spawn result; a failed subagent is a failed call.
+    returns: "{ summary: string; exitCode: number; log?: string }",
     execute: async () => {
       throw new Error("Subagents are not available in this session.");
     },
@@ -129,7 +131,8 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
     sdk: "gloop.reload",
     description: "Reload custom tools from .gloop/tools/ directory",
     arguments: [],
-    execute: async () => {
+    returns: "{ loaded: number; tools: string[]; errors: string[] }",
+    execute: async (_args, ctx) => {
       // Remove all non-builtin tools
       for (const name of registry.names()) {
         if (!BUILTIN_NAMES.has(name)) {
@@ -181,6 +184,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       if (errors.length) {
         result += `\nErrors:\n${errors.map((e) => `  - ${e}`).join("\n")}`;
       }
+      ctx?.setData?.({ loaded, tools: registry.names(), errors });
       return result;
     },
   });

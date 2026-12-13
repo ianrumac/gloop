@@ -1185,7 +1185,7 @@ async function invokeOne(
     return withToolEvents(fx, call, `spawn: ${spawnTask.substring(0, 50)}`, async () => {
       const r = await runSpawn(world, fx, spawnTask);
       const result = spawnToToolResult(r);
-      return { result: { ...result, name: call.name, id: call.id }, done: r.success ? "ok" : result.output };
+      return { result: { ...result, name: call.name, id: call.id, ...(r.success && { data: r }) }, done: r.success ? "ok" : result.output };
     });
   }
 
@@ -1194,7 +1194,7 @@ async function invokeOne(
     const question = call.args.question ?? "What would you like to do?";
     return withToolEvents(fx, call, question.substring(0, 60), async () => {
       const answer = await runAsk(world, fx, question);
-      return { result: ok(`User answered: ${answer}`), done: "answered" };
+      return { result: { ...ok(`User answered: ${answer}`), data: answer }, done: "answered" };
     });
   }
 
@@ -1300,6 +1300,8 @@ async function invokeOne(
                   !mustPropagate(err, config) && (configured.retryIf ?? defaultRetryIf)(err, attempt),
               }
             : undefined;
+          // What the tool attached with `ctx.setData` on its last attempt.
+          let data: unknown;
           try {
             // Race against the turn's signal so an interrupt unwinds
             // promptly even for a tool that ignores `ctx.signal`.
@@ -1307,7 +1309,13 @@ async function invokeOne(
               world.signal,
               withRetry(
                 policy,
-                () => resolved.execute(innerCtx.args, { signal: world.signal }),
+                () => {
+                  data = undefined;
+                  return resolved.execute(innerCtx.args, {
+                    signal: world.signal,
+                    setData: (value) => { data = value; },
+                  });
+                },
                 {
                   signal: world.signal,
                   onRetry: (info) =>
@@ -1323,7 +1331,7 @@ async function invokeOne(
                 },
               ),
             );
-            return { success: true, output };
+            return { success: true, output, ...(data !== undefined && { data }) };
           } catch (err) {
             // Interrupts and fatal errors (e.g. a Reboot signal) unwind the turn.
             if (mustPropagate(err, config)) throw err;
@@ -1343,7 +1351,13 @@ async function invokeOne(
         span.recordException(result.error);
       }
       return {
-        result: { name: call.name, output, success: result.success, id: call.id },
+        result: {
+          name: call.name,
+          output,
+          success: result.success,
+          id: call.id,
+          ...(result.success && result.data !== undefined && { data: result.data }),
+        },
         done: result.success ? "ok" : output,
       };
     },
