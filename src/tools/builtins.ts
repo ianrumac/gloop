@@ -6,10 +6,11 @@ import {
   createInvokeSkillTool,
   registerBuiltins as libRegisterBuiltins,
   type BuiltinIO,
+  type ExecOptions,
   type ShellResult,
   type Skill,
 } from "@hypen-space/gloop-loop";
-import { exec as shellExec, formatBackgrounded, type ShellResult as GloopShellResult } from "../../bin/shell.ts";
+import { exec as shellExec, formatBackgrounded, readTailLines, type ShellResult as GloopShellResult } from "../../bin/shell.ts";
 
 /** Thrown by the Reboot tool — caught by the outer run loop to trigger process restart. */
 export class RebootError extends Error {
@@ -70,8 +71,23 @@ export function createBunIO(options: BunIOOptions = {}): BuiltinIO {
     async writeFile(path: string, content: string) {
       await Bun.write(path, content);
     },
-    async exec(command: string, timeoutMs?: number, signal?: AbortSignal) {
-      const result = await shellExec({ command, timeoutMs, signal, bgTimeoutMs: options.bashBackgroundAfterMs });
+    async exec(command: string, timeoutMs?: number, signal?: AbortSignal, execOptions?: ExecOptions) {
+      const job = execOptions?.job;
+      const result = await shellExec({
+        command,
+        timeoutMs,
+        signal,
+        bgTimeoutMs: options.bashBackgroundAfterMs,
+        // As a job the command is already in the background: wait for it,
+        // and let the job's log read the files it writes to.
+        ...(job && {
+          noBackground: true,
+          onStart: (files) => job.setTail(async () => {
+            const [out, err] = await Promise.all([readTailLines(files.stdout, 200), readTailLines(files.stderr, 50, 16 * 1024)]);
+            return err.trim() ? `${out}\n[stderr]\n${err}` : out;
+          }),
+        }),
+      });
       return toBuiltinShellResult(result);
     },
   };
@@ -100,7 +116,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       "Hand a self-contained task to a fresh gloop subagent and wait for its summary. Use it for long or separable work (explore, refactor, plan). The subagent starts with no knowledge of this conversation — put everything it needs in the task.",
     arguments: [
       { name: "task", description: "What the subagent should do, with all the context it needs" },
-      { name: "model", description: "Model id for the subagent. Default: the current model.", optional: true },
+      { name: "model", description: "OpenRouter model id for the subagent, e.g. vendor/model-name. Leave it out to use the current model.", optional: true },
     ],
     // The engine attaches the spawn result; a failed subagent is a failed call.
     returns: "{ summary: string; exitCode: number; log?: string }",

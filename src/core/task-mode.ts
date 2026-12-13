@@ -325,8 +325,9 @@ function requestTimeout(raw: string | undefined): number | undefined {
 }
 
 /** Read the child's JSONL output: its CompleteTask summary and final token totals. */
-async function readTaskOutput(outputPath: string): Promise<{ summary: string; usage?: Usage }> {
+async function readTaskOutput(outputPath: string): Promise<{ summary: string; usage?: Usage; error?: string }> {
   let summary = "";
+  let error: string | undefined;
   let usage: Usage | undefined;
   try {
     const text = await Bun.file(outputPath).text();
@@ -337,6 +338,7 @@ async function readTaskOutput(outputPath: string): Promise<{ summary: string; us
         if (event.type === "complete" && typeof event.summary === "string") {
           summary = event.summary;
         }
+        if (event.type === "error" && typeof event.message === "string") error = event.message;
         if (event.type === "usage" && typeof event.totalTokens === "number") {
           usage = {
             promptTokens: Number(event.promptTokens) || 0,
@@ -351,7 +353,7 @@ async function readTaskOutput(outputPath: string): Promise<{ summary: string; us
   } catch {
     // Ignore missing or unreadable output file
   }
-  return { summary, usage };
+  return { summary, usage, ...(error !== undefined && { error }) };
 }
 
 export async function runTaskSubagent(
@@ -419,7 +421,7 @@ export async function runTaskSubagent(
     untrack();
   }
 
-  let { summary, usage } = await readTaskOutput(outputPath);
+  let { summary, usage, error: childError } = await readTaskOutput(outputPath);
   await unlink(outputPath).catch(() => {});
 
   const success = stoppedBy === null && exitCode === 0 && summary.length > 0;
@@ -428,7 +430,8 @@ export async function runTaskSubagent(
   } else if (stoppedBy === "abort") {
     summary = "Task was interrupted and killed.";
   } else if (!summary) {
-    summary = success ? "Task completed." : "Task did not complete.";
+    // Say why, when the child logged an error (a bad model id, a provider failure).
+    summary = success ? "Task completed." : `Task did not complete${childError ? `: ${childError.split("\n")[0]}` : "."}`;
   }
 
   return {
@@ -481,6 +484,11 @@ export function childInheritFlags(parent: Pick<TaskSpawnParent, "model" | "inher
   return flags;
 }
 
+function isModelId(value: string | undefined): boolean {
+  const v = value?.trim();
+  return !!v && !/\s/.test(v);
+}
+
 /** The tool that starts a subagent — see `taskSpawnOptions` and src/tools/builtins.ts. */
 export const SUBAGENT_TOOL_NAME = "Subagent";
 
@@ -501,7 +509,9 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
       // is exactly one `gloop --task …` invocation.
       const req: TaskRequest | null =
         call.name === SUBAGENT_TOOL_NAME
-          ? (call.args.task?.trim() ? { task: call.args.task.trim(), ...(call.args.model?.trim() && { model: call.args.model.trim() }) } : null)
+          // A model id has no spaces — anything else in that slot is a
+          // label the caller added, not a model; the parent's model is used.
+          ? (call.args.task?.trim() ? { task: call.args.task.trim(), ...(isModelId(call.args.model) && { model: call.args.model!.trim() }) } : null)
           : call.name === "Bash" ? parseGloopTaskBashCommand(call.args.command ?? "") : null;
       if (!req) return null;
       requests.set(req.task, req);

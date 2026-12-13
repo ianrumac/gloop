@@ -245,6 +245,16 @@ agent.onEvent((event: AgentEvent) => {
       logEvent({ type: "refresh_system" });
       break;
 
+    case "job_start":
+      console.log(`[job] ${event.id} started — ${event.kind}: ${event.title}`);
+      logEvent({ type: "job_start", id: event.id, kind: event.kind, title: event.title });
+      break;
+
+    case "job_done":
+      console.log(`[job] ${event.id} ${event.status}`);
+      logEvent({ type: "job_done", id: event.id, status: event.status, summary: event.summary, durationMs: event.durationMs });
+      break;
+
     case "task_complete":
       console.log(`\n[complete] ${event.summary}`);
       logEvent({
@@ -317,6 +327,18 @@ logEvent({ type: "start", model, instruction, contextWindow: contextWindow.token
 try {
   // `cause` links this run's first turn to the parent's spawn_start event.
   await agent.sendSync(instruction, cause ? { cause } : undefined);
+} catch {
+  // Event sink already logged the error.
+}
+
+// Background jobs the turn left running are part of the task: wait for them,
+// and for the turns their reports start, before exiting.
+try {
+  while (!shutdown.inProgress && agent.isRunning() && agent.jobs.running().length > 0) {
+    await agent.jobs.idle();
+    await new Promise((r) => setTimeout(r, 0));
+    await agent.awaitIdle();
+  }
 } catch {
   // Event sink already logged the error.
 }

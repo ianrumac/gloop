@@ -118,6 +118,8 @@ describe("buildSdk — runtime", () => {
   test("bad calls explain the usage", async () => {
     await expect(g.fs.read()).rejects.toThrow('Missing required argument "path" — usage: fs.read(path)');
     await expect(g.fs.read("a", "b")).rejects.toThrow("Too many arguments");
+    const typed = buildSdk([{ ...echoTool, name: "Wait", arguments: [{ name: "ms", description: "m", type: "number" }] }]).bind(direct([])) as any;
+    await expect(typed.tools.Wait("soon")).rejects.toThrow('Argument "ms" must be a number, got "soon" — usage: tools.Wait(ms)');
     await expect(g.tools.Search({ query: "x", nope: 1 })).rejects.toThrow('Unknown argument "nope"');
     expect(() => g.fs.nope).toThrow("fs.nope does not exist. Available: fs.read");
   });

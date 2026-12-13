@@ -44,6 +44,7 @@ import type {
 } from "../interceptors.js";
 import { chainBoundary } from "../interceptors.js";
 import type { ToolDefinition } from "../tools/types.js";
+import type { JobContext, JobManager } from "../jobs.js";
 import type { CodeModeConfig, ResolvedCodeMode } from "../codemode/index.js";
 import {
   CodeRunError,
@@ -194,6 +195,8 @@ export interface World {
    * re-run every iteration.  Undefined means armed.
    */
   compactArmed?: boolean;
+  /** Background jobs (see `JobManager`).  When set, code mode exposes `jobs` and `.start()`. */
+  jobs?: JobManager;
   /** Code mode: the `state` object that persists between code runs. */
   codeState?: Record<string, unknown>;
   /** Code mode: a `Reload` ran inside a code run — refresh the system prompt after the batch. */
@@ -284,8 +287,21 @@ export type CoreEvent = Extract<
 export interface Effects {
   streamChunk: (text: string) => void;
   streamDone: () => void;
-  toolStart: (name: string, preview: string, args?: Record<string, string>, callId?: string) => void;
-  toolDone: (name: string, ok: boolean, output: string) => void;
+  /**
+   * A tool started.  May return an id for the invocation; the interpreter
+   * hands it back to `toolDone`, so start/done pair up even when tools run
+   * concurrently (background jobs).  `meta.job` names the job the call
+   * belongs to, if any.
+   */
+  toolStart: (
+    name: string,
+    preview: string,
+    args?: Record<string, string>,
+    callId?: string,
+    meta?: { job?: string },
+  ) => string | void;
+  /** A tool finished.  `id` is what the matching `toolStart` returned. */
+  toolDone: (name: string, ok: boolean, output: string, id?: string) => void;
   /**
    * Record an interpreter event (history writes, LLM request/response,
    * retries, spawns).  Optional — when omitted the interpreter still keeps
@@ -1062,7 +1078,7 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
   }
   if (reason === null) return;
 
-  fx.toolStart("ManageContext", reason);
+  const eventId = fx.toolStart("ManageContext", reason) || undefined;
   let changed = false;
   try {
     const r = await runManageContext(
@@ -1074,9 +1090,9 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
       byTokens ? target : undefined,
     );
     changed = r.changed;
-    fx.toolDone("ManageContext", true, r.output);
+    fx.toolDone("ManageContext", true, r.output, eventId);
   } catch (err) {
-    fx.toolDone("ManageContext", false, `Context management failed: ${errorMessage(err)}`);
+    fx.toolDone("ManageContext", false, `Context management failed: ${errorMessage(err)}`, eventId);
     if (mustPropagate(err, config)) throw err;
   }
   // Only re-arm the token trigger when compaction actually changed
@@ -1089,19 +1105,20 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
  * throws (interrupt, fatal error) the tool still gets a failed `tool_done`
  * so UIs keyed on tool_start never show it running forever.
  */
-async function withToolEvents(
+async function emitToolEvents(
   fx: Effects,
   call: ToolCall,
   preview: string,
   body: () => Promise<{ result: ToolResult; done?: string }>,
+  job?: string,
 ): Promise<ToolResult> {
-  fx.toolStart(call.name, preview, call.args, call.id);
+  const eventId = fx.toolStart(call.name, preview, call.args, call.id, job ? { job } : undefined) || undefined;
   try {
     const { result, done } = await body();
-    fx.toolDone(call.name, result.success, done ?? (result.success ? "ok" : result.output));
+    fx.toolDone(call.name, result.success, done ?? (result.success ? "ok" : result.output), eventId);
     return result;
   } catch (err) {
-    fx.toolDone(call.name, false, err instanceof AbortError ? "interrupted" : errorMessage(err));
+    fx.toolDone(call.name, false, err instanceof AbortError ? "interrupted" : errorMessage(err), eventId);
     throw err;
   }
 }
@@ -1124,7 +1141,7 @@ function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: R
   const native = world.registry
     .toJsonTools()
     .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
-  return [codeToolJson(sdk, mode, native.map((t) => t.function.name)), ...native];
+  return [codeToolJson(sdk, mode, native.map((t) => t.function.name), { jobs: !!world.jobs }), ...native];
 }
 
 /**
@@ -1142,11 +1159,19 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
           tools: () => world.registry.getAll(),
           skills: () => config?.skills ?? [],
           state: (world.codeState ??= {}),
-          invoke: async (name, toolArgs) => {
-            if (world.signal?.aborted) throw new AbortError();
+          invoke: async (name, toolArgs, job) => {
             if (name === "Reload") world.refreshPending = true;
-            return invokeOne({ name, args: toolArgs }, world, fx, config, true);
+            if (job) {
+              // A job outlives the turn: it runs against its own signal, and
+              // never touches the turn's span.
+              if (job.signal.aborted) throw new AbortError();
+              const detached: World = { ...world, signal: job.signal, span: undefined };
+              return invokeOne({ name, args: toolArgs }, detached, fx, config, { nested: true, job });
+            }
+            if (world.signal?.aborted) throw new AbortError();
+            return invokeOne({ name, args: toolArgs }, world, fx, config, { nested: true });
           },
+          ...(world.jobs && { jobs: world.jobs }),
         },
         mode,
       );
@@ -1156,15 +1181,30 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
   };
 }
 
+interface InvokeOptions {
+  /** The call was made from inside a code run (its result is data for the code — not capped). */
+  nested?: boolean;
+  /** The call belongs to a background job: its events are tagged, and the tool is told. */
+  job?: JobContext;
+}
+
 /** Execute one tool call and produce its result (never throws for ordinary tool failures). */
 async function invokeOne(
   call: ToolCall,
   world: World,
   fx: Effects,
   config?: LoopConfig,
-  /** Set for a call made from inside a code run. */
-  nested = false,
+  options: InvokeOptions = {},
 ): Promise<ToolResult> {
+  const nested = options.nested ?? false;
+  const job = options.job;
+  // Every start/done pair of this call carries the job it belongs to.
+  const withToolEvents = (
+    f: Effects,
+    c: ToolCall,
+    preview: string,
+    body: () => Promise<{ result: ToolResult; done?: string }>,
+  ) => emitToolEvents(f, c, preview, body, job?.id);
   const ok = (output: string): ToolResult => ({ name: call.name, output, success: true, id: call.id });
   const fail = (output: string): ToolResult => ({ name: call.name, output, success: false, id: call.id });
 
@@ -1201,6 +1241,12 @@ async function invokeOne(
   // ManageContext — run the context strategy.  A failing strategy is a
   // failed tool result, not a failed turn.
   if (call.name === "ManageContext") {
+    if (job) {
+      // Rewriting history under a turn that is running would corrupt it.
+      return withToolEvents(fx, call, "", async () => ({
+        result: fail("ManageContext cannot run in a background job — call it directly."),
+      }));
+    }
     const instructions = call.args.instructions ?? "Prune stale messages";
     return withToolEvents(fx, call, instructions.substring(0, 60), async () => {
       try {
@@ -1314,6 +1360,7 @@ async function invokeOne(
                   return resolved.execute(innerCtx.args, {
                     signal: world.signal,
                     setData: (value) => { data = value; },
+                    ...(job && { job }),
                   });
                 },
                 {

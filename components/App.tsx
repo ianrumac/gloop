@@ -169,7 +169,30 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           break;
         }
 
+        // Background jobs: one line when a job starts and one when it ends.
+        // Their individual tool calls are not shown — they overlap with the
+        // turn's own and with each other.
+        case "job_start":
+          setCommitted((c) => [
+            ...c,
+            { kind: "notice", id: uid(), tone: "info", text: `⧗ job ${event.id} started — ${event.kind}: ${event.title.slice(0, 80)}` },
+          ]);
+          break;
+
+        case "job_done":
+          setCommitted((c) => [
+            ...c,
+            {
+              kind: "notice",
+              id: uid(),
+              tone: event.status === "done" ? "info" : "warn",
+              text: `● job ${event.id} ${event.status} after ${Math.round(event.durationMs / 1000)}s — ${event.kind}: ${event.title.slice(0, 60)}`,
+            },
+          ]);
+          break;
+
         case "tool_start": {
+          if (event.job) break;
           const tool: LiveTool = { id: event.id, name: event.name, preview: event.preview };
           liveToolsRef.current = [...liveToolsRef.current, tool];
           setLiveTools(liveToolsRef.current);
@@ -196,6 +219,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           break;
 
         case "tool_done": {
+          if (event.job) break;
           // Denied / unknown tools get their tool_start right before this,
           // so normally the live entry exists; fall back to no preview.
           const tool = liveToolsRef.current.find((t) => t.id === event.id) ?? { preview: "" };

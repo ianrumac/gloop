@@ -9,7 +9,7 @@ import { readFile, writeFile, mkdir, access } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
-import type { BuiltinIO, ShellResult } from "../tools/builtins.js";
+import type { BuiltinIO, ExecOptions, ShellResult } from "../tools/builtins.js";
 
 const DEFAULT_TIMEOUT = 120_000; // 2 minutes
 // Hard memory safety cap per stream.  What the model sees is capped much
@@ -36,8 +36,11 @@ export function createNodeIO(): BuiltinIO {
       await writeFile(path, content, "utf-8");
     },
 
-    exec(command: string, timeoutMs?: number, signal?: AbortSignal): Promise<ShellResult> {
-      const timeout = timeoutMs ?? DEFAULT_TIMEOUT;
+    exec(command: string, timeoutMs?: number, signal?: AbortSignal, options?: ExecOptions): Promise<ShellResult> {
+      const job = options?.job;
+      // A background job runs until it exits or is cancelled — unless the
+      // caller asked for a limit.
+      const timeout = timeoutMs ?? (job ? 0 : DEFAULT_TIMEOUT);
       return new Promise((resolve) => {
         if (signal?.aborted) {
           resolve({ stdout: "", stderr: "[interrupted before start]", exitCode: 130, timedOut: false });
@@ -76,8 +79,8 @@ export function createNodeIO(): BuiltinIO {
             finish(1);
           }
         };
-        proc.stdout?.on("data", collect((d) => { stdout += d; }));
-        proc.stderr?.on("data", collect((d) => { stderr += d; }));
+        proc.stdout?.on("data", collect((d) => { stdout += d; job?.write(d); }));
+        proc.stderr?.on("data", collect((d) => { stderr += d; job?.write(d); }));
         proc.on("error", (err) => {
           note = `${stderr ? "\n" : ""}${err.message}`;
           finish(127);
@@ -85,10 +88,12 @@ export function createNodeIO(): BuiltinIO {
         proc.on("close", (code, sig) => {
           finish(code ?? (sig ? 128 + (osConstants.signals[sig] ?? 0) : 1));
         });
-        const timer = setTimeout(() => {
-          killTree();
-          finish(124, true);
-        }, timeout);
+        const timer = timeout > 0
+          ? setTimeout(() => {
+              killTree();
+              finish(124, true);
+            }, timeout)
+          : undefined;
         const onAbort = () => {
           note = `${stderr ? "\n" : ""}[interrupted — process killed]`;
           killTree();
@@ -96,7 +101,8 @@ export function createNodeIO(): BuiltinIO {
         };
         signal?.addEventListener("abort", onAbort, { once: true });
         // Ensure the process doesn't keep the event loop alive if parent exits
-        proc.unref?.();
+        // (a background job is work someone is waiting for — keep it).
+        if (!job) proc.unref?.();
       });
     },
   };

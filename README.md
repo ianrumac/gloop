@@ -128,7 +128,7 @@ In the file, a `compactAt` range is a `[target, trigger]` array. `contextWindow`
 
 The dim line above the prompt shows token usage: `ctx 42.1k/200k (21%) · in 310k · out 12k` — the size of the last request's context against the model's context window, then session totals. Retries and automatic compaction are noted inline; `--resume` starts with `resumed session <file>, N turns`.
 
-`Esc` interrupts the current turn: a running Bash command or subagent is killed (its process group), and the loop stays alive. `Ctrl+C` (or SIGINT / SIGTERM / SIGHUP) quits: it stops the turn, kills processes tied to it, flushes the session log and exits; press it again to quit immediately. A Bash command still running after 60 s is left running in the background on purpose — the model gets its PID and log file — and survives gloop exiting.
+`Esc` interrupts the current turn: a running Bash command or subagent is killed (its process group), and the loop stays alive. Background jobs started in code mode (`agents.run.start(…)`, `shell.run.start(…)`) are not part of the turn: they keep running and report back when they finish. `Ctrl+C` (or SIGINT / SIGTERM / SIGHUP) quits: it stops the turn, kills processes tied to it, flushes the session log and exits; press it again to quit immediately. A Bash command still running after 60 s is left running in the background on purpose — the model gets its PID and log file — and survives gloop exiting.
 
 Headless runs (`--task`, `src/core/headless.ts`) write real token totals in their `complete` and final `usage` JSONL events, and on a signal write a `shutdown` event and exit with 128 + the signal number.
 

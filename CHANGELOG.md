@@ -11,6 +11,9 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 
 - In code mode tools return objects: `shell.run` → `{ stdout, stderr, exitCode, timedOut }`, `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `gloop.reload` → `{ loaded, tools, errors }`, `agents.run` → `{ summary, exitCode, log? }`. A custom tool does the same with `returns` and `ctx.setData(…)` (shown in the system prompt's example).
 
+- **Background jobs in code mode.** `agents.run.start(task)` starts a subagent and returns at once, `shell.run.start(cmd)` does the same for a command (no 60 s detach — it is tracked, `await job.log()` shows its output, `job.cancel()` kills it), and `jobs.start(async () => { … })` backgrounds any code. Several run in parallel; `jobs.wait()` / `await job.result` collect them, in the same turn or a later one. A job that finishes uncollected is reported to the model in a new message. `Esc` interrupts the turn but leaves jobs running; quitting cancels them. The TUI shows a line when a job starts and ends; headless runs (`--task`) wait for running jobs before exiting.
+- A failed subagent's summary says why when the child logged an error (`Task did not complete: … is not a valid model ID`).
+
 ### Changed
 - Default model is `anthropic/claude-opus-5.5` (was `anthropic/claude-opus-4.6`); `--help` and the README named a different, retired default. Model ids in examples, the landing page and tests are current ones.
 - The system prompt now says the working directory is the user's project (where relative paths resolve and work goes) and that gloop's own source is the harness, not the project — models were occasionally writing into gloop's source directory.

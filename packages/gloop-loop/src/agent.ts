@@ -60,6 +60,9 @@ import { llmContextStrategy } from "./defaults/context-manager.js";
 import { describeTrim, projectContext, trimContext, type CompactAtTokens, type ContextStrategy } from "./context.js";
 import { mergeSkillsIntoSystem } from "./skills.js";
 import { codeModeSdk, resolveCodeMode } from "./codemode/index.js";
+import { JobManager, formatJobReport } from "./jobs.js";
+import type { Job } from "./jobs.js";
+import { DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "./tools/output.js";
 import type { CodeModeConfig, Sdk } from "./codemode/index.js";
 import type { Skill } from "./skills.js";
 import { withSpan } from "./trace.js";
@@ -114,6 +117,8 @@ export type {
   AskResponseEvent,
   SpawnStartEvent,
   SpawnDoneEvent,
+  JobStartEvent,
+  JobDoneEvent,
   TaskCompleteEvent,
   InterruptedEvent,
   ErrorEvent,
@@ -416,6 +421,46 @@ export class AgentLoop implements HookTarget {
   /** Id of the most recent event in the current turn — default causal parent. */
   private cursor: string | undefined;
   private toolIdStack: Array<{ id: string; eventId: string }> = [];
+  /** Open tool invocations by id — how a `toolDone` that names its id finds its `tool_start`. */
+  private openTools = new Map<string, { eventId: string; job?: string }>();
+  /** `job_start` event ids by job id, so `job_done` can point at them. */
+  private jobEventIds = new Map<string, string>();
+  /** Serialises confirm / ask prompts: a host shows one at a time, jobs may ask concurrently. */
+  private humanQueue: Promise<unknown> = Promise.resolve();
+  private jobReportScheduled = false;
+
+  /**
+   * Background jobs.  Code mode starts them (`agents.run.start(task)`,
+   * `jobs.start(fn)`); a host can start its own with `agent.jobs.start({ kind,
+   * title, run })`.  Jobs outlive the turn that started them and are
+   * cancelled by `stop()`.  When one finishes without its result having been
+   * collected, the agent is sent a message about it.
+   */
+  readonly jobs: JobManager = new JobManager({
+    onStart: (job) => {
+      const event = this.emit({ type: "job_start", id: job.id, kind: job.kind, title: job.title }, undefined, false);
+      this.jobEventIds.set(job.id, event.eventId);
+    },
+    onDone: (job) => {
+      if (job.status === "running") return;
+      this.emit(
+        {
+          type: "job_done",
+          id: job.id,
+          kind: job.kind,
+          title: job.title,
+          status: job.status,
+          summary: job.summary ?? "",
+          durationMs: (job.endedAt ?? Date.now()) - job.startedAt,
+        },
+        this.jobEventIds.get(job.id),
+        false,
+      );
+      this.jobEventIds.delete(job.id);
+      // Mid-turn the code may still collect the result; report at turn end.
+      if (!this.turnPending) this.scheduleJobReport();
+    },
+  });
   private toolIdCounter = 0;
   private messageIdCounter = 0;
   private lastLlmRequestId: string | undefined;
@@ -459,6 +504,7 @@ export class AgentLoop implements HookTarget {
       opts.tracer,
       opts.interceptors,
     );
+    this.world.jobs = this.jobs;
 
     // 4. Build effects that route through the event log.
     this.effects = this.buildEffects();
@@ -798,6 +844,7 @@ export class AgentLoop implements HookTarget {
     this.inbox.length = 0;
     for (const [, reject] of this.pendingSends) reject(new AbortError());
     this.pendingSends.clear();
+    this.jobs.cancelAll();
     this.interrupt();
     this.wakeInbox();
     if (this.loopPromise) {
@@ -1086,6 +1133,9 @@ export class AgentLoop implements HookTarget {
         this.turnPending = false;
       }
 
+      // Jobs that finished during the turn and were not collected by it.
+      this.reportJobs();
+
       // A turn is only "done" once it is durable.
       await this.flush();
 
@@ -1095,6 +1145,35 @@ export class AgentLoop implements HookTarget {
     }
     // The loop is gone (stop / fatal) — nothing more will become idle.
     for (const done of [...this.idleWaiters]) done();
+  }
+
+  /** Report finished, uncollected jobs once the current tick's completions are in. */
+  private scheduleJobReport(): void {
+    if (this.jobReportScheduled) return;
+    this.jobReportScheduled = true;
+    queueMicrotask(() => {
+      this.jobReportScheduled = false;
+      if (!this.turnPending) this.reportJobs();
+    });
+  }
+
+  /**
+   * Tell the model about jobs that finished without their result being
+   * collected: one message in the inbox, which starts a turn.
+   */
+  private reportJobs(): void {
+    if (!this.running) return;
+    const finished: Job[] = this.jobs.takeUnreported();
+    if (finished.length === 0) return;
+    const cap = Math.min(this.options.maxToolOutputChars || DEFAULT_MAX_TOOL_OUTPUT_CHARS, 20_000);
+    this.enqueue({ role: "user", content: formatJobReport(finished, this.jobs.running(), cap) });
+  }
+
+  /** Run a confirm / ask prompt after any that is already open. */
+  private oneAtATime<T>(prompt: () => Promise<T>): Promise<T> {
+    const next = this.humanQueue.then(prompt, prompt);
+    this.humanQueue = next.catch(() => {});
+    return next;
   }
 
   private nextToolId(): string {
@@ -1128,27 +1207,51 @@ export class AgentLoop implements HookTarget {
 
       streamDone: () => { this.emit({ type: "stream_done" }, this.lastLlmRequestId); },
 
-      toolStart: (name, preview, args, callId) => {
+      toolStart: (name, preview, args, callId, meta) => {
         const id = this.nextToolId();
+        const job = meta?.job;
         const entry = { id, eventId: "" };
-        this.toolIdStack.push(entry);
-        entry.eventId = this.emit({
-          type: "tool_start",
-          id,
-          name,
-          preview,
-          ...(args && { args }),
-          ...(callId && { callId }),
-        }).eventId;
+        // A job's calls are not part of the running turn's causal chain, and
+        // not on the stack a legacy (id-less) `toolDone` pops.
+        if (!job) this.toolIdStack.push(entry);
+        entry.eventId = this.emit(
+          {
+            type: "tool_start",
+            id,
+            name,
+            preview,
+            ...(args && { args }),
+            ...(callId && { callId }),
+            ...(job && { job }),
+          },
+          undefined,
+          !job,
+        ).eventId;
+        this.openTools.set(id, { eventId: entry.eventId, ...(job && { job }) });
+        return id;
       },
 
-      toolDone: (name, ok, output) => {
-        const started = this.toolIdStack.pop();
-        const id = started?.id ?? this.nextToolId();
-        this.emit({ type: "tool_done", id, name, ok, output }, started?.eventId || undefined);
+      toolDone: (name, ok, output, id) => {
+        // Pair by id when the interpreter names one (always, since tools can
+        // overlap); fall back to the stack for an id-less caller.
+        let open = id !== undefined ? this.openTools.get(id) : undefined;
+        if (open && id !== undefined) {
+          const at = this.toolIdStack.findIndex((e) => e.id === id);
+          if (at !== -1) this.toolIdStack.splice(at, 1);
+        } else {
+          const started = this.toolIdStack.pop();
+          id = started?.id ?? this.nextToolId();
+          open = started ? { eventId: started.eventId } : undefined;
+        }
+        this.openTools.delete(id);
+        this.emit(
+          { type: "tool_done", id, name, ok, output, ...(open?.job && { job: open.job }) },
+          open?.eventId || undefined,
+          !open?.job,
+        );
       },
 
-      confirm: (command) => {
+      confirm: (command) => this.oneAtATime(() => {
         const id = `confirm_${++this.requestCounter}`;
         if (opts.confirm) {
           const req = this.emit({ type: "confirm_request", id, command });
@@ -1164,9 +1267,9 @@ export class AgentLoop implements HookTarget {
           this.pendingConfirms.set(id, entry);
           entry.eventId = this.emit({ type: "confirm_request", id, command }).eventId;
         });
-      },
+      }),
 
-      ask: (question) => {
+      ask: (question) => this.oneAtATime(() => {
         const id = `ask_${++this.requestCounter}`;
         if (opts.ask) {
           const req = this.emit({ type: "ask_request", id, question });
@@ -1180,7 +1283,7 @@ export class AgentLoop implements HookTarget {
           this.pendingAsks.set(id, entry);
           entry.eventId = this.emit({ type: "ask_request", id, question }).eventId;
         });
-      },
+      }),
 
       remember: async (content) => {
         if (opts.remember) await opts.remember(content);

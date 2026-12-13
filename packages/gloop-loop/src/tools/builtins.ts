@@ -80,7 +80,20 @@ export interface BuiltinIO {
    * Execute a shell command. Return structured result.  `signal` fires when
    * the turn is interrupted — implementations should kill the process.
    */
-  exec(command: string, timeoutMs?: number, signal?: AbortSignal): Promise<ShellResult>;
+  exec(command: string, timeoutMs?: number, signal?: AbortSignal, options?: ExecOptions): Promise<ShellResult>;
+}
+
+export interface ExecOptions {
+  /**
+   * The command runs as a background job.  It should run until it exits or
+   * `signal` fires — no default timeout, no detaching on its own — and make
+   * its output readable while it runs, by `write`-ing it as it arrives or by
+   * handing `setTail` a reader for it.
+   */
+  job?: {
+    write(text: string): void;
+    setTail(read: () => string | Promise<string>): void;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +315,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
         timeoutMs = parsed;
       }
 
-      const result = await io.exec(args.command!, timeoutMs, ctx?.signal);
+      const result = await io.exec(args.command!, timeoutMs, ctx?.signal, ctx?.job ? { job: ctx.job } : undefined);
       ctx?.setData?.({
         stdout: result.stdout,
         stderr: result.stderr,
