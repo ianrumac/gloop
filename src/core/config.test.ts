@@ -21,10 +21,21 @@ import {
   toolOutputCapNote,
 } from "./config.ts";
 
+describe("toolMode", () => {
+  test("--tool-mode code turns code mode on and is handed to subagents", () => {
+    const r = resolveSettings({ mode: "interactive", flags: { toolMode: "code" } });
+    expect(r.settings.toolMode).toBe("code");
+    expect(agentOptionsFor(r.settings).codeMode).toBe(true);
+    expect(inheritedFlags(r).toolMode).toBe("code");
+    expect(agentOptionsFor(resolveSettings({ mode: "interactive" }).settings).codeMode).toBeUndefined();
+    expect(() => resolveSettings({ mode: "interactive", flags: { toolMode: "lisp" } })).toThrow('"native" or "code"');
+  });
+});
+
 describe("resolveSettings", () => {
   test("defaults depend on the mode", () => {
     expect(resolveSettings({ mode: "interactive" }).settings).toEqual({
-      maxIterations: 200, retries: 3, maxToolOutput: 50_000, compactAt: 0.85, compaction: "fold", taskTimeoutMs: 1_800_000,
+      maxIterations: 200, retries: 3, maxToolOutput: 50_000, compactAt: 0.85, compaction: "fold", toolMode: "native", taskTimeoutMs: 1_800_000,
     });
     expect(resolveSettings({ mode: "headless" }).settings.maxIterations).toBe(100);
   });

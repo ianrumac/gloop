@@ -6,6 +6,8 @@ export interface SystemPromptOptions {
   clone?: boolean;
   /** The tool-output cap in characters (settings.maxToolOutput); 0 / unset = no note. */
   maxToolOutput?: number;
+  /** Code mode: tools are reached through RunCode and the SDK, not as function calls. */
+  codeMode?: boolean;
 }
 
 export async function buildSystemPrompt(options: SystemPromptOptions = {}): Promise<string> {
@@ -94,8 +96,14 @@ Always ReadFile first before writing to an existing file, then provide the full 
 If you need to patch a file or just modify a part of it, use Patch_file instead of WriteFile, passing a git-style unified diff patch as the argument.
 
 ==== TOOL CALLING ====
-Tools are available as function calls. The system will present available tools and you can call them directly.
-Tool results will be returned to you for further processing.
+${options.codeMode
+  ? `You work in code mode: your tools are an SDK, and you use them by calling RunCode with code that calls it. The RunCode description lists the SDK — it is always current, including custom tools after a reload.
+Wherever this prompt names a tool, use its SDK method: ReadFile → fs.read, WriteFile → fs.write, Patch_file → fs.patch, Bash → shell.run, AskUser → user.ask, Remember / Forget → memory.remember / memory.forget, ManageContext → context.manage, Reload → gloop.reload${options.clone ? ", Reboot → gloop.reboot" : ""}, InvokeSkill → skills.<name>.load(). Custom tools from .gloop/tools/ appear as tools.<Name>.
+Prefer one program over many small runs: read several files, run a command, filter the output and return only what you need. Only what the code returns or logs reaches you.
+A subagent is shell.run('gloop --task "<task description>"').
+CompleteTask stays an ordinary function call.`
+  : `Tools are available as function calls. The system will present available tools and you can call them directly.
+Tool results will be returned to you for further processing.`}
 ${capNote ? `${capNote}\n` : ""}
 ==== TASK COMPLETION ====
 When you finish a task, call CompleteTask with a short summary. That is the explicit "done" signal — the harness uses it to mark the task complete and stop the turn cleanly.

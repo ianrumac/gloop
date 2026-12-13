@@ -59,6 +59,8 @@ import {
 import { llmContextStrategy } from "./defaults/context-manager.js";
 import { describeTrim, projectContext, trimContext, type CompactAtTokens, type ContextStrategy } from "./context.js";
 import { mergeSkillsIntoSystem } from "./skills.js";
+import { codeModeSdk, resolveCodeMode } from "./codemode/index.js";
+import type { CodeModeConfig, Sdk } from "./codemode/index.js";
 import type { Skill } from "./skills.js";
 import { withSpan } from "./trace.js";
 import {
@@ -139,6 +141,14 @@ export interface AgentLoopOptions {
    * into the system prompt; `/skill-name` input is resolved to the skill body.
    */
   skills?: Skill[];
+  /**
+   * Code mode: the model gets one `RunCode` tool and writes code against an
+   * SDK generated from the tools and skills (`await fs.read(path)`,
+   * `await skills.deploy.load()`), instead of one function call per tool.
+   * `true` uses the defaults — see `CodeModeConfig`.  `agent.sdk()` returns
+   * the declarations the model sees.
+   */
+  codeMode?: boolean | CodeModeConfig;
   /** Custom BuiltinIO for primitiveTools(). Only used when tools is not provided. */
   io?: BuiltinIO;
   /** Tools to use. Defaults to `primitiveTools(io)`. */
@@ -464,6 +474,7 @@ export class AgentLoop implements HookTarget {
       isFatal: opts.isFatal,
       skills: opts.skills,
       retry: opts.retry,
+      codeMode: opts.codeMode,
     };
 
     for (const hook of opts.hooks ?? []) this.attach(hook);
@@ -853,6 +864,16 @@ export class AgentLoop implements HookTarget {
     return this;
   }
 
+  /**
+   * The code-mode SDK for the current tools and skills: `declarations` is
+   * the TypeScript the model is shown, `bind(invoke)` builds the runtime
+   * objects.  Available whether or not `codeMode` is on.
+   */
+  sdk(): Sdk {
+    const mode = resolveCodeMode(this.options.codeMode || true)!;
+    return codeModeSdk(this.registry.getAll(), this.options.skills ?? [], mode);
+  }
+
   /** Register a tool.  Takes effect on the next turn. */
   addTool(tool: ToolDefinition): this {
     this.registry.register(tool);
@@ -907,7 +928,7 @@ export class AgentLoop implements HookTarget {
   private withSkills(prompt: string | undefined): string {
     const skills = this.options.skills ?? [];
     if (!skills.length || prompt?.includes(SKILLS_MARKER)) return prompt ?? "";
-    return mergeSkillsIntoSystem(prompt, skills);
+    return mergeSkillsIntoSystem(prompt, skills, { codeMode: !!this.options.codeMode });
   }
 
   /** Reset the interpreter's per-conversation counters. */
@@ -1215,7 +1236,8 @@ export class AgentLoop implements HookTarget {
 
       listTools: opts.listTools ?? (() => {
         const names = this.registry.names();
-        return `${names.length} tools available: ${names.join(", ")}`;
+        const listing = `${names.length} tools available: ${names.join(", ")}`;
+        return this.options.codeMode ? `${listing}\n\nCode mode SDK:\n${this.sdk().declarations}` : listing;
       }),
 
       spawn: opts.spawn ?? (async () => ({

@@ -31,6 +31,12 @@ export interface ToolDefinition {
    * overrides `maxToolOutputChars` for this tool.  `0` disables the cap.
    */
   maxOutputChars?: number;
+  /**
+   * Where the tool lives in the code-mode SDK, as `"object.method"` —
+   * e.g. `"fs.read"` makes it callable as `fs.read(path)`.  Tools without
+   * one are exposed as `tools.<name>`.  Ignored outside code mode.
+   */
+  sdk?: string;
 }
 
 export interface ToolCall {

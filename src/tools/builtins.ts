@@ -93,6 +93,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   if (options.clone) {
     registry.register({
       name: "Reboot",
+      sdk: "gloop.reboot",
       description:
         "Save the current conversation history, restart with fresh code, and resume where you left off. Use this after modifying the agent's own codebase so changes take effect.",
       arguments: [
@@ -107,6 +108,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   // Gloop-specific: Reload custom tools from .gloop/tools/
   registry.register({
     name: "Reload",
+    sdk: "gloop.reload",
     description: "Reload custom tools from .gloop/tools/ directory",
     arguments: [],
     execute: async () => {

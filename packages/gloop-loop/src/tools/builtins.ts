@@ -133,6 +133,7 @@ export function registerBuiltins(
 function _buildTools(io: BuiltinIO): ToolDefinition[] {
   return [{
     name: "ReadFile",
+    sdk: "fs.read",
     description: "Read a file from the filesystem",
     arguments: [{ name: "path", description: "The path to the file to read" }],
     execute: async (args) => {
@@ -144,6 +145,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     },
   }, {
     name: "WriteFile",
+    sdk: "fs.write",
     description:
       "Write LITERAL file content to a file. The content argument MUST be the complete, exact text to write — NOT a description or instruction of what to write. For example: WriteFile(\"foo.ts\", \"export const x = 1;\\n\") is correct. WriteFile(\"foo.ts\", \"Add an export\") is WRONG — that would write the literal string 'Add an export' into the file.",
     arguments: [
@@ -179,6 +181,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     },
   }, {
     name: "Patch_file",
+    sdk: "fs.patch",
     description: "Apply a unified diff patch to files. Supports both relative and absolute paths in patch headers.",
     arguments: [{ name: "patch", description: "The full unified diff patch text to apply" }],
     execute: async (args) => {
@@ -269,6 +272,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     },
   }, {
     name: "Bash",
+    sdk: "shell.run",
     description:
       "Execute a command in the shell. For long-running commands (servers/watchers), run them in the background (e.g. `... > /tmp/file.log 2>&1 &`) and then inspect logs in follow-up commands so the session does not block.",
     arguments: [
@@ -308,6 +312,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     },
   }, {
     name: "AskUser",
+    sdk: "user.ask",
     description:
       "Ask the user a question and wait for their response. Use this when you need clarification, a decision, or any input from the user before continuing.",
     arguments: [
@@ -318,6 +323,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     },
   }, {
     name: "Remember",
+    sdk: "memory.remember",
     description:
       "Store a short note in persistent memory. Use this to remember things about the system, projects, tools, user preferences, or yourself. Store short notes only — never raw command output, full files, or long logs.",
     arguments: [
@@ -326,6 +332,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     execute: async (args) => args.content || "",
   }, {
     name: "Forget",
+    sdk: "memory.forget",
     description:
       "Remove a previously stored note from persistent memory. Use this to clear outdated or incorrect information.",
     arguments: [
@@ -334,6 +341,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
     execute: async (args) => args.content || "",
   }, {
     name: "ManageContext",
+    sdk: "context.manage",
     description:
       "Start a context management session to review and prune conversation history. Call when context is getting long or cluttered with old tool results.",
     arguments: [

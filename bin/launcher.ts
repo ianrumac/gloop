@@ -74,6 +74,10 @@ SAFETY OPTIONS (also settable in .gloop/config.json; flags win)
   --compaction <mode>  How automatic compaction trims: fold (default; old
                        turns folded into short notes, no model call) or
                        llm (a model summarises).
+  --tool-mode <mode>   How the model uses tools: native (default; one
+                       function call per tool) or code (code mode: it
+                       writes code against an SDK generated from the
+                       tools and skills — fs.read(), shell.run(), …).
   --task-timeout <ms>  Kill a --task subagent after this long.  Default
                        1800000 (30 min).  0 = no limit.
 
@@ -87,7 +91,8 @@ SUBCOMMANDS
 CONFIG FILE
   .gloop/config.json   Optional, per project.  Keys: maxIterations, retries,
                        maxToolOutput, compactAt, contextWindow, compaction,
-                       keepTurns, taskTimeoutMs, maxTokens, llmIdleTimeoutMs.
+                       toolMode, keepTurns, taskTimeoutMs, maxTokens,
+                       llmIdleTimeoutMs.
                        e.g. { "compactAt": [0.6, 0.85], "maxTokens": 16000 }
 
 ENVIRONMENT

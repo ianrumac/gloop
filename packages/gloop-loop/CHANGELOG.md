@@ -2,6 +2,14 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Code mode** (`codeMode: true | CodeModeConfig`). The model is offered one tool, `RunCode`, whose description carries TypeScript declarations generated from the registry and the skills; the code it sends calls tools as methods (`await fs.read(path)`) and skills as objects (`await skills.deployApp.load()`). Each method call goes through the normal tool boundary (permission, interceptors, spawn classification, retries, nested `tool_start` / `tool_done`), one at a time; a failing tool throws `ToolError`; results handed to code are not capped, the run's own output is. `state` persists between runs. `CompleteTask` stays native. See the README's "Code mode" section.
+- `ToolDefinition.sdk` — the tool's `"object.method"` path in the code-mode SDK; the built-ins have one (`fs.read`, `fs.write`, `fs.patch`, `shell.run`, `user.ask`, `memory.remember`, `memory.forget`, `context.manage`). Tools without one are `tools.<Name>`.
+- `agent.sdk()`, and exports `buildSdk`, `runCode`, `ToolError`, `formatValue`, `supportsTypeScript`, `resolveCodeMode`, `codeModeSdk`, `codeToolJson`, `runCodeForHost`, `CodeRunError`.
+- `mergeSkillsIntoSystem(base, skills, { codeMode })` — words the listing for `skills.<name>.load()` instead of `InvokeSkill`. In code mode `/tools` also prints the SDK.
+
 ## [0.5.0]
 
 ### Changed

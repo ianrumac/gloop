@@ -97,6 +97,7 @@ gloop graph --html # write a self-contained interactive log viewer next to the l
 | `--compact-at <x>` | `0.85` | When to compact the context automatically: a fraction of the model's context window (`0 < x <= 1`, e.g. `0.85`), an absolute token count (an integer `> 1`, e.g. `150000`), or a range `target-trigger` (`0.6-0.85`, `90000-150000`; `..` works too) — compaction fires at the trigger and brings the context down toward the target, so it settles in the range. Both ends must be the same kind. An absolute trigger above the window is clamped to 95% of it (with a notice). `0` = never. |
 | `--context-window <n>` | looked up | The model's context window in tokens. By default it is looked up in the OpenRouter models list (`${OPENROUTER_BASE_URL}/models` when a base URL is set), cached per model for a day in `.gloop/models-cache.json`; if that fails (2 s timeout, never fatal) gloop assumes 128000. Subagents on the same model get the parent's figure. |
 | `--compaction fold\|llm` | `fold` | How automatic compaction trims: `fold` folds old turns into short notes without a model call; `llm` has a model summarise. The model's own `ManageContext` call always uses the model. |
+| `--tool-mode native\|code` | `native` | How the model uses tools. `code` is code mode: instead of one function call per tool it gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills (`await fs.read(p)`, `await shell.run(cmd)`, `await skills.deploy.load()`, custom tools as `tools.<Name>`), so one model call can chain many tool calls and return only the distilled result. `/tools` prints the SDK. See [Code mode](packages/gloop-loop/README.md#code-mode--tools-and-skills-as-an-sdk). |
 | `--task-timeout <ms>` | 1800000 | Kill a `--task` subagent after this long. `0` = no limit. |
 
 Subagents started with `gloop --task` from a Bash call inherit the parent's explicitly set options (their own flags win). Only a Bash call that is *just* the `gloop --task …` invocation runs as a linked subagent; `gloop --task x && echo done` or `… > out.txt` runs as an ordinary shell command.
@@ -113,6 +114,7 @@ The same settings, per project, as JSON. Flags override the file; the file overr
   "compactAt": [0.6, 0.85],
   "contextWindow": 200000,
   "compaction": "fold",
+  "toolMode": "native",
   "keepTurns": 3,
   "taskTimeoutMs": 1800000,
   "maxTokens": 16000,

@@ -48,7 +48,7 @@ import { createShutdown, installSignalHandlers } from "./shutdown.ts";
 
 function usage(): never {
   console.error(
-    'Usage: bun headless.ts --model <provider/model> [--provider <name>] [--output <path>] [--debug] [--task "<task>"] [--session <log>] [--agent-id <id>] [--cause <json>] [--max-iterations <n>] [--retries <n>] [--max-tool-output <n>] [--compact-at <n|range>] [--context-window <tokens>] [--compaction fold|llm] [--task-timeout <ms>] "<instruction>"',
+    'Usage: bun headless.ts --model <provider/model> [--provider <name>] [--output <path>] [--debug] [--task "<task>"] [--session <log>] [--agent-id <id>] [--cause <json>] [--max-iterations <n>] [--retries <n>] [--max-tool-output <n>] [--compact-at <n|range>] [--context-window <tokens>] [--compaction fold|llm] [--tool-mode native|code] [--task-timeout <ms>] "<instruction>"',
   );
   process.exit(1);
 }
@@ -109,7 +109,7 @@ if (compactAt.notice) console.error(`gloop: ${compactAt.notice}`);
 
 const skills = await discoverSkills(process.cwd());
 
-let systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput });
+let systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput, codeMode: settings.toolMode === "code" });
 debugLog("SYSTEM", systemPrompt);
 
 const rebootSession = await loadRebootSession();
@@ -169,7 +169,7 @@ const agent: AgentLoop = await AgentLoop.resume({
   },
 
   refreshSystem: async () => {
-    systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput });
+    systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput, codeMode: settings.toolMode === "code" });
     debugLog("SYSTEM", "System prompt refreshed");
     return systemPrompt;
   },
