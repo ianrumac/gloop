@@ -10,9 +10,10 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import {
-  AgentLoop, createJsonlEventStore, isEphemeralEvent,
-  type AgentLoopOptions, type ToolDefinition,
+  AgentLoop, createJsonlEventStore, createNodeIO, isEphemeralEvent,
+  type AgentLoopOptions, type BuiltinIO, type ToolDefinition,
 } from "@hypen-space/gloop-loop";
 import { message, stepsState, summarizeSteps, toBlocks, type Message, type MessageKind, type Step } from "./messages.js";
 
@@ -45,6 +46,23 @@ export interface ThreadHost {
 
 const NEW_TITLE = "New thread";
 
+/**
+ * File and shell access rooted in the project: relative paths resolve
+ * against it and commands start in it, wherever Astral itself was launched
+ * from (and whichever project is open).
+ */
+export function projectIO(projectDir: string): BuiltinIO {
+  const base = createNodeIO();
+  const at = (path: string) => (isAbsolute(path) ? path : resolve(projectDir, path));
+  const quoted = `'${projectDir.replaceAll("'", `'\\''`)}'`;
+  return {
+    readFile: (path) => base.readFile(at(path)),
+    fileExists: (path) => base.fileExists(at(path)),
+    writeFile: (path, content) => base.writeFile(at(path), content),
+    exec: (command, timeoutMs, signal) => base.exec(`cd ${quoted} && ${command}`, timeoutMs, signal),
+  };
+}
+
 export class Thread implements TranscriptData {
   messages: Message[] = [];
   pinned: Pin[] = [];
@@ -67,6 +85,8 @@ export class Thread implements TranscriptData {
   private readonly openCalls = new Map<string, string>();
   private lastReply = "";
   private spoke = false;
+  /** Callers of `ask`, resolved with the reply when the turn ends. */
+  private waiters: ((reply: string) => void)[] = [];
   /** An AskUser question waiting for the user's next message. */
   private pendingAsk: string | null = null;
 
@@ -220,7 +240,15 @@ export class Thread implements TranscriptData {
         this.save();
         const reply = this.lastReply;
         this.lastReply = "";
-        this.host.replied(this, reply);
+        const waiters = this.waiters;
+        this.waiters = [];
+        if (waiters.length > 0) {
+          // Someone asked on the user's behalf and will relay the answer themselves.
+          const shown = this.messages.filter((m) => m.kind === "app").at(-1)?.app;
+          for (const resolve of waiters) resolve(reply || (shown ? `Put ${shown} on screen.` : "Done."));
+        } else {
+          this.host.replied(this, reply);
+        }
       })
       .on("stream_chunk", (e) => this.say(e.text))
       .on("stream_done", () => { this.streaming = null; })
@@ -307,6 +335,14 @@ export class Thread implements TranscriptData {
     }).catch((err) => {
       this.push("error", err instanceof Error ? err.message : String(err));
       this.setStatus(false, "ready");
+    });
+  }
+
+  /** Send a request and get the agent's reply to it (voice mode's hand-off). */
+  ask(text: string): Promise<string> {
+    return new Promise((resolve) => {
+      this.waiters.push(resolve);
+      this.send(text);
     });
   }
 

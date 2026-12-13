@@ -113,20 +113,19 @@ Speech models come from OpenRouter.
 - **Dictate** (`Cmd/Ctrl+D`, or the button in the composer): the microphone
   as a keyboard. Record, press again, and the text lands in the composer for
   you to edit and send.
-- **Voice mode** (`Cmd/Ctrl+Shift+D`, or the button): a conversation out loud.
-  The composer becomes a listening bar; what you say is sent when you stop
-  speaking (or tap the button), the answer is spoken, and it listens again
-  until you end it. Two ways it can run, chosen in the voice settings:
-  - *Agent, spoken* — speech to text → the agent, with all its tools and apps
-    → its reply read aloud. This is the default.
-  - *Speech-to-speech model* — the audio goes straight to an audio-in /
-    audio-out model (`openai/gpt-audio`, `gpt-audio-mini`) and its audio is
-    played back. More natural, but it is a separate model: it does not see the
-    conversation and cannot use tools or draw apps.
-- **Read replies aloud** speaks every reply; `Esc` stops speech.
+- **Voice mode** (`Cmd/Ctrl+Shift+D`, or the button): a conversation with a
+  speech-to-speech model (`openai/gpt-audio-mini` by default). Your audio goes
+  to it as audio and its answer comes back as audio — there is no
+  transcription step — and it listens again when it has finished speaking.
+  The speech model is not the agent: it cannot read files or draw. It has one
+  tool, `ask_agent`, which hands a request to the thread's agent; the agent's
+  work and reply appear in the thread as usual, and the speech model tells you
+  the gist. Small talk it answers itself.
+- **Read replies aloud** speaks replies to typed messages with a text-to-speech
+  model; `Esc` stops speech.
 - The sliders button at the bottom of the sidebar opens the voice settings: dropdowns (with a filter) for the
-  speech-to-text model, the text-to-speech model and voice, the talk mode,
-  and the speech-to-speech model and voice. The lists are fetched live from
+  voice-mode model and its voice, the dictation model, and the read-aloud
+  model and voice. The lists are fetched live from
   OpenRouter's catalogue, with a built-in shortlist offline. Choices are kept
   per project in `.astral/voice.json`.
 
@@ -146,11 +145,13 @@ on the server's machine: `rec` (sox), `pw-record`, `parecord`, `arecord` or
 **Playback** is a command-line player on the server's machine: `afplay`
 (built into macOS), `ffplay`, `mpv`, `play` and others, or `ASTRAL_PLAY_CMD`.
 
-Untested against real hardware and real speech models: the request and
-response shapes follow OpenRouter's documentation and are covered by tests
-with a fake transport, and the UI flows run in demo mode, but no audio has
-been recorded, transcribed or played end to end. The speech-to-speech reply
-is assumed to be 24 kHz PCM, which OpenRouter does not document.
+Checked against real models through OpenRouter, with synthesized speech
+standing in for a microphone: dictation transcribes correctly; a voice-mode
+turn the speech model answers itself takes about two seconds; a turn handed to
+the agent (which drew an app) took 15–40 seconds, most of it the agent; and a
+follow-up question used the previous turn's context. The speech model's
+summary of the agent's answer is a paraphrase and can be loose. Not yet
+exercised: a physical microphone and speaker, and the end-of-speech detection.
 
 ## Native app
 
@@ -196,8 +197,8 @@ and `ui.setTheme`. Known gaps:
 - **Free-form drawing.** Hypen has layout, controls and charts (`Path` takes
   SVG path data in chart units), but no general canvas primitive, so a
   node-link graph with edges has to be built from chart marks today.
-- **Voice end to end.** A real model has driven the agent and the render
-  agent; speech models and audio hardware have not been exercised.
+- **Audio hardware.** Real models have driven the agent, the render agent and
+  voice; a physical microphone and speaker have not been exercised.
 - **Render agent visibility.** Its work shows only as a status line; its own
   event log is not kept or linked to the main conversation's.
 - **Permissions.** Tool calls are auto-approved and there is no confirm

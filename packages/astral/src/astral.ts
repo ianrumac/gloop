@@ -22,7 +22,7 @@ import { Workspace } from "./workspace.js";
 import { SEED_SHELL } from "./seed.js";
 import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
-import { Thread, Threads, type ThreadHost } from "./thread.js";
+import { projectIO, Thread, Threads, type ThreadHost } from "./thread.js";
 import { Projects } from "./projects.js";
 import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
@@ -162,6 +162,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       provider: options.provider,
       model: options.model,
       system: mainPrompt({ projectDir }),
+      io: projectIO(projectDir),
       codeMode: { guide: UI_GUIDE, nativeTools: [] },
       confirm: async () => true,
     }),
@@ -195,7 +196,15 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
         audio: options.audio ?? new CommandAudio(),
         settings: voiceSettings,
         clientMic: options.clientMic,
-        send,
+        ask: (request) => threads.active.ask(request),
+        context: () => {
+          const thread = threads.active;
+          const recent = thread.messages
+            .filter((m) => m.kind === "user" || m.kind === "assistant" || m.kind === "app")
+            .slice(-6)
+            .map((m) => (m.kind === "app" ? `[app on screen: ${m.app}]` : `${m.kind}: ${m.text.slice(0, 300)}`));
+          return [`Project: ${basename(projectDir)}`, `Thread: ${thread.title}`, ...recent].join("\n");
+        },
         saveSettings: (settings) => writeFileSync(voiceFile, JSON.stringify(settings, null, 2) + "\n"),
       })
     : null;

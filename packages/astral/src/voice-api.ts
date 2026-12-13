@@ -26,6 +26,26 @@ export interface SpokenReply {
   /** Raw PCM16 audio. */
   pcm: Uint8Array;
   transcript: string;
+  /** Tools the model asked for instead of (or before) answering. */
+  toolCalls: { id: string; name: string; arguments: string }[];
+}
+
+/** A chat message for a speech model: text, or text and audio parts. */
+export type SpeechMessage =
+  | { role: "system" | "user" | "assistant"; content: string }
+  | { role: "user"; content: ({ type: "text"; text: string } | { type: "input_audio"; input_audio: { data: string; format: string } })[] }
+  | { role: "assistant"; content: string | null; tool_calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export interface SpeechTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+/** An audio clip as a message part. */
+export function audioPart(audio: Uint8Array, format = "wav"): { type: "input_audio"; input_audio: { data: string; format: string } } {
+  return { type: "input_audio", input_audio: { data: base64(audio), format } };
 }
 
 export interface VoiceApi {
@@ -33,11 +53,10 @@ export interface VoiceApi {
   transcribe(wav: Uint8Array, model: string, signal?: AbortSignal): Promise<string>;
   /** Returns MP3 bytes. */
   speak(text: string, model: string, voice: string | undefined, signal?: AbortSignal): Promise<Uint8Array>;
+  /** One turn of a speech-to-speech model: messages in, spoken reply (or tool calls) out. */
   converse(
-    history: { role: "system" | "user" | "assistant"; content: string }[],
-    wav: Uint8Array,
-    model: string,
-    voice: string,
+    messages: SpeechMessage[],
+    options: { model: string; voice: string; tools?: SpeechTool[] },
     signal?: AbortSignal,
   ): Promise<SpokenReply>;
 }
@@ -146,25 +165,23 @@ export class OpenRouterVoice implements VoiceApi {
   }
 
   async converse(
-    history: { role: "system" | "user" | "assistant"; content: string }[],
-    wav: Uint8Array,
-    model: string,
-    voice: string,
+    messages: SpeechMessage[],
+    options: { model: string; voice: string; tools?: SpeechTool[] },
     signal?: AbortSignal,
   ): Promise<SpokenReply> {
     const res = await this.fetch(`${this.base}/chat/completions`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
-        model,
-        messages: [
-          ...history,
-          { role: "user", content: [{ type: "input_audio", input_audio: { data: base64(wav), format: "wav" } }] },
-        ],
+        model: options.model,
+        messages,
         modalities: ["text", "audio"],
         // Audio output is only served streamed, and only as pcm16.
-        audio: { voice, format: "pcm16" },
+        audio: { voice: options.voice, format: "pcm16" },
         stream: true,
+        ...(options.tools?.length
+          ? { tools: options.tools.map((t) => ({ type: "function", function: t })) }
+          : {}),
       }),
       signal,
     });
@@ -195,6 +212,8 @@ export async function readSpokenStream(body: ReadableStream<Uint8Array>): Promis
   };
   let transcript = "";
   let text = "";
+  // Tool calls arrive in pieces, keyed by index: a name once, arguments as fragments.
+  const calls: { id: string; name: string; arguments: string }[] = [];
   const take = (line: string) => {
     if (!line.startsWith("data:")) return;
     const data = line.slice(5).trim();
@@ -206,6 +225,12 @@ export async function readSpokenStream(body: ReadableStream<Uint8Array>): Promis
     if (typeof delta?.audio?.data === "string") takeAudio(delta.audio.data);
     if (typeof delta?.audio?.transcript === "string") transcript += delta.audio.transcript;
     if (typeof delta?.content === "string") text += delta.content;
+    for (const call of Array.isArray(delta?.tool_calls) ? delta.tool_calls : []) {
+      const slot = (calls[call.index ?? 0] ??= { id: "", name: "", arguments: "" });
+      if (typeof call.id === "string" && call.id) slot.id = call.id;
+      if (typeof call.function?.name === "string") slot.name += call.function.name;
+      if (typeof call.function?.arguments === "string") slot.arguments += call.function.arguments;
+    }
   };
   for await (const part of body as unknown as AsyncIterable<Uint8Array>) {
     buffer += decoder.decode(part, { stream: true });
@@ -217,5 +242,9 @@ export async function readSpokenStream(body: ReadableStream<Uint8Array>): Promis
   }
   take(buffer.trim());
   if (pending) audio.push(Buffer.from(pending, "base64"));
-  return { pcm: new Uint8Array(Buffer.concat(audio)), transcript: (transcript || text).trim() };
+  return {
+    pcm: new Uint8Array(Buffer.concat(audio)),
+    transcript: (transcript || text).trim(),
+    toolCalls: calls.filter((c) => c && c.name),
+  };
 }

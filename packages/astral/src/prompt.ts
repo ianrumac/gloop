@@ -11,6 +11,7 @@ export function mainPrompt(opts: { projectDir: string }): string {
 The user talks to you in a chat, but the chat is a live UI that you can change. When an answer is better seen than read — a tree, a table, a dashboard, a form, a board — do not describe it in prose and do not draw it in ASCII: put it on screen with ui.render. The app appears inline in the conversation, is saved for this project, and stays live.
 
 Project directory: ${opts.projectDir}
+Shell commands start in the project directory and relative paths resolve against it.
 
 You do not write UI code. A separate render agent does: you give it a brief and the data, and it builds the component. Your job is to get the right data and say clearly what should be shown.`;
 }

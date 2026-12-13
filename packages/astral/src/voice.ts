@@ -4,28 +4,30 @@
  *   Dictation    the microphone as a keyboard.  Record → transcribe → the
  *                text lands in the composer for you to edit and send.
  *
- *   Voice mode   a conversation out loud.  The composer gives way to a
- *                listening bar; what you say is sent as soon as you stop
- *                speaking, the answer is spoken, and it listens again.  It
- *                runs either through the agent (speech to text → the agent,
- *                tools and apps included → text to speech) or straight
- *                through a speech-to-speech model (faster and more natural,
- *                but a different model with no tools).
+ *   Voice mode   a conversation with a speech-to-speech model: your audio
+ *                goes to it as audio and its answer comes back as audio, so
+ *                it hears tone and answers at speaking pace.  It is not the
+ *                agent — it cannot read files or draw — but it has one tool,
+ *                `ask_agent`, to hand a request to the thread's agent (which
+ *                can), and it then tells you what the agent found or did
+ *                while the result appears on screen.
  *
- * Separately, "read replies aloud" speaks answers to typed messages too.
- * Which models do the work is chosen in the voice panel, from OpenRouter's
- * catalogue.
+ * Separately, "read replies aloud" speaks answers to typed messages with a
+ * text-to-speech model.  Which models do the work is chosen in the voice
+ * settings, from OpenRouter's catalogue.
  */
 
 import { pcm16ToWav, recordFromDevice, type AudioIO, type DeviceMic, type Recording } from "./audio.js";
-import { FALLBACK_CATALOG, type VoiceApi, type VoiceCatalog, type VoiceModel } from "./voice-api.js";
+import {
+  audioPart, FALLBACK_CATALOG,
+  type SpeechMessage, type SpeechTool, type VoiceApi, type VoiceCatalog, type VoiceModel,
+} from "./voice-api.js";
 import type { Store } from "./store.js";
 
-export type SelectorId = "stt" | "tts" | "ttsVoice" | "engine" | "s2s" | "s2sVoice";
+export type SelectorId = "stt" | "tts" | "ttsVoice" | "s2s" | "s2sVoice";
 
 export interface VoiceSettings {
   speak: boolean;
-  engine: "agent" | "direct";
   stt: string;
   tts: string;
   ttsVoice: string;
@@ -60,7 +62,6 @@ export interface VoiceState extends VoiceSettings {
 
 export const DEFAULT_VOICE: VoiceSettings = {
   speak: false,
-  engine: "agent",
   stt: "openai/gpt-4o-mini-transcribe",
   tts: "elevenlabs/eleven-v4-turbo",
   ttsVoice: "george",
@@ -69,18 +70,36 @@ export const DEFAULT_VOICE: VoiceSettings = {
 };
 
 const SELECTOR_LABELS: Record<SelectorId, string> = {
-  stt: "Speech to text",
-  tts: "Text to speech",
-  ttsVoice: "Voice",
-  engine: "Talk mode",
-  s2s: "Speech-to-speech model",
-  s2sVoice: "Its voice",
+  s2s: "Voice mode model",
+  s2sVoice: "Voice mode voice",
+  stt: "Dictation model",
+  tts: "Read-aloud model",
+  ttsVoice: "Read-aloud voice",
 };
 
-const ENGINES: { id: VoiceSettings["engine"]; name: string; detail: string }[] = [
-  { id: "agent", name: "Agent, spoken", detail: "speech to text → the agent → text to speech" },
-  { id: "direct", name: "Speech-to-speech model", detail: "audio in, audio out — no tools or apps" },
-];
+/** The one thing the speech model can do besides talk. */
+const ASK_AGENT: SpeechTool = {
+  name: "ask_agent",
+  description:
+    "Hand a request to Astral's agent, which can read and change the project's files, run commands, and put things on the user's screen (trees, tables, dashboards). " +
+    "Use it for anything about the project or anything to be shown or done. Returns what the agent said or did.",
+  parameters: {
+    type: "object",
+    properties: { request: { type: "string", description: "The request, complete and specific, in plain words" } },
+    required: ["request"],
+  },
+};
+
+const VOICE_PROMPT = `You are the voice of Astral, an agent workspace, talking with the user out loud.
+
+Speak the way people talk: short, direct, one or two sentences unless asked for more. Never read out code, file paths in full, or long lists — say the gist and point to the screen.
+
+You cannot see the project or do anything in it yourself. For anything about the project, its files, running something, or showing or drawing something, call ask_agent with a complete request, then tell the user briefly what the agent found or did — only what its answer says, without adding features or details it did not mention. Do not guess at answers the agent could look up. Small talk and questions you can answer from the conversation need no tool.`;
+
+/** How many past spoken turns keep their audio in the model's context. */
+const AUDIO_TURNS_KEPT = 3;
+/** Hand-offs to the agent allowed within one spoken turn. */
+const MAX_HANDOFFS = 3;
 
 /** Sample rate assumed for pcm16 from audio chat models (OpenAI's; OpenRouter does not document one). */
 const S2S_SAMPLE_RATE = 24000;
@@ -119,8 +138,10 @@ export interface VoiceOptions {
    * open a real microphone).
    */
   clientMic?: boolean;
-  /** Hand a transcribed request to the agent, as if typed and sent. */
-  send(text: string): void;
+  /** Hand a request to the thread's agent and get its reply. */
+  ask(request: string): Promise<string>;
+  /** What the conversation on screen is about, for the speech model's context. */
+  context?(): string;
   saveSettings(settings: VoiceSettings): void;
 }
 
@@ -128,10 +149,8 @@ export class Voice {
   private catalog: VoiceCatalog = FALLBACK_CATALOG;
   private recording: Recording | null = null;
   private playback: AbortController | null = null;
-  /** The reply to the request in flight should be spoken. */
-  private speakNextReply = false;
-  /** The direct speech model's own short memory. */
-  private history: { role: "system" | "user" | "assistant"; content: string }[] = [];
+  /** The speech model's side of the conversation. */
+  private history: SpeechMessage[] = [];
 
   constructor(private readonly o: VoiceOptions) {
     const settings = { ...DEFAULT_VOICE, ...o.settings };
@@ -149,9 +168,7 @@ export class Voice {
       // Derived flags the templates branch on.
       s.voice.typing = !s.voice.mode;
       s.voice.dictating = s.voice.recording === "dictate";
-      s.voice.modeHint = s.voice.engine === "direct"
-        ? "Speech-to-speech model · no tools"
-        : "Through the agent · tools and apps available";
+      s.voice.modeHint = `${s.voice.s2s.split("/").pop()} · can hand work to the agent`;
     });
   }
 
@@ -173,8 +190,8 @@ export class Voice {
   // ── Settings panel ─────────────────────────────────────────────────
 
   private settings(): VoiceSettings {
-    const { speak, engine, stt, tts, ttsVoice, s2s, s2sVoice } = this.v;
-    return { speak, engine, stt, tts, ttsVoice, s2s, s2sVoice };
+    const { speak, stt, tts, ttsVoice, s2s, s2sVoice } = this.v;
+    return { speak, stt, tts, ttsVoice, s2s, s2sVoice };
   }
 
   private choices(id: SelectorId): { id: string; name: string; detail: string }[] {
@@ -187,13 +204,11 @@ export class Voice {
       case "s2s": return models(this.catalog.s2s);
       case "ttsVoice": return voices(this.catalog.tts, this.v.tts);
       case "s2sVoice": return voices(this.catalog.s2s, this.v.s2s);
-      case "engine": return ENGINES;
     }
   }
 
   private display(id: SelectorId): string {
     const value = this.v[id];
-    if (id === "engine") return ENGINES.find((e) => e.id === value)?.name ?? value;
     if (id === "ttsVoice" || id === "s2sVoice") return value || "default";
     const list = id === "stt" ? this.catalog.stt : id === "tts" ? this.catalog.tts : this.catalog.s2s;
     return list.find((m) => m.id === value)?.name ?? value;
@@ -264,13 +279,7 @@ export class Voice {
 
   private setPhase(phase: VoiceState["phase"]): void {
     if (!this.v.mode) return;
-    const direct = this.v.engine === "direct";
-    const label = {
-      idle: "Tap to speak",
-      listening: "Listening…",
-      thinking: direct ? "Thinking…" : "Working…",
-      speaking: "Speaking…",
-    }[phase];
+    const label = { idle: "Tap to speak", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking…" }[phase];
     this.set({ phase, phaseLabel: label });
   }
 
@@ -279,7 +288,7 @@ export class Voice {
     if (this.v.mode) {
       this.cancelRecording();
       this.stopSpeaking();
-      this.speakNextReply = false;
+      this.turn?.abort();
       this.set({ mode: false, phase: "idle", phaseLabel: "", status: "" });
       return;
     }
@@ -359,6 +368,8 @@ export class Voice {
     this.set({ recording: "", status: "" });
   }
 
+  private turn: AbortController | null = null;
+
   private async finish(purpose: "dictate" | "talk"): Promise<void> {
     const recording = this.recording!;
     this.recording = null;
@@ -366,65 +377,104 @@ export class Voice {
     this.setPhase("thinking");
     try {
       const wav = await recording.stop();
-      if (purpose === "talk" && this.v.engine === "direct") {
+      if (purpose === "talk") {
         await this.converse(wav);
         return;
       }
       const text = await this.o.api.transcribe(wav, this.v.stt);
-      if (!text) {
-        this.set({ status: purpose === "dictate" ? "Heard nothing" : "" });
-        // Silence in voice mode waits for a tap rather than looping on an empty room.
-        this.setPhase("idle");
-        return;
-      }
-      this.set({ status: "" });
-      if (purpose === "dictate") {
-        this.o.store.appendInput(text);
-      } else {
-        this.speakNextReply = true;
-        this.o.send(text);
-      }
+      this.set({ status: text ? "" : "Heard nothing" });
+      if (text) this.o.store.appendInput(text);
     } catch (err) {
       this.set({ status: "" });
       this.setPhase("idle");
-      this.o.store.push("error", `Voice: ${err instanceof Error ? err.message : err}`);
+      if (!this.turn?.signal.aborted) this.o.store.push("error", `Voice: ${err instanceof Error ? err.message : err}`);
     }
   }
 
+  /** One spoken turn: the user's audio in, the model's audio out, the agent in between if needed. */
   private async converse(wav: Uint8Array): Promise<void> {
-    if (this.history.length === 0) {
-      this.history.push({ role: "system", content: "You are Astral's voice. Answer in a sentence or two, conversationally." });
+    if (wav.length === 0) return this.setPhase("idle");
+    const turn = (this.turn = new AbortController());
+    const options = { model: this.v.s2s, voice: this.v.s2sVoice || "alloy", tools: [ASK_AGENT] };
+    const context = this.o.context?.().trim();
+    const system: SpeechMessage = { role: "system", content: context ? `${VOICE_PROMPT}\n\nOn screen now:\n${context}` : VOICE_PROMPT };
+    const spoken: SpeechMessage = { role: "user", content: [audioPart(wav)] };
+    const exchange: SpeechMessage[] = [];
+    let handedOff = false;
+
+    let reply = await this.o.api.converse([system, ...this.history, spoken], options, turn.signal);
+    for (let round = 0; reply.toolCalls.length > 0 && round < MAX_HANDOFFS; round++) {
+      // Anything it said first ("let me check") is heard before the wait.
+      if (reply.pcm.length > 0) await this.playAudio(pcm16ToWav(reply.pcm, S2S_SAMPLE_RATE), "wav", false);
+      this.setPhase("thinking");
+      this.set({ phaseLabel: "Working…" });
+      exchange.push({
+        role: "assistant",
+        content: reply.transcript || null,
+        tool_calls: reply.toolCalls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })),
+      });
+      for (const call of reply.toolCalls) {
+        let result: string;
+        if (call.name !== ASK_AGENT.name) {
+          result = `There is no tool named ${call.name}.`;
+        } else {
+          let request = "";
+          try { request = String(JSON.parse(call.arguments || "{}").request ?? "").trim(); } catch { /* unparseable arguments: no request */ }
+          if (!request) {
+            result = "The request was empty.";
+          } else {
+            handedOff = true;
+            // Shown in the thread as the user's message; the agent's work and reply follow it there.
+            result = speakable(await this.o.ask(request), 2000) || "Done.";
+          }
+        }
+        if (turn.signal.aborted) return;
+        exchange.push({ role: "tool", tool_call_id: call.id, content: result });
+      }
+      reply = await this.o.api.converse([system, ...this.history, spoken, ...exchange], options, turn.signal);
     }
-    const reply = await this.o.api.converse(this.history, wav, this.v.s2s, this.v.s2sVoice || "alloy");
-    // The model heard audio; only its own words come back as text.
-    this.o.store.push("user", "🎙 (spoken)");
-    this.history.push({ role: "user", content: "(the user spoke)" });
-    if (reply.transcript) {
-      this.o.store.push("assistant", reply.transcript);
-      this.history.push({ role: "assistant", content: reply.transcript });
+    if (turn.signal.aborted) return;
+
+    // A turn the model answered itself is a spoken exchange; one handed to the
+    // agent is already in the thread as a request and its reply.
+    if (!handedOff) {
+      this.o.store.push("user", "Spoken");
+      if (reply.transcript) this.o.store.push("assistant", reply.transcript);
     }
+    this.remember(spoken, exchange, reply.transcript);
     await this.playAudio(pcm16ToWav(reply.pcm, S2S_SAMPLE_RATE), "wav", reply.pcm.length === 0);
     await this.nextTurn();
   }
 
+  /** Keep the turn for context; only the most recent turns keep their audio. */
+  private remember(spoken: SpeechMessage, exchange: SpeechMessage[], transcript: string): void {
+    this.history.push(spoken, ...exchange);
+    if (transcript) this.history.push({ role: "assistant", content: transcript });
+    const audioTurns = this.history.filter((m) => m.role === "user" && Array.isArray(m.content));
+    for (const old of audioTurns.slice(0, Math.max(0, audioTurns.length - AUDIO_TURNS_KEPT))) {
+      this.history[this.history.indexOf(old)] = { role: "user", content: "(an earlier spoken turn)" };
+    }
+    // Bound the context: drop whole turns from the front.
+    while (this.history.length > 40) {
+      this.history.shift();
+      while (this.history.length && this.history[0]!.role !== "user") this.history.shift();
+    }
+  }
+
   // ── Speaker ────────────────────────────────────────────────────────
 
-  /** Called when the agent finishes a turn, with what it said. */
+  /** Called when the agent finishes a turn the user typed, with what it said. */
   async onReply(text: string): Promise<void> {
-    const spokenTurn = this.speakNextReply;
-    const wanted = this.v.speak || spokenTurn;
-    this.speakNextReply = false;
-    if (!wanted) return;
+    // In voice mode the speech model does the talking.
+    if (!this.v.speak || this.v.mode) return;
     const words = speakable(text);
+    if (!words) return;
     try {
-      if (words) {
-        const mp3 = await this.o.api.speak(words, this.v.tts, this.v.ttsVoice || undefined);
-        await this.playAudio(mp3, "mp3", mp3.length === 0);
-      }
+      const mp3 = await this.o.api.speak(words, this.v.tts, this.v.ttsVoice || undefined);
+      await this.playAudio(mp3, "mp3", mp3.length === 0);
     } catch (err) {
       this.o.store.push("error", `Voice: ${err instanceof Error ? err.message : err}`);
     }
-    if (spokenTurn) await this.nextTurn();
   }
 
   private async playAudio(audio: Uint8Array, format: "wav" | "mp3", silent: boolean): Promise<void> {
@@ -455,6 +505,7 @@ export class Voice {
   }
 
   dispose(): void {
+    this.turn?.abort();
     this.recording?.cancel();
     this.recording = null;
     this.stopSpeaking();

@@ -88,6 +88,19 @@ describe("replies", () => {
     expect(JSON.stringify(provider.calls.at(-1)!.messages)).toContain("main");
   });
 
+  test("the agent's shell and files are rooted in the project, not where Astral was launched", async () => {
+    const provider = new ScriptedProvider([
+      { toolCalls: [tc("c1", "RunCode", { code: 'await fs.write("note.txt", "hi"); return (await shell.run("pwd && cat note.txt")).stdout' })] },
+      { text: "ok" },
+    ]);
+    const a = await boot({ provider });
+    await say(a, "where are you?");
+    expect(readFileSync(join(dir, "note.txt"), "utf8")).toBe("hi");
+    const result = JSON.stringify(provider.calls.at(-1)!.messages);
+    expect(result).toContain(dir.split("/").pop()!);
+    expect(result).not.toContain(process.cwd() + "\\n");
+  });
+
   test("a provider error is shown", async () => {
     const a = await boot({ provider: new ScriptedProvider([{ failBefore: new Error("401 No auth credentials found") }]) });
     await say(a, "hi");

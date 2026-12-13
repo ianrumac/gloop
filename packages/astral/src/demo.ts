@@ -6,7 +6,7 @@
  */
 
 import type { AudioIO, Recording } from "./audio.js";
-import { FALLBACK_CATALOG, type SpokenReply, type VoiceApi, type VoiceCatalog } from "./voice-api.js";
+import { FALLBACK_CATALOG, type SpeechMessage, type SpokenReply, type VoiceApi, type VoiceCatalog } from "./voice-api.js";
 import type { AIProvider, AIRequestConfig, AIResponse, StreamResult, JsonToolCall } from "@hypen-space/gloop-loop";
 
 export const EXPERIMENT_TREE_SOURCE = `Column {
@@ -193,8 +193,17 @@ export class DemoVoiceApi implements VoiceApi {
   async speak(): Promise<Uint8Array> {
     return new Uint8Array();
   }
-  async converse(): Promise<SpokenReply> {
-    return { pcm: new Uint8Array(), transcript: "This is the demo voice — no speech model is attached, so there is nothing to hear." };
+  /** Plays a speech model that hands the request to the agent, then reports back. */
+  async converse(messages: SpeechMessage[]): Promise<SpokenReply> {
+    const last = messages.at(-1);
+    if (last?.role === "tool") {
+      return { pcm: new Uint8Array(), transcript: "The experiment tree is on screen now.", toolCalls: [] };
+    }
+    return {
+      pcm: new Uint8Array(),
+      transcript: "",
+      toolCalls: [{ id: "demo-call", name: "ask_agent", arguments: JSON.stringify({ request: "show me a tree of all the experiments we are running" }) }],
+    };
   }
 }
 
@@ -203,7 +212,7 @@ export class SilentAudio implements AudioIO {
   recordProblem(): string | null { return null; }
   playProblem(): string | null { return null; }
   record(): Recording {
-    return { stop: async () => new Uint8Array(), cancel: () => {} };
+    return { stop: async () => new Uint8Array(44), cancel: () => {} };
   }
   async play(): Promise<void> {}
 }

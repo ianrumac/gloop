@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandAudio, pcm16ToWav, recordFromDevice, type AudioIO, type DeviceMic, type Recording } from "../src/audio.js";
-import { OpenRouterVoice, readSpokenStream, FALLBACK_CATALOG, type VoiceApi } from "../src/voice-api.js";
+import { audioPart, OpenRouterVoice, readSpokenStream, FALLBACK_CATALOG, type SpeechMessage, type VoiceApi } from "../src/voice-api.js";
 import { Voice, speakable } from "../src/voice.js";
 import { Store, type AstralState } from "../src/store.js";
 
@@ -56,15 +56,29 @@ describe("OpenRouter voice client", () => {
     expect(calls.at(-1)!.body).toEqual({ model: "a/tts", input: "hi", voice: "v1", response_format: "mp3" });
   });
 
-  test("converse streams pcm16 audio and joins audio and transcript", async () => {
-    const reply = await api.converse([{ role: "system", content: "s" }], new Uint8Array([1]), "a/talk", "alloy");
+  test("converse streams pcm16 audio, joins audio and transcript, and offers tools", async () => {
+    const reply = await api.converse(
+      [{ role: "system", content: "s" }, { role: "user", content: [audioPart(new Uint8Array([1]))] }],
+      { model: "a/talk", voice: "alloy", tools: [{ name: "ask_agent", description: "d", parameters: { type: "object" } }] },
+    );
     expect(reply.transcript).toBe("Hi you.");
     expect(Buffer.from(reply.pcm).toString()).toBe("abcd");
+    expect(reply.toolCalls).toEqual([]);
     const body = calls.at(-1)!.body;
     expect(body.modalities).toEqual(["text", "audio"]);
     expect(body.audio).toEqual({ voice: "alloy", format: "pcm16" });
     expect(body.stream).toBe(true);
     expect(body.messages.at(-1).content[0].type).toBe("input_audio");
+    expect(body.tools[0]).toEqual({ type: "function", function: { name: "ask_agent", description: "d", parameters: { type: "object" } } });
+  });
+
+  test("a tool call split across stream chunks is reassembled", async () => {
+    const reply = await readSpokenStream(sse(
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "ask_agent", arguments: '{"requ' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'est":"list files"}' } }] } }] },
+      "[DONE]",
+    ));
+    expect(reply.toolCalls).toEqual([{ id: "call_1", name: "ask_agent", arguments: '{"request":"list files"}' }]);
   });
 
   test("the catalogue keeps only audio-in models as speech-to-speech", async () => {
@@ -198,6 +212,8 @@ describe("voice controller", () => {
     store.attach(session);
     const log: string[] = [];
     const sent: string[] = [];
+    const conversations: SpeechMessage[][] = [];
+    const script: { pcm: Uint8Array; transcript: string; toolCalls: { id: string; name: string; arguments: string }[] }[] = [];
     let saved: unknown = null;
     const audio: AudioIO = {
       recordProblem: () => null,
@@ -209,11 +225,20 @@ describe("voice controller", () => {
       catalog: async () => FALLBACK_CATALOG,
       transcribe: async (_w, model) => { log.push(`stt:${model}`); return "open the tree"; },
       speak: async (text, model, voice) => { log.push(`tts:${model}:${voice}:${text}`); return new Uint8Array([1]); },
-      converse: async (_h, _w, model, voice) => { log.push(`s2s:${model}:${voice}`); return { pcm: new Uint8Array([0, 0]), transcript: "Sure." }; },
+      converse: async (messages, o) => {
+        conversations.push(messages);
+        log.push(`s2s:${o.model}:${o.voice}`);
+        return script.shift() ?? { pcm: new Uint8Array([0, 0]), transcript: "Sure.", toolCalls: [] };
+      },
       ...overrides,
     };
-    const voice = new Voice({ store, api, audio, send: (t) => sent.push(t), saveSettings: (s) => { saved = s; } });
-    return { store, session, voice, log, sent, saved: () => saved as any };
+    const voice = new Voice({
+      store, api, audio,
+      ask: async (t) => { sent.push(t); return "**Three** files changed."; },
+      context: () => "Thread: demo",
+      saveSettings: (s) => { saved = s; },
+    });
+    return { store, session, voice, log, sent, script, conversations, saved: () => saved as any };
   }
 
   test("dictation puts the transcript in the composer, after what is there", async () => {
@@ -250,20 +275,6 @@ describe("voice controller", () => {
     expect(store.state.messages.at(-1)!.text).toBe("Voice: the microphone was not available: unavailable (no-microphone)");
   });
 
-  test("talk sends the transcript to the agent and speaks only that reply", async () => {
-    const { voice, sent, log } = setup();
-    await voice.toggle("talk");
-    await voice.toggle("talk");
-    expect(sent).toEqual(["open the tree"]);
-    await voice.onReply("**Done** — see `ExperimentTree` above.");
-    expect(log.at(-2)).toBe("tts:elevenlabs/eleven-v4-turbo:george:Done — see ExperimentTree above.");
-    expect(log.at(-1)).toBe("play:mp3");
-    // A later, typed turn stays silent while "read aloud" is off.
-    const before = log.length;
-    await voice.onReply("something else");
-    expect(log.length).toBe(before);
-  });
-
   test("read-aloud speaks every reply", async () => {
     const { voice, log, saved } = setup();
     voice.toggleSpeak();
@@ -272,40 +283,74 @@ describe("voice controller", () => {
     expect(log).toContain("play:mp3");
   });
 
-  test("voice mode is a loop: speak, hear the answer, listen again — until it is ended", async () => {
-    const { voice, store, sent, log } = setup();
+  test("voice mode talks to the speech-to-speech model: audio in, audio out, then listens again", async () => {
+    const { voice, store, sent, log, conversations } = setup();
     await voice.toggleMode();
-    expect(store.state.voice).toMatchObject({ mode: true, typing: false, phase: "listening", phaseLabel: "Listening…" });
+    expect(store.state.voice).toMatchObject({ mode: true, typing: false, phase: "listening" });
     await voice.tap(); // finished speaking
-    expect(sent).toEqual(["open the tree"]);
-    expect(store.state.voice.phase).toBe("thinking");
-    await voice.onReply("Here it is.");
-    expect(log).toContain("play:mp3");
-    expect(store.state.voice.phase).toBe("listening"); // listening for the next turn
+    expect(log).toContain("s2s:openai/gpt-audio-mini:alloy");
+    expect(log).not.toContain("stt:openai/gpt-4o-mini-transcribe"); // no transcription step
+    expect(log).toContain("play:wav");
+    expect(sent).toEqual([]); // it answered itself
+    const first = conversations[0]!;
+    expect(first[0]).toMatchObject({ role: "system" });
+    expect((first[0] as any).content).toContain("Thread: demo");
+    expect((first.at(-1) as any).content[0].type).toBe("input_audio");
+    expect(store.state.messages.map((m) => [m.kind, m.text])).toEqual([["user", "Spoken"], ["assistant", "Sure."]]);
+    expect(store.state.voice.phase).toBe("listening"); // next turn
     await voice.toggleMode();
     expect(store.state.voice).toMatchObject({ mode: false, typing: true, recording: "" });
-    expect(log.at(-1)).toBe("cancel");
   });
 
-  test("dictation and voice mode are different things", async () => {
-    const { voice, session, sent, store } = setup();
+  test("the speech model hands work to the agent and speaks its answer", async () => {
+    const { voice, store, sent, script, conversations, log } = setup();
+    script.push(
+      { pcm: new Uint8Array([1, 1]), transcript: "Let me check.", toolCalls: [{ id: "c1", name: "ask_agent", arguments: '{"request":"what changed today?"}' }] },
+      { pcm: new Uint8Array([2, 2]), transcript: "Three files changed.", toolCalls: [] },
+    );
+    await voice.toggleMode();
+    await voice.tap();
+    expect(sent).toEqual(["what changed today?"]);
+    // The agent's answer went back to the speech model as the tool result, markdown stripped.
+    const second = conversations[1]!;
+    expect(second.at(-2)).toMatchObject({ role: "assistant", tool_calls: [{ id: "c1" }] });
+    expect(second.at(-1)).toEqual({ role: "tool", tool_call_id: "c1", content: "Three files changed." });
+    // "Let me check" was heard before the wait, the answer after.
+    expect(log.filter((l) => l === "play:wav")).toHaveLength(2);
+    // The thread already shows the request and the agent's reply; nothing is duplicated.
+    expect(store.state.messages).toEqual([]);
+    await voice.toggleMode();
+  });
+
+  test("earlier spoken turns stay in context, with audio only for the recent ones", async () => {
+    const { voice, conversations } = setup();
+    await voice.toggleMode();
+    for (let i = 0; i < 5; i++) await voice.tap();
+    const last = conversations.at(-1)!;
+    const users = last.filter((m) => m.role === "user");
+    expect(users).toHaveLength(5);
+    expect(users.filter((m) => Array.isArray(m.content))).toHaveLength(4); // 3 kept + the one being said
+    expect(users[0]!.content).toBe("(an earlier spoken turn)");
+    await voice.toggleMode();
+  });
+
+  test("typed replies are not read aloud by the text-to-speech model while in voice mode", async () => {
+    const { voice, log } = setup();
+    voice.toggleSpeak();
+    await voice.toggleMode();
+    await voice.onReply("hello");
+    expect(log.some((l) => l.startsWith("tts:"))).toBe(false);
+    await voice.toggleMode();
+  });
+
+  test("dictation is a different thing: text to edit, nothing sent, no speech model", async () => {
+    const { voice, session, sent, store, log } = setup();
     await voice.toggle("dictate");
     expect(store.state.voice).toMatchObject({ dictating: true, mode: false });
     await voice.toggle("dictate");
-    expect(session.input).toBe("open the tree"); // text to edit, nothing sent
+    expect(session.input).toBe("open the tree");
     expect(sent).toEqual([]);
-  });
-
-  test("direct talk mode goes to the speech-to-speech model and plays its audio", async () => {
-    const { voice, store, sent, log } = setup();
-    voice.toggleSelector("engine");
-    voice.pick("direct");
-    await voice.toggle("talk");
-    await voice.toggle("talk");
-    expect(sent).toEqual([]);
-    expect(log).toContain("s2s:openai/gpt-audio-mini:alloy");
-    expect(log.at(-1)).toBe("play:wav");
-    expect(store.state.messages.map((m) => [m.kind, m.text])).toEqual([["user", "🎙 (spoken)"], ["assistant", "Sure."]]);
+    expect(log.some((l) => l.startsWith("s2s:"))).toBe(false);
   });
 
   test("the dropdowns list models, filter, and keep a voice valid for its model", () => {
