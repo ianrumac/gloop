@@ -44,7 +44,7 @@ import type {
 } from "../interceptors.js";
 import { chainBoundary } from "../interceptors.js";
 import type { ToolDefinition } from "../tools/types.js";
-import type { JobContext, JobManager } from "../jobs.js";
+import type { JobChannel, JobContext, JobManager } from "../jobs.js";
 import type { CodeModeConfig, ResolvedCodeMode } from "../codemode/index.js";
 import {
   CodeRunError,
@@ -93,6 +93,12 @@ export interface SpawnCall {
   cause?: EventRef;
   /** Aborts when the turn is interrupted — kill the child when it fires. */
   signal?: AbortSignal;
+  /**
+   * Set when the subagent runs as a background job: publish where its log
+   * is (`setInfo({ log })`) and how to read it (`setTail`), so the job can
+   * be inspected while the child works.
+   */
+  job?: JobChannel;
 }
 
 /** Continuation: what to do with tool results */
@@ -551,12 +557,13 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
 }
 
 /** Run the spawn boundary (interceptors + `fx.spawn`) with start/done events. */
-async function runSpawn(world: World, fx: Effects, task: string): Promise<SpawnResult> {
+async function runSpawn(world: World, fx: Effects, task: string, job?: JobChannel): Promise<SpawnResult> {
   return withWorldSpan(world, "spawn", { taskLength: task.length }, async (span) => {
     const started = fx.record?.({ type: "spawn_start", task });
     const call: SpawnCall = {
       ...(started && { cause: { agent: started.agent, eventId: started.eventId } }),
       ...(world.signal && { signal: world.signal }),
+      ...(job && { job }),
     };
     const r = await chainBoundary(
       world.interceptors,
@@ -1223,7 +1230,7 @@ async function invokeOne(
   const spawnTask = config?.classifySpawn?.(call) ?? null;
   if (spawnTask !== null) {
     return withToolEvents(fx, call, `spawn: ${spawnTask.substring(0, 50)}`, async () => {
-      const r = await runSpawn(world, fx, spawnTask);
+      const r = await runSpawn(world, fx, spawnTask, job);
       const result = spawnToToolResult(r);
       return { result: { ...result, name: call.name, id: call.id, ...(r.success && { data: r }) }, done: r.success ? "ok" : result.output };
     });

@@ -1166,7 +1166,10 @@ export class AgentLoop implements HookTarget {
     const finished: Job[] = this.jobs.takeUnreported();
     if (finished.length === 0) return;
     const cap = Math.min(this.options.maxToolOutputChars || DEFAULT_MAX_TOOL_OUTPUT_CHARS, 20_000);
-    this.enqueue({ role: "user", content: formatJobReport(finished, this.jobs.running(), cap) });
+    const hint = this.options.codeMode
+      ? "To see what a job did, run `return await jobs.get(\"<id>\").log()`."
+      : undefined;
+    this.enqueue({ role: "user", content: formatJobReport(finished, this.jobs.running(), cap, hint) });
   }
 
   /** Run a confirm / ask prompt after any that is already open. */

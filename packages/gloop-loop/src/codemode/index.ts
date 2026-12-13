@@ -277,6 +277,14 @@ export async function runCodeForHost(
     ...liveGlobals(host, mode, invoke, jobsApi?.startMethod),
     ...(jobsApi && { jobs: jobsApi.jobs }),
     state: host.state,
+  }, {
+    // console output inside a background function is that job's log.
+    routeLog: (line) => {
+      const lane = lanes?.getStore();
+      if (!lane) return false;
+      lane.job.write(`${line}\n`);
+      return true;
+    },
   });
   // Let calls the code did not await finish before the run is reported done.
   for (let seen: Promise<unknown> | null = null; seen !== tail; ) {

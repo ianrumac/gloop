@@ -10,6 +10,7 @@ import {
   type ShellResult,
   type Skill,
 } from "@hypen-space/gloop-loop";
+import { readSessionTranscript } from "../core/task-mode.ts";
 import { exec as shellExec, formatBackgrounded, readTailLines, type ShellResult as GloopShellResult } from "../../bin/shell.ts";
 
 /** Thrown by the Reboot tool — caught by the outer run loop to trigger process restart. */
@@ -34,6 +35,7 @@ const BUILTIN_NAMES = new Set([
   "Forget",
   "InvokeSkill",
   "Subagent",
+  "SessionTranscript",
 ]);
 const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
 
@@ -82,12 +84,24 @@ export function createBunIO(options: BunIOOptions = {}): BuiltinIO {
         // and let the job's log read the files it writes to.
         ...(job && {
           noBackground: true,
-          onStart: (files) => job.setTail(async () => {
-            const [out, err] = await Promise.all([readTailLines(files.stdout, 200), readTailLines(files.stderr, 50, 16 * 1024)]);
-            return err.trim() ? `${out}\n[stderr]\n${err}` : out;
-          }),
+          onStart: (files) => {
+            job.setInfo({ pid: files.pid });
+            job.setTail(async () => {
+              const [out, err] = await Promise.all([readTailLines(files.stdout, 200), readTailLines(files.stderr, 50, 16 * 1024)]);
+              return err.trim() ? `${out}\n[stderr]\n${err}` : out;
+            });
+          },
         }),
       });
+      if (job) {
+        // The output files are gone once the command exits — keep the log
+        // readable from what was collected.
+        const lastLines = (text: string, n: number) => text.replace(/\n$/, "").split("\n").slice(-n).join("\n");
+        const out = lastLines(result.stdout, 200);
+        const err = lastLines(result.stderr, 50);
+        const final = `${err.trim() ? `${out}\n[stderr]\n${err}` : out}\n[exit code ${result.exitCode}]`;
+        job.setTail(() => final);
+      }
       return toBuiltinShellResult(result);
     },
   };
@@ -119,9 +133,30 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       { name: "model", description: "OpenRouter model id for the subagent, e.g. vendor/model-name. Leave it out to use the current model.", optional: true },
     ],
     // The engine attaches the spawn result; a failed subagent is a failed call.
-    returns: "{ summary: string; exitCode: number; log?: string }",
+    returns: "{ summary: string; exitCode: number; /** Its session log — read it with agents.transcript(log). */ log?: string }",
     execute: async () => {
       throw new Error("Subagents are not available in this session.");
+    },
+  });
+
+  // Gloop-specific: read a session log (a subagent's, or any under
+  // .gloop/sessions/) as a transcript instead of raw JSONL events.
+  registry.register({
+    name: "SessionTranscript",
+    sdk: "agents.transcript",
+    description:
+      "Read a gloop session log as a readable transcript: the messages, tool calls and results of that agent, most recent last. Use it to see what a subagent actually did — its log path is in the Subagent result (`log`) and in a running job's `info.log`.",
+    arguments: [
+      { name: "log", description: "Path of the session log (.jsonl), e.g. .gloop/sessions/<name>.jsonl" },
+      { name: "maxChars", description: "Keep at most this many characters, from the end. Default 12000; 0 = everything.", optional: true, type: "number" },
+    ],
+    retryable: true,
+    execute: async (args) => {
+      const path = args.log?.trim() ?? "";
+      if (!path || !(await Bun.file(path).exists())) throw new Error(`No session log at ${path || "(empty path)"}`);
+      const max = args.maxChars !== undefined && args.maxChars !== "" ? Number(args.maxChars) : undefined;
+      if (max !== undefined && (!Number.isFinite(max) || max < 0)) throw new Error(`Invalid maxChars: ${args.maxChars}`);
+      return (await readSessionTranscript(path, max)) || "(the log has no events yet)";
     },
   });
 

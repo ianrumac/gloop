@@ -249,7 +249,11 @@ export {
 
 // --- Jobs: background work an agent starts and collects later ---
 export { JobManager, JobCancelledError, formatJobReport, jobLabel } from "./jobs.js";
-export type { Job, JobSpec, JobContext, JobStatus, JobManagerHooks } from "./jobs.js";
+export type { Job, JobSpec, JobContext, JobChannel, JobStatus, JobManagerHooks } from "./jobs.js";
+
+// --- Transcript: an event log as readable text ---
+export { formatTranscript, formatTranscriptFromJsonl } from "./transcript.js";
+export type { TranscriptOptions } from "./transcript.js";
 
 // --- Code mode: tools and skills as an SDK the model programs against ---
 export {

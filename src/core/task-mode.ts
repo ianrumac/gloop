@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { unlink } from "fs/promises";
 import os, { tmpdir } from "os";
 import { join } from "path";
-import type { EventRef, Usage } from "@hypen-space/gloop-loop";
+import { formatTranscriptFromJsonl, type EventRef, type JobChannel, type Usage } from "@hypen-space/gloop-loop";
 import { newSessionLogPath } from "./session.ts";
 import {
   ConfigError,
@@ -61,6 +61,8 @@ export interface TaskRunOptions {
   timeoutMs?: number;
   /** Kill the child when this fires (the parent's turn was interrupted). */
   signal?: AbortSignal;
+  /** Called once the child has started, with where its session log is being written. */
+  onStart?: (info: { pid: number; agent: string; log: string }) => void;
   /** Override the child's argv, given the JSONL path it should write (tests). */
   argv?: (outputPath: string) => string[];
   /** Grace period between SIGTERM and SIGKILL when stopping the child.  Default 3s. */
@@ -383,6 +385,12 @@ export async function runTaskSubagent(
     detached: true,
   });
 
+  try {
+    options.onStart?.({ pid: proc.pid, agent: agentId, log: sessionLog });
+  } catch {
+    // An observer must not break the run.
+  }
+
   let exited = false;
   let stoppedBy: "timeout" | "abort" | null = null;
   const terminate = () => {
@@ -489,6 +497,17 @@ function isModelId(value: string | undefined): boolean {
   return !!v && !/\s/.test(v);
 }
 
+/**
+ * A session log (`.gloop/sessions/….jsonl`) as a readable transcript: the
+ * messages, tool calls and results, without the event plumbing.  Empty when
+ * the file does not exist yet.
+ */
+export async function readSessionTranscript(path: string, maxChars?: number): Promise<string> {
+  const file = Bun.file(path);
+  if (!(await file.exists())) return "";
+  return formatTranscriptFromJsonl(await file.text(), maxChars !== undefined ? { maxChars } : undefined);
+}
+
 /** The tool that starts a subagent — see `taskSpawnOptions` and src/tools/builtins.ts. */
 export const SUBAGENT_TOOL_NAME = "Subagent";
 
@@ -500,7 +519,7 @@ export const SUBAGENT_TOOL_NAME = "Subagent";
  */
 export function taskSpawnOptions(parent: TaskSpawnParent): {
   classifySpawn: (call: { name: string; args: Record<string, string> }) => string | null;
-  spawn: (task: string, call: { cause?: EventRef; signal?: AbortSignal }) => Promise<TaskRunResult>;
+  spawn: (task: string, call: { cause?: EventRef; signal?: AbortSignal; job?: JobChannel }) => Promise<TaskRunResult>;
 } {
   const requests = new Map<string, TaskRequest>();
   return {
@@ -536,6 +555,14 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
           inheritFlags: childInheritFlags(parent, model),
           timeoutMs: parent.timeoutMs,
           signal: call.signal,
+          // As a background job: say where the child's log is, and let the
+          // job's log read it as a transcript — while it runs and after.
+          ...(call.job && {
+            onStart: ({ pid, agent, log }) => {
+              call.job!.setInfo({ pid, agent, log });
+              call.job!.setTail(() => readSessionTranscript(log));
+            },
+          }),
         },
       );
     },

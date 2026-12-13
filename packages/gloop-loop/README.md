@@ -628,7 +628,8 @@ const scan   = jobs.start(async () => {                     // or any block of c
 
 const outcomes = await jobs.wait();     // everything running, or jobs.wait([tests], 30_000)
 const { exitCode } = await tests.result; // one job; rejects if it failed or was cancelled
-await tests.log();                       // output so far
+await tests.log();                       // what it has done so far (and after it ends)
+review.info.log;                         // details the job published — here the subagent's session log
 tests.cancel();
 ```
 
@@ -637,7 +638,9 @@ tests.cancel();
 - **Collected or reported.** Reading `job.result` (or `jobs.wait`) collects a job. A job that finishes without having been collected is reported to the model as a message — `[Background job update …] Job j2 (agents.run: review the diff…) finished after 41s: …` — which starts a turn if none is running, or is delivered when the current turn ends.
 - **Same tool boundary.** A job's tool calls get permission prompts, interceptors, spawn classification and `tool_start` / `tool_done` events like any other; those events carry `job: "<id>"` and sit outside the running turn's causal chain. Confirm / ask prompts are asked one at a time. `ManageContext` is refused inside a job.
 - **Events.** `job_start { id, kind, title }` and `job_done { id, kind, title, status, summary, durationMs }`.
-- **Tools can cooperate.** A tool run as a job gets `ctx.job` (`id`, `write(text)`, `setTail(read)`) to publish output while it runs, and `ctx.signal` is the job's own signal. The built-in `Bash` passes it to `BuiltinIO.exec(command, timeoutMs, signal, { job })`: as a job, a command has no default timeout and streams its output to the job's log.
+- **Inspectable.** `job.log()` is readable while the job runs and after it ends. What it shows depends on the work: a command's output, a function's `console.log` lines (`jobs.start(fn)` routes them there), a subagent's transcript when the host supplies one. `job.info` holds details the work published — a `pid`, a subagent's log path.
+- **Tools can cooperate.** A tool run as a job gets `ctx.job` (`id`, `write(text)`, `setTail(read)`, `setInfo(info)`) to publish output and details while it runs, and `ctx.signal` is the job's own signal. The built-in `Bash` passes it to `BuiltinIO.exec(command, timeoutMs, signal, { job })`: as a job, a command has no default timeout and streams its output to the job's log. A `spawn` handler gets the same channel as `call.job`.
+- **Transcripts.** `formatTranscript(events)` / `formatTranscriptFromJsonl(text)` render an event log as text — messages, tool calls (code included), failures, results — keeping the end when over `maxChars`. Use it as a subagent job's log: `call.job?.setTail(() => formatTranscriptFromJsonl(readFileSync(childLog, "utf8")))`.
 - **Hosts can start jobs too**: `agent.jobs.start({ kind: "index", title: "rebuild search index", run: async (ctx) => { … } })` — the same reporting applies.
 - `jobs.start(fn)` needs `node:async_hooks` (Node, Bun) to know which job an SDK call inside `fn` belongs to; `<method>.start()` works everywhere. Jobs live in memory: they do not survive a process restart, and `resume` does not bring them back.
 

@@ -239,9 +239,14 @@ export function formatValue(value: unknown): string {
   return String(value);
 }
 
-function makeConsole(lines: string[]): Record<string, (...args: unknown[]) => void> {
+function makeConsole(
+  lines: string[],
+  route?: (line: string) => boolean,
+): Record<string, (...args: unknown[]) => void> {
   const write = (prefix: string) => (...args: unknown[]) => {
-    lines.push(prefix + args.map(formatValue).join(" "));
+    const line = prefix + args.map(formatValue).join(" ");
+    // `route` may take the line (output of a background job goes to its log).
+    if (!route?.(line)) lines.push(line);
   };
   return {
     log: write(""),
@@ -265,11 +270,15 @@ function describeError(err: unknown): string {
 export async function runCode(
   code: string,
   globals: Record<string, unknown> = {},
+  options: {
+    /** Offered each console line first; return true to take it (it is then not part of the run's output). */
+    routeLog?: (line: string) => boolean;
+  } = {},
 ): Promise<RunCodeResult> {
   const lines: string[] = [];
   const require = await getRequire();
   const scope: Record<string, unknown> = {
-    console: makeConsole(lines),
+    console: makeConsole(lines, options.routeLog),
     ...(require !== undefined && { require }),
     ...globals,
   };

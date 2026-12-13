@@ -254,6 +254,66 @@ describe("AgentLoop — background jobs in code mode", () => {
     await agent.stop();
   });
 
+  test("console.log inside jobs.start goes to the job's log, not the run's output", async () => {
+    const slow = slowTool();
+    const { agent } = agentWith(
+      [
+        run("c1", `console.log("from the run");
+                   const j = jobs.start(async () => { console.log("step", 1); await work.slow("q"); console.warn("careful"); return "ok"; });
+                   state.id = j.id;
+                   await tools.Echo("x");
+                   return await j.log();`),
+        run("c2", `await jobs.get(state.id).result; return await jobs.get(state.id).log();`),
+        { text: "done" },
+      ],
+      { tools: [slow.tool, echoTool] },
+    );
+    const turn = agent.sendSync("go");
+    await sleep(40);
+    slow.finish("q");
+    await turn;
+    const [first, second] = toolMessages(agent);
+    expect(first).toBe("from the run\nstep 1\nworking on q\n");
+    expect(second).toBe("step 1\nworking on q\n[warn] careful\n");
+    await agent.stop();
+  });
+
+  test("a subagent job publishes its log location and a readable log", async () => {
+    const g = gate();
+    const { agent } = agentWith(
+      [
+        run("c1", `const j = tools.Bash.start("spawn:dig"); await tools.Echo("x");
+                   const during = { info: j.info, log: await j.log(), shown: JSON.parse(JSON.stringify(j)) };
+                   state.during = during; return during;`),
+        { text: "done" },
+        { text: "noted" },
+      ],
+      {
+        tools: [bashTool, echoTool],
+        classifySpawn: spawnPrefixClassifier,
+        spawn: async (task, call) => {
+          call.job?.setInfo({ log: "/logs/child.jsonl", agent: "child-1" });
+          call.job?.setTail(() => `── ${task}\nassistant: digging`);
+          await g.promise;
+          return { success: true, summary: "dug", exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+    await agent.sendSync("go");
+    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual({
+      info: { log: "/logs/child.jsonl", agent: "child-1" },
+      log: "── dig\nassistant: digging",
+      shown: { id: "j1", kind: "tools.Bash", title: "spawn:dig", status: "running", info: { log: "/logs/child.jsonl", agent: "child-1" } },
+    });
+    g.open();
+    await sleep(20);
+    await agent.awaitIdle();
+    expect(userMessages(agent)[1]).toContain('To see what a job did, run `return await jobs.get("<id>").log()`.');
+    // Still readable after it finished.
+    expect(await agent.jobs.get("j1")!.log()).toBe("── dig\nassistant: digging");
+    await agent.stop();
+  });
+
   test("failures and cancellation", async () => {
     const slow = slowTool();
     const boom: ToolDefinition = { name: "Boom", description: "b", arguments: [], execute: async () => { throw new Error("kaboom"); } };

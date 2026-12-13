@@ -57,8 +57,13 @@ export const JOBS_DECLARATIONS = [
   "  readonly status: \"running\" | \"done\" | \"failed\" | \"cancelled\";",
   "  /** The job's value once it finishes; rejects if it failed or was cancelled. */",
   "  readonly result: Promise<T>;",
-  "  /** Output so far, for jobs that produce any (a running command). */",
+  "  /**",
+  "   * What the job has done so far, while it runs and after: a command's output,",
+  "   * a subagent's transcript (its messages and tool calls), a function's console.log lines.",
+  "   */",
   "  log(): Promise<string>;",
+  "  /** Details the job published: a command's `pid`, a subagent's `log` (the path of its full session log). */",
+  "  readonly info: Record<string, unknown>;",
   "  cancel(): void;",
   "}",
   "",
@@ -114,9 +119,12 @@ export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<J
           job.collect();
           return job.result;
         },
+        get info() {
+          return { ...job.info };
+        },
         log: () => job.log(),
         cancel: () => job.cancel(),
-        toJSON: () => ({ id: job.id, kind: job.kind, title: job.title, status: job.status }),
+        toJSON: () => ({ id: job.id, kind: job.kind, title: job.title, status: job.status, ...(Object.keys(job.info).length > 0 && { info: job.info }) }),
       });
       handles.set(job, h);
     }

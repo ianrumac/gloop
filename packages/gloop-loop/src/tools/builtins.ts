@@ -1,5 +1,6 @@
 import { applyPatches, parsePatch } from "diff";
 import type { ToolDefinition } from "./types.js";
+import type { JobChannel } from "../jobs.js";
 import type { ToolRegistry } from "./registry.js";
 import { createNodeIO } from "../defaults/io.js";
 
@@ -90,10 +91,7 @@ export interface ExecOptions {
    * its output readable while it runs, by `write`-ing it as it arrives or by
    * handing `setTail` a reader for it.
    */
-  job?: {
-    write(text: string): void;
-    setTail(read: () => string | Promise<string>): void;
-  };
+  job?: JobChannel;
 }
 
 // ---------------------------------------------------------------------------

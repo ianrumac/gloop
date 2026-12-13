@@ -27,7 +27,15 @@ export interface JobContext {
    * instead of `write`.  Called each time someone reads the log.
    */
   setTail(read: () => string | Promise<string>): void;
+  /**
+   * Publish details about the job that are useful while it runs — a
+   * process id, the path of a subagent's session log.  Merged into `Job.info`.
+   */
+  setInfo(info: Record<string, unknown>): void;
 }
+
+/** The part of a `JobContext` handed to the tool / process / subagent doing the work. */
+export type JobChannel = Pick<JobContext, "id" | "write" | "setTail" | "setInfo">;
 
 export interface JobSpec<T> {
   /** What kind of work this is — free-form (`"agents"`, `"shell"`, `"code"`, …). */
@@ -49,6 +57,8 @@ export interface Job<T = unknown> {
   readonly endedAt?: number;
   /** Text form of the result (or the error) once settled. */
   readonly summary?: string;
+  /** Details the work published about itself (`JobContext.setInfo`). */
+  readonly info: Readonly<Record<string, unknown>>;
   /** Resolves with the value; rejects if the job failed or was cancelled.  Never an unhandled rejection. */
   readonly result: Promise<T>;
   /**
@@ -96,6 +106,7 @@ class JobRecord<T> implements Job<T> {
   summary?: string;
   collected = false;
   reported = false;
+  info: Record<string, unknown> = {};
   result!: Promise<T>;
   readonly startedAt = Date.now();
   readonly controller = new AbortController();
@@ -116,6 +127,9 @@ class JobRecord<T> implements Job<T> {
     },
     setTail: (read) => {
       this.tail = read;
+    },
+    setInfo: (info) => {
+      this.info = { ...this.info, ...info };
     },
   };
 
@@ -250,7 +264,7 @@ export function jobLabel(job: Pick<Job, "id" | "kind" | "title">): string {
  * The message an agent is sent about jobs that finished without being
  * collected.  `cap` bounds each job's summary (characters).
  */
-export function formatJobReport(finished: Job[], stillRunning: Job[], cap = 8000): string {
+export function formatJobReport(finished: Job[], stillRunning: Job[], cap = 8000, hint?: string): string {
   const clip = (text: string) =>
     text.length <= cap ? text : `${text.slice(0, cap)}\n… [${text.length - cap} more characters — read the job's result for all of it]`;
   const blocks = finished.map((job) => {
@@ -266,5 +280,6 @@ export function formatJobReport(finished: Job[], stillRunning: Job[], cap = 8000
   if (stillRunning.length > 0) {
     lines.push(`Still running: ${stillRunning.map(jobLabel).join(", ")}.`);
   }
+  if (hint) lines.push(hint);
   return lines.join("\n\n");
 }

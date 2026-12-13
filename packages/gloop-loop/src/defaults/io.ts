@@ -53,6 +53,7 @@ export function createNodeIO(): BuiltinIO {
           detached: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
+        if (proc.pid !== undefined) job?.setInfo({ pid: proc.pid });
         let stdout = "", stderr = "", note = "";
         let settled = false;
         const finish = (exitCode: number, timedOut = false) => {

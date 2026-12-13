@@ -1,3 +1,5 @@
+import type { JobChannel } from "../jobs.js";
+
 export interface ToolArgument {
   name: string;
   description: string;
@@ -31,11 +33,7 @@ export interface ToolContext {
    * inspected while it runs, and should not give up on its own schedule —
    * the job is stopped through `signal`.
    */
-  job?: {
-    readonly id: string;
-    write(text: string): void;
-    setTail(read: () => string | Promise<string>): void;
-  };
+  job?: JobChannel;
 }
 
 export interface ToolDefinition {
