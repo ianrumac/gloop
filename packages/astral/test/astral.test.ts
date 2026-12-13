@@ -150,31 +150,44 @@ describe("canvas", () => {
     writeFileSync(file, readFileSync(file, "utf8") + "// marker\n");
     await say(a, "show experiments again");
     expect(readFileSync(file, "utf8")).toEndWith("// marker\n");
-    // Already open in the canvas: focused, not announced a second time.
+    // Already on the board: raised, not announced a second time.
     expect(kinds(a).filter((k) => k === "ref")).toHaveLength(1);
-    expect(a.store.state.view.tabs).toEqual([{ id: "tab-ExperimentTree", app: "ExperimentTree", active: true }]);
+    expect(a.store.state.pinned.map((p) => p.app)).toEqual(["ExperimentTree"]);
   });
 
-  test("apps open in the canvas, not in the chat; the chat and sidebar can be hidden", async () => {
+  test("apps are cards on a board; the chat joins it as a card, and either can be hidden or moved", async () => {
     const a = await boot();
     const act = (name: string, payload: unknown = {}) =>
       (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state: a.store.state, context: undefined });
-    expect(a.store.state.view).toMatchObject({ chat: true, canvas: false, split: false, canvasEmpty: true });
+    expect(a.store.state.view).toMatchObject({ chat: true, chatWide: true, canvas: false, canvasEmpty: true });
+    expect(a.store.state.cards).toEqual([]);
+
     await say(a, "show experiments");
-    expect(a.store.state.view).toMatchObject({ canvas: true, split: true, canvasEmpty: false });
-    expect(a.store.state.view.shown).toEqual([{ id: "shown-ExperimentTree", app: "ExperimentTree" }]);
+    expect(a.store.state.view).toMatchObject({ canvas: true, chatWide: false, canvasEmpty: false });
+    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([["chat", "chat"], ["card-ExperimentTree", "app"]]);
     expect(kinds(a)).not.toContain("app"); // nothing embedded in the conversation
+    const [chat, app] = a.store.state.cards;
+    expect(app!.x).toBeGreaterThan(chat!.x + chat!.w); // placed beside the chat, not on it
+
+    // Dropping a card moves it, for good.
+    act("cardMoved", { item: "card-ExperimentTree", x: 700.4, y: 310 });
+    act("cardMoved", { item: "chat", x: 40, y: 60 });
+    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ x: 700, y: 310 });
+    expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, y: 60 });
+    const saved = JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"));
+    expect(saved.pinned[0]).toMatchObject({ app: "ExperimentTree", x: 700, y: 310 });
 
     act("toggleChat");
-    expect(a.store.state.view).toMatchObject({ chat: false, chatHidden: true, canvas: true, split: false });
+    expect(a.store.state.view).toMatchObject({ chat: false, chatHidden: true, canvas: true });
+    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app"]);
     await say(a, "hello"); // still usable with the chat hidden
     expect(a.store.state.messages.at(-1)!.kind).toBe("assistant");
 
     act("closeApp", { name: "ExperimentTree" });
-    // With the chat hidden the canvas stays, showing its empty state.
-    expect(a.store.state.view).toMatchObject({ canvas: true, canvasEmpty: true, tabs: [] });
+    // With the chat hidden the board stays, showing its empty state.
+    expect(a.store.state.view).toMatchObject({ canvas: true, canvasEmpty: true });
     act("toggleChat");
-    expect(a.store.state.view).toMatchObject({ chat: true, canvas: false });
+    expect(a.store.state.view).toMatchObject({ chatWide: true, canvas: false });
 
     act("openApp", { name: "ExperimentTree" }); // opened by hand: no line in the chat
     expect(kinds(a).filter((k) => k === "ref")).toHaveLength(1);

@@ -24,22 +24,19 @@ export interface AstralState {
   messages: Message[];
   /** True while the active thread has no messages (the welcome screen shows). */
   empty: boolean;
-  /** Apps open in the canvas of the active thread, and the one showing. */
-  pinned: { id: string; app: string }[];
-  activeApp: string;
-  /** What the window is showing: which panes, and the canvas tabs. */
+  /** Apps open on the active thread's board (last on top), and where its chat card sits. */
+  pinned: { id: string; app: string; x: number; y: number; w: number }[];
+  chatAt: { x: number; y: number };
+  /** Cards on the board, in drawing order: apps, and the chat when it shares the board. */
+  cards: { id: string; kind: "chat" | "app"; app: string; x: number; y: number; w: number }[];
+  /** What the window is showing: which panes. */
   view: {
     chat: boolean; chatHidden: boolean;
     sidebar: boolean; sidebarHidden: boolean;
-    /** The canvas has something to show (or the chat is hidden, so it must). */
+    /** The board is showing: something is open on it, or the chat is hidden so it is all there is. */
     canvas: boolean;
-    /** The chat sits beside an open canvas, so it is narrow. */
-    split: boolean;
-    /** The chat is showing and has the width to itself. */
+    /** The chat is showing and has the window to itself (nothing on the board). */
     chatWide: boolean;
-    tabs: { id: string; app: string; active: boolean }[];
-    /** The active app, as a list of one for the template to mount. */
-    shown: { id: string; app: string }[];
     /** Nothing is open in the canvas. */
     canvasEmpty: boolean;
     /** Space kept free for the window's own buttons (macOS): above the sidebar, or left of the top bar when it is hidden. */
@@ -73,8 +70,8 @@ export interface Transcript {
 
 export function initialState(title: string): AstralState {
   return {
-    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], activeApp: "", apps: [], data: {},
-    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, split: false, chatWide: true, tabs: [], shown: [], canvasEmpty: true, inset: 0, barInset: 0 },
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24 }, cards: [], apps: [], data: {},
+    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, inset: 0, barInset: 0 },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],
     nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },

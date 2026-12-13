@@ -1,58 +1,76 @@
-// The canvas: apps open beside (or instead of) the conversation, one tab each.
-// State: @state.view.tabs [{ id, app, active }], @state.view.shown [{ id, app }] (the active
-//        app, as a list of one), @state.view.canvasEmpty, @state.view.chatHidden,
-//        @state.apps [{ id, name, description }]
-// Actions: openApp(name) focuses or opens a tab, closeApp(name) closes one.
-// AppHost() mounts the saved app named by the surrounding @item.app.
+// The board: a pinboard of cards. Apps open as cards; once one is open the
+// chat is a card too, so everything can be arranged freely. Drag a card by
+// its header; the last card touched is on top.
+// State: @state.view.cards [{ id, kind: "chat" | "app", app, x, y, w }] in drawing order,
+//        @state.view.canvasEmpty, @state.view.chatHidden, @state.apps [{ id, name, description }]
+// Actions: cardMoved (fired by the pinboard with { item, x, y }), openApp(name) opens or
+//          raises a card, closeApp(name), toggleChat.
+// AppHost() mounts the saved app named by the surrounding @item.app; Chat() is the conversation.
 Column {
-  Row {
-    ForEach(items: @state.view.tabs, key: "id") {
-      Row {
-        Button {
-          Row {
-            Icon(@resources.app, size: 14)
-            Text("@{item.app}").fontSize(12).fontWeight(500).color("@{item.active ? state.theme.text : state.theme.textDim}")
-          }.gap(7).alignItems("center")
-        }
-          .onClick(@actions.openApp, name: @item.app)
-          .padding(6).paddingLeft(9).paddingRight(6).border("none").borderRadius(7).cursor("pointer")
-          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
-        Button { Icon(@resources.close, size: 12) }
-          .onClick(@actions.closeApp, name: @item.app)
-          .padding(5).border("none").borderRadius(6).cursor("pointer")
-          .opacity({default: 0.55, hover: 1}).backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
-      }
-        .alignItems("center").paddingRight(3).borderRadius(8)
-        .backgroundColor("@{item.active ? state.theme.panel : 'transparent'}")
-        .border("1px solid @{item.active ? state.theme.border : 'transparent'}")
-    }
-  }.gap(4).alignItems("center").padding(8).paddingLeft(12).minHeight(46).overflow("auto")
-
   Column {
-    If(@state.view.canvasEmpty) {
-      Column {
-        Icon(@resources.app, size: 26)
-        Text("Nothing open").fontSize(16).fontWeight(600).color(@state.theme.text)
-        Text("Ask for a view and it opens here. Saved apps:").fontSize(13).color(@state.theme.textMuted)
+    Stack {
+      If(@state.view.canvasEmpty) {
         Column {
-          ForEach(items: @state.apps, key: "id") {
-            Button {
-              Row {
-                Icon(@resources.app, size: 14)
-                Text("@{item.name}").fontSize(13).color(@state.theme.text)
-                Text("@{item.description}").fontSize(12).color(@state.theme.textMuted).flex(1).minWidth(0).textAlign("left")
-              }.gap(10).alignItems("center").width("100%")
+          Icon(@resources.app, size: 26)
+          Text("Nothing on the board").fontSize(16).fontWeight(600).color(@state.theme.text)
+          Text("Ask for a view and it lands here as a card. Saved apps:").fontSize(13).color(@state.theme.textMuted)
+          Column {
+            ForEach(items: @state.apps, key: "id") {
+              Button {
+                Row {
+                  Icon(@resources.app, size: 14)
+                  Text("@{item.name}").fontSize(13).color(@state.theme.text)
+                  Text("@{item.description}").fontSize(12).color(@state.theme.textMuted).flex(1).minWidth(0).textAlign("left")
+                }.gap(10).alignItems("center").width("100%")
+              }
+                .onClick(@actions.openApp, name: @item.name)
+                .width("100%").padding(9).paddingLeft(12).paddingRight(12).border("none").borderRadius(8).cursor("pointer")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
             }
-              .onClick(@actions.openApp, name: @item.name)
-              .width("100%").padding(9).paddingLeft(12).paddingRight(12).border("none").borderRadius(8).cursor("pointer")
-              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          }.gap(2).marginTop(8).width(520)
+        }.gap(8).alignItems("flex-start").padding(40)
+      }
+      ForEach(items: @state.cards, key: "id") {
+        Column {
+          Row {
+            Icon(@resources.grip, size: 14)
+            Text("@{item.kind == 'chat' ? 'Chat' : item.app}").fontSize(12).fontWeight(600).color(@state.theme.textDim)
+            Spacer()
           }
-        }.gap(2).marginTop(8).width("100%").maxWidth(520)
-      }.gap(8).alignItems("flex-start").padding(40)
+            .gap(8).alignItems("center").height(36).paddingLeft(12).paddingRight(40)
+            .borderBottom("1px solid @{state.theme.border}").cursor("grab").draggable()
+          When(@item.kind) {
+            Case("chat") {
+              Column { Chat() }.height(600)
+            }
+            Case("app") {
+              Column { AppHost() }.padding(16).maxHeight(640).overflow("auto")
+            }
+          }
+          // The close button sits over the header rather than in it, so pressing it never starts a drag.
+          When(@item.kind) {
+            Case("chat") {
+              Button { Icon(@resources.close, size: 12) }
+                .onClick(@actions.toggleChat)
+                .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+            }
+            Case("app") {
+              Button { Icon(@resources.close, size: 12) }
+                .onClick(@actions.closeApp, name: @item.app)
+                .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+            }
+          }
+        }
+          .position("absolute").width(@item.w).translateX(@item.x).translateY(@item.y)
+          .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
+          .boxShadow("0 12px 32px rgba(0,0,0,0.22)")
+      }
     }
-    ForEach(items: @state.view.shown, key: "id") {
-      Column { AppHost() }.padding(24).width("100%").maxWidth(1100).alignSelf("center").enter(fade)
-    }
+      .width(2400).height(1600).position("relative")
+      .backgroundImage("radial-gradient(rgba(128,128,128,0.16) 1px, transparent 1px)").backgroundSize("24px 24px")
+      .pinboard(x: "x", y: "y").bind(@state.cards).onPin(@actions.cardMoved)
   }.flex(1).minHeight(0).overflow("auto")
 
   If(@state.view.chatHidden) {

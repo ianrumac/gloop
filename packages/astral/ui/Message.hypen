@@ -84,7 +84,7 @@ When(@item.kind) {
       Row {
         Icon(@resources.app, size: 14)
         Text("@{item.app}").fontSize(13).fontWeight(500).color(@state.theme.text)
-        Text("opened in the canvas").fontSize(12).color(@state.theme.textMuted)
+        Text("on the board").fontSize(12).color(@state.theme.textMuted)
         Icon(@resources.arrowRight, size: 13)
       }.gap(8).alignItems("center")
     }
@@ -100,7 +100,7 @@ When(@item.kind) {
         Text("@{item.app}").fontSize(12).fontWeight(600).color(@state.theme.textDim)
         Spacer()
         Button {
-          Row { Text("Open in canvas").fontSize(12).color(@state.theme.textDim) Icon(@resources.arrowRight, size: 12) }.gap(5).alignItems("center")
+          Row { Text("Open on the board").fontSize(12).color(@state.theme.textDim) Icon(@resources.arrowRight, size: 12) }.gap(5).alignItems("center")
         }
           .onClick(@actions.openApp, name: @item.app)
           .padding(4).paddingLeft(8).paddingRight(8).border("none").borderRadius(6).cursor("pointer")

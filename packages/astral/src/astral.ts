@@ -22,9 +22,9 @@ import { Workspace } from "./workspace.js";
 import { SEED_SHELL } from "./seed.js";
 import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
-import { projectIO, Thread, Threads, type ThreadHost } from "./thread.js";
+import { CHAT_CARD, projectIO, Thread, Threads, type ThreadHost } from "./thread.js";
 import { Projects } from "./projects.js";
-import { canvasTools, closeApp, showApp, syncApps, type CanvasHost } from "./tools.js";
+import { canvasTools, closeApp, moveCard, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
 import { Voice, type VoiceSettings } from "./voice.js";
 import type { VoiceApi } from "./voice-api.js";
@@ -147,17 +147,17 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   const titlebarInset = Number(process.env.ASTRAL_TITLEBAR_INSET ?? 0) || 0;
   const layout = (s: AstralState) => {
     const open = s.pinned.length > 0;
-    if (!open) s.activeApp = "";
-    else if (!s.pinned.some((p) => p.app === s.activeApp)) s.activeApp = s.pinned.at(-1)!.app;
+    // With apps open, the chat is one more card on the board; alone, it fills the window.
+    const chatCard = panes.chat && open
+      ? [{ id: "chat", kind: "chat" as const, app: "", x: s.chatAt.x, y: s.chatAt.y, w: CHAT_CARD.w }]
+      : [];
+    s.cards = [...chatCard, ...s.pinned.map((p) => ({ ...p, kind: "app" as const }))];
     s.view = {
       chat: panes.chat, chatHidden: !panes.chat,
       sidebar: panes.sidebar, sidebarHidden: !panes.sidebar,
-      // With the chat hidden the canvas is all there is, open tabs or not.
+      // With the chat hidden the board is all there is, cards or not.
       canvas: open || !panes.chat,
-      split: open && panes.chat,
       chatWide: panes.chat && !open,
-      tabs: s.pinned.map((p) => ({ id: p.id, app: p.app, active: p.app === s.activeApp })),
-      shown: s.activeApp ? [{ id: `shown-${s.activeApp}`, app: s.activeApp }] : [],
       canvasEmpty: !open,
       inset: titlebarInset,
       // Without the sidebar the window buttons sit over the top bar instead.
@@ -288,6 +288,13 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       if (name && workspace.read(name)) showApp(threads.active, name, "canvas", false);
     })
     .onAction<{ name?: string }>("closeApp", ({ action }) => { closeApp(threads.active, String(action.payload?.name ?? "")); })
+    .onAction<{ item?: string; x?: number; y?: number }>("cardMoved", ({ action }) => {
+      const { item, x, y } = action.payload ?? {};
+      if (typeof item === "string" && typeof x === "number" && typeof y === "number") {
+        moveCard(threads.active, item, x, y);
+        threads.active.save();
+      }
+    })
     // Panes
     .onAction("toggleChat", () => { panes.chat = !panes.chat; store.mutate(layout); })
     .onAction("toggleSidebar", () => { panes.sidebar = !panes.sidebar; store.mutate(layout); })

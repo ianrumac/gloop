@@ -7,7 +7,7 @@
 
 import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
-import type { TranscriptData } from "./thread.js";
+import { APP_CARD, CHAT_CARD, type TranscriptData } from "./thread.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
@@ -39,9 +39,9 @@ function parseData(raw: string | undefined): { data: unknown } | { error: string
 type Surface = CanvasHost["transcript"];
 
 /**
- * Put an app on screen for a thread.  "canvas" opens it as a tab beside the
- * conversation (and leaves a one-line pointer in the conversation the first
- * time); "inline" embeds it in the conversation itself.
+ * Put an app on screen for a thread.  "canvas" opens it as a card on the
+ * board (and leaves a one-line pointer in the conversation the first time),
+ * or brings its card to the front; "inline" embeds it in the conversation.
  */
 export function showApp(thread: Surface, name: string, placement: Placement, announce = true): void {
   if (placement === "inline") {
@@ -50,16 +50,39 @@ export function showApp(thread: Surface, name: string, placement: Placement, ann
   }
   const isOpen = thread.pinned.some((p) => p.app === name);
   thread.mutate((d) => {
-    if (!d.pinned.some((p) => p.app === name)) d.pinned.push({ id: `tab-${name}`, app: name });
-    d.activeApp = name;
+    const open = d.pinned.find((p) => p.app === name);
+    if (open) {
+      // Already there: on top (last is drawn last).
+      d.pinned = [...d.pinned.filter((p) => p !== open), open];
+      return;
+    }
+    // A free spot: to the right of the chat card, stepping down and across.
+    const n = d.pinned.length;
+    d.pinned.push({
+      id: `card-${name}`, app: name, w: APP_CARD.w,
+      x: CHAT_CARD.x + CHAT_CARD.w + APP_CARD.gap + (n % 6) * APP_CARD.step,
+      y: CHAT_CARD.y + (n % 6) * APP_CARD.step,
+    });
   });
   if (announce && !isOpen) thread.push("ref", "", name);
 }
 
 export function closeApp(thread: Surface, name: string): void {
+  thread.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
+}
+
+/** A card was dropped somewhere on the board. */
+export function moveCard(thread: Surface, id: string, x: number, y: number): void {
+  const at = { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
   thread.mutate((d) => {
-    d.pinned = d.pinned.filter((p) => p.app !== name);
-    if (d.activeApp === name) d.activeApp = d.pinned.at(-1)?.app ?? "";
+    if (id === "chat") {
+      d.chatAt = at;
+      return;
+    }
+    const card = d.pinned.find((p) => p.id === id);
+    if (!card) return;
+    Object.assign(card, at);
+    d.pinned = [...d.pinned.filter((p) => p !== card), card];
   });
 }
 
@@ -84,7 +107,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
       name: "RenderApp",
       sdk: "ui.render",
       description:
-        "Build an app from a brief and open it in the canvas beside the conversation. A render agent writes the UI; you supply what to show and the data. " +
+        "Build an app from a brief and open it as a card on the board beside the conversation. A render agent writes the UI; you supply what to show and the data. " +
         "The app is saved in the project's cache under `name`; calling again with the same name changes it.",
       arguments: [
         { name: "name", description: "PascalCase name, e.g. ExperimentTree" },

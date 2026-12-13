@@ -5,12 +5,12 @@
 //   Chat.hypen      the conversation pane: messages, welcome screen, composer
 //   Message.hypen   what one conversation entry looks like
 //   Composer.hypen  the input card (and the voice-mode bar)
-//   Canvas.hypen    apps open beside the conversation, as tabs
+//   Canvas.hypen    the board: apps (and the chat, once apps are open) as draggable cards
 //   Voice.hypen     voice status and the model settings panel
 //
 // State: @state.messages (see Message.hypen), @state.empty, @state.busy, @state.status,
 //        @state.title, @state.apps [{ id, name, description }], @state.data.<App>,
-//        @state.view { chat, chatHidden, chatWide, sidebar, sidebarHidden, canvas, split, tabs, shown, canvasEmpty, inset, barInset },
+//        @state.view { chat, chatHidden, chatWide, sidebar, sidebarHidden, canvas, cards, canvasEmpty, inset, barInset },
 //        @state.threads, @state.project, @state.projects, @state.nav, @state.suggestions [{ id, text }],
 //        @state.input, @state.voice, @state.theme.<token> — use theme tokens, not literal colours
 // Actions: send, stop, suggest(text), newThread, openThread(id), toggleSteps(id),
@@ -49,13 +49,9 @@ Row {
       .borderBottom("1px solid @{state.theme.border}")
 
     Row {
-      // The conversation: full width on its own, a narrow column beside an open canvas.
+      // The conversation fills the window on its own; with apps open it is a card on the board.
       If(@state.view.chatWide) {
         Column { Chat() }.flex(1).minWidth(0).minHeight(0).alignSelf("stretch")
-      }
-      If(@state.view.split) {
-        Column { Chat() }
-          .width(460).minHeight(0).alignSelf("stretch").borderRight("1px solid @{state.theme.border}")
       }
       If(@state.view.canvas) { Canvas() }
     }.flex(1).minHeight(0).alignItems("stretch")

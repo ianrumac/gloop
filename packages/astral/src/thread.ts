@@ -17,15 +17,20 @@ import {
 } from "@hypen-space/gloop-loop";
 import { message, stepsState, summarizeSteps, toBlocks, type Message, type MessageKind, type Step } from "./messages.js";
 
-export interface Pin { id: string; app: string }
+/** An app open on the board, and where its card sits. */
+export interface Pin { id: string; app: string; x: number; y: number; w: number }
+
+/** Where the chat card sits when it shares the board with apps. */
+export const CHAT_CARD = { x: 24, y: 24, w: 460 };
+export const APP_CARD = { w: 560, gap: 24, step: 36 };
 
 /** The two lists a thread owns; the store's state has the same two fields. */
 export interface TranscriptData {
   messages: Message[];
-  /** Apps open in the canvas, as tabs. */
+  /** Apps open on the board; the last one is on top. */
   pinned: Pin[];
-  /** Which of them is showing. */
-  activeApp: string;
+  /** Where the chat card sits on the board. */
+  chatAt: { x: number; y: number };
 }
 
 export interface ThreadMeta {
@@ -69,7 +74,7 @@ export function projectIO(projectDir: string): BuiltinIO {
 export class Thread implements TranscriptData {
   messages: Message[] = [];
   pinned: Pin[] = [];
-  activeApp = "";
+  chatAt = { x: CHAT_CARD.x, y: CHAT_CARD.y };
   busy = false;
   status = "ready";
   title = NEW_TITLE;
@@ -116,8 +121,11 @@ export class Thread implements TranscriptData {
           m.text = summarizeSteps(m.steps);
         }
       }
-      this.pinned = saved.pinned ?? [];
-      this.activeApp = saved.activeApp ?? this.pinned.at(-1)?.app ?? "";
+      this.pinned = (saved.pinned ?? []).map((p: Partial<Pin>, i: number) => ({
+        id: p.id ?? `card-${p.app}`, app: p.app ?? "",
+        x: p.x ?? CHAT_CARD.x + CHAT_CARD.w + APP_CARD.gap + i * APP_CARD.step, y: p.y ?? CHAT_CARD.y + i * APP_CARD.step, w: p.w ?? APP_CARD.w,
+      }));
+      if (saved.chatAt) this.chatAt = saved.chatAt;
       this.title = saved.title ?? NEW_TITLE;
       this.updatedAt = saved.updatedAt ?? this.updatedAt;
       for (const m of this.messages) {
@@ -133,7 +141,7 @@ export class Thread implements TranscriptData {
     if (this.messages.length === 0 && this.title === NEW_TITLE) return; // nothing worth a file yet
     writeFileSync(
       this.transcriptFile,
-      JSON.stringify({ title: this.title, updatedAt: this.updatedAt, messages: this.messages, pinned: this.pinned, activeApp: this.activeApp }, null, 2) + "\n",
+      JSON.stringify({ title: this.title, updatedAt: this.updatedAt, messages: this.messages, pinned: this.pinned, chatAt: this.chatAt }, null, 2) + "\n",
     );
   }
 
@@ -421,7 +429,7 @@ export class Threads {
     this.host.view((d) => {
       d.messages = structuredClone(thread.messages);
       d.pinned = structuredClone(thread.pinned);
-      d.activeApp = thread.activeApp;
+      d.chatAt = { ...thread.chatAt };
     });
     this.host.changed(thread);
   }

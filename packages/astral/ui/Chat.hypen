@@ -1,5 +1,5 @@
 // The conversation pane: the messages (or the welcome screen) and the composer.
-// Mounted by App.hypen either full width or as a narrow column beside the canvas.
+// Mounted full width by App.hypen, or inside a card on the board by Canvas.hypen.
 // State: @state.messages, @state.empty, @state.project, @state.suggestions [{ id, text }]
 // Actions: suggest(text); Message() renders each entry; Voice() and Composer() sit below.
 Column {
