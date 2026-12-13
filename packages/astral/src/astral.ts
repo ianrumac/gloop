@@ -18,6 +18,7 @@ import {
 } from "@hypen-space/gloop-loop";
 import { Store, setPath, type AstralState } from "./store.js";
 import { Workspace } from "./workspace.js";
+import { SEED_SHELL } from "./seed.js";
 import { Renderer } from "./renderer.js";
 import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
@@ -53,12 +54,11 @@ export interface Astral {
   stop(): Promise<void>;
 }
 
-const SEED_DIR = resolve(import.meta.dir, "..", "ui");
 
 export async function startAstral(options: AstralOptions): Promise<Astral> {
   const projectDir = resolve(options.projectDir);
   const port = options.port ?? 4321;
-  const workspace = new Workspace(projectDir, SEED_DIR);
+  const workspace = new Workspace(projectDir, SEED_SHELL);
   workspace.init({ resetShell: options.resetShell });
 
   // ── Conversation ─────────────────────────────────────────────────────

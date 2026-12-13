@@ -83,29 +83,46 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `src/theme.ts` | theme tokens, presets, validation |
 | `src/store.ts` | canonical state and session mirroring |
 | `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
+| `src/seed.ts` | the stock shell embedded as text, so a compiled server carries it |
+| `shell/` | the native window (Rust) |
 | `src/demo.ts` | the model-free demo provider (plays both agents) |
 
-## Native shell
+## Native app
 
-Astral serves the standard Hypen remote protocol, so the Rust desktop renderer
-(`hypen-renderer-desktop`: winit + wgpu + Vello) renders it unchanged. From a
-Hypen checkout:
+`shell/` is the native Astral window: a small Rust binary on the Hypen desktop
+renderer (winit + wgpu + Vello), with no browser around it. One command starts
+the server as a child process on a free port, waits for it, and opens the
+window; closing the window (or killing it) stops the server.
 
 ```bash
-cargo run --release -p hypen-browser -- ws://localhost:4321
+cd packages/astral/shell
+cargo build --release
+./target/release/astral --demo          # same flags as the server, plus --connect <ws url>
 ```
 
-![Astral in Hypen Browser, with the experiment tree pinned to the stage](docs/native.png)
+![The native Astral window with the experiment tree pinned to the stage](docs/native.png)
 
-Checked under Xvfb with software Vulkan: typing and sending, apps mounting
-after a live reload, clicks inside apps, pin to stage, `ui.reshape` and
-`ui.setTheme` all work. Known differences from the web client:
+The window finds its server in this order: an `astral-server` executable next
+to it, `ASTRAL_SERVER`, then this checkout's `bin/astral.ts` run with `bun`.
+For a self-contained pair that needs neither Bun nor the checkout:
 
-- Enter-to-send needs the `.onKey` support added to the desktop renderer on
-  the Hypen branch of the same name; without it only the Send button sends.
-- Theme `font` / `mono` are ignored (one built-in face); colours and radius apply.
-- Hypen Browser draws its address pill over the top of the window. A real
-  Astral binary would be the same renderer without the browser chrome.
+```bash
+bun build --compile bin/astral.ts --outfile shell/target/release/astral-server
+```
+
+Both files can then be copied anywhere together. The window is only a
+renderer: the interface is still `.hypen` source parsed at runtime, so it
+changes without rebuilding either binary.
+
+Checked under Xvfb with software Vulkan: typing and Enter to send, apps
+mounting after a live reload, clicks inside apps, pin to stage, `ui.reshape`
+and `ui.setTheme`. Known gaps:
+
+- The renderer comes from a branch of the Hypen repository (it carries the
+  `.onKey` support the composer needs); pin a release once that has merged.
+- The compiled `astral-server` does not serve the web client (the bundle is
+  built from `@hypen-space/web` on disk); the native window does not need it.
+- macOS and Windows builds are untried.
 
 ## Not here yet
 

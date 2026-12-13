@@ -68,7 +68,7 @@ export class Workspace {
   readonly appsDir: string;
   private engine: Engine | null = null;
 
-  constructor(projectDir: string, private readonly seedDir: string) {
+  constructor(projectDir: string, private readonly seed: Record<ShellPart, string>) {
     this.uiDir = resolve(projectDir, ".astral", "ui");
     this.appsDir = join(this.uiDir, "apps");
   }
@@ -78,7 +78,7 @@ export class Workspace {
     mkdirSync(this.appsDir, { recursive: true });
     for (const part of SHELL_PARTS) {
       const file = this.shellFile(part);
-      if (!existsSync(file) || options.resetShell) copyFileSync(join(this.seedDir, `${part}.hypen`), file);
+      if (!existsSync(file) || options.resetShell) writeFileSync(file, this.seed[part]);
     }
     this.writeAppHost();
   }
@@ -161,7 +161,7 @@ export class Workspace {
   }
 
   resetShell(): void {
-    for (const part of SHELL_PARTS) copyFileSync(join(this.seedDir, `${part}.hypen`), this.shellFile(part));
+    for (const part of SHELL_PARTS) writeFileSync(this.shellFile(part), this.seed[part]);
   }
 
   /** Regenerate the name -> component switch from what is on disk. */

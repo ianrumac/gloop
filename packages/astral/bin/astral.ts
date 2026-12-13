@@ -42,10 +42,15 @@ const astral = await startAstral({
 
 console.log(`\n  ✦ Astral${demo ? " (demo)" : ""}`);
 console.log(`    web     http://localhost:${astral.port}`);
-console.log(`    native  ws://localhost:${astral.port}   (open in Hypen Browser)`);
+console.log(`    native  ws://localhost:${astral.port}   (astral --connect …)`);
 console.log(`    ui      ${astral.workspace.uiDir}`);
 console.log(`    convo   ${astral.conversation}\n`);
 
 const shutdown = async () => { await astral.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);
+// Started by the native window: it holds our stdin open, so stdin closing
+// means the window is gone — however it went — and the server follows.
+if (process.env.ASTRAL_EXIT_WITH_PARENT === "1") {
+  process.stdin.on("end", shutdown).on("close", shutdown).resume();
+}
 process.on("SIGTERM", shutdown);

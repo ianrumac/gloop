@@ -1,0 +1,26 @@
+[package]
+name = "astral"
+version = "0.0.1"
+edition = "2021"
+description = "Astral — the native window for the agent canvas"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "astral"
+path = "src/main.rs"
+
+[dependencies]
+# The Hypen desktop renderer (winit + wgpu + Vello). Not on crates.io; this
+# branch carries the `.onKey` support Astral's composer needs — move to a
+# release tag once it has merged. Device capabilities (camera, microphone,
+# Bluetooth) are left out, so the build needs no system `-dev` packages.
+hypen-renderer-desktop = { git = "https://github.com/hypen-lang/hypen", branch = "ir/adoring-shannon-5n1oz1", default-features = false }
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
