@@ -22,7 +22,7 @@ test("parseTaskCliArgs parses task + model + provider", () => {
     "--task",
     "Audit the API",
     "--model",
-    "x-ai/grok-4.1-fast",
+    "x-ai/grok-4.7",
     "--provider",
     "openrouter",
     "--debug",
@@ -30,15 +30,15 @@ test("parseTaskCliArgs parses task + model + provider", () => {
 
   expect(parsed).toEqual({
     task: "Audit the API",
-    model: "x-ai/grok-4.1-fast",
+    model: "x-ai/grok-4.7",
     provider: "openrouter",
     debug: true,
   });
 });
 
 test("parseTaskCliArgs supports positional model", () => {
-  const parsed = parseTaskCliArgs(["anthropic/claude-sonnet-4", "--task", "Find flaky tests"]);
-  expect(parsed?.model).toBe("anthropic/claude-sonnet-4");
+  const parsed = parseTaskCliArgs(["anthropic/claude-sonnet-5.5", "--task", "Find flaky tests"]);
+  expect(parsed?.model).toBe("anthropic/claude-sonnet-5.5");
   expect(parsed?.task).toBe("Find flaky tests");
 });
 
@@ -49,11 +49,11 @@ test("splitShellCommand handles quoted args", () => {
 
 test("parseGloopTaskBashCommand detects gloop task command", () => {
   const parsed = parseGloopTaskBashCommand(
-    'gloop --task "Write release notes" --model x-ai/grok-4.1-fast --provider openrouter',
+    'gloop --task "Write release notes" --model x-ai/grok-4.7 --provider openrouter',
   );
   expect(parsed).toEqual({
     task: "Write release notes",
-    model: "x-ai/grok-4.1-fast",
+    model: "x-ai/grok-4.7",
     provider: "openrouter",
     debug: false,
   });

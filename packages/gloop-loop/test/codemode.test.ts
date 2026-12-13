@@ -168,6 +168,18 @@ describe("runCode", () => {
     expect((await runCode(`return [globalThis.x, global.x, typeof globalThis.setTimeout];`, { x: 1 })).output).toBe('[\n  1,\n  1,\n  "function"\n]');
   });
 
+  test("static imports and require work", async () => {
+    const r = await runCode(
+      `import { join, basename as base } from "node:path";\nimport * as os from "node:os";\nimport path from "node:path";\nconst fs = require("node:fs");\nreturn [join("a", "b"), base("/x/y.ts"), typeof os.tmpdir, path.sep, typeof fs.readFileSync];`,
+    );
+    expect(JSON.parse(r.output)).toEqual(["a/b", "y.ts", "function", "/", "function"]);
+    const multi = await runCode(`import {\n  join,\n  sep,\n} from "node:path";\nreturn join("a", "b") + sep;`);
+    expect(multi.output).toBe("a/b/");
+    // an import line inside a string further down is content, not code
+    const file = await runCode('const src = `\nimport x from "y";\nexport default x;`;\nreturn src;');
+    expect(file.output).toBe('\nimport x from "y";\nexport default x;');
+  });
+
   test("nothing returned", async () => {
     expect((await runCode(`const a = 1;`)).output).toContain("no output");
   });

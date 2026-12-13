@@ -84,7 +84,7 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): s
       ? "- JavaScript or TypeScript (types are stripped). Everything below is a global — nothing to import."
       : "- Plain JavaScript. Everything below is a global — nothing to import.",
     "- Methods take the arguments as declared, or one object of named arguments.",
-    "- There is no `require`; if you need a module, `await import(\"node:path\")`.",
+    "- Need a module? `const path = await import(\"node:path\")` (import statements at the top work too).",
     ...(native.length > 0
       ? [`- ${native.join(", ")} ${native.length > 1 ? "are separate function calls" : "is a separate function call"}, not part of the SDK: call ${native.length > 1 ? "them" : "it"} as a tool next to ${mode.toolName}, never inside the code.`]
       : []),

@@ -32,6 +32,7 @@ const BUILTIN_NAMES = new Set([
   "Remember",
   "Forget",
   "InvokeSkill",
+  "Subagent",
 ]);
 const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
 
@@ -88,6 +89,23 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
 
   const invokeSkill = createInvokeSkillTool(options.skills ?? []);
   if (invokeSkill) registry.register(invokeSkill);
+
+  // Gloop-specific: Subagent.  The loop's `classifySpawn` (taskSpawnOptions)
+  // turns a call into a linked `gloop --task` child, so `execute` only runs
+  // in a host that did not wire spawning.
+  registry.register({
+    name: "Subagent",
+    sdk: "agents.run",
+    description:
+      "Hand a self-contained task to a fresh gloop subagent and wait for its summary. Use it for long or separable work (explore, refactor, plan). The subagent starts with no knowledge of this conversation — put everything it needs in the task.",
+    arguments: [
+      { name: "task", description: "What the subagent should do, with all the context it needs" },
+      { name: "model", description: "Model id for the subagent. Default: the current model.", optional: true },
+    ],
+    execute: async () => {
+      throw new Error("Subagents are not available in this session.");
+    },
+  });
 
   // Gloop-specific: Reboot tool (only in clone mode)
   if (options.clone) {

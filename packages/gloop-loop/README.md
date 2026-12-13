@@ -18,7 +18,7 @@ import { AgentLoop, OpenRouterProvider } from "@hypen-space/gloop-loop";
 
 const agent = new AgentLoop({
   provider: new OpenRouterProvider({ apiKey: process.env.OPENROUTER_API_KEY! }),
-  model: "anthropic/claude-sonnet-4.5",
+  model: "anthropic/claude-sonnet-5.5",
   system: "You are a deploy bot. Use the tools to help the user.",
 
   tools: [
@@ -594,7 +594,7 @@ declare const deploy: {
 - **Results and failures.** A method resolves to the tool's output string. A failing tool throws `ToolError` (`.tool`, `.output`), so code can `try/catch`; uncaught, the run fails and the model sees the error after anything it logged.
 - **Skills** are objects: `skills.deployApp` has `name`, `description`, `dir` and `load(args?)`, which returns the `SKILL.md` body with `$ARGUMENTS` filled in. (`skills["deploy-app"]` works too; `InvokeSkill` is left out of the SDK.)
 - **`state`** is an object that persists between runs for the life of the agent (in memory — not restored by `resume`). `console.log` output is returned ahead of the return value.
-- **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
+- **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); leading `import … from` statements become dynamic imports and `require` exists on Node / Bun; `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
 - **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Calls are run one at a time, so `Promise.all` is fine but not parallel. A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
 - **Output cap.** Results handed to code are not capped — only what the run returns is (`maxToolOutputChars`).
 - `CompleteTask` stays a native function call. The SDK is rebuilt on every model call, so `addTool` / `setTools` show up immediately. A tool registered while code is running (a reload) is callable later in the same run, as `tools.<Name>`.
@@ -744,7 +744,7 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 | Option | Default | Purpose |
 |---|---|---|
 | `provider` | **required** | `AIProvider` (e.g. `new OpenRouterProvider({apiKey})`) |
-| `model` | **required** | Model id (e.g. `"anthropic/claude-sonnet-4.5"`) |
+| `model` | **required** | Model id (e.g. `"anthropic/claude-sonnet-5.5"`) |
 | `system` | — | Initial system prompt |
 | `skills` | — | `Skill[]` — merged into system prompt; powers `/…` parsing and should pair with `createInvokeSkillTool` if you want **`InvokeSkill`** |
 | `tools` | `primitiveTools()` | Tool set |

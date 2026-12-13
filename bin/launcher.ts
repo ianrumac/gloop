@@ -33,8 +33,8 @@ USAGE
   gloop --version
 
 ARGUMENTS
-  model                OpenRouter model id (e.g. anthropic/claude-sonnet-4.5).
-                       Defaults to x-ai/grok-4.1-fast.
+  model                OpenRouter model id (e.g. anthropic/claude-sonnet-5.5).
+                       Defaults to anthropic/claude-opus-5.5.
 
 OPTIONS
   --task "<task>"      Run one task non-interactively and exit with the
@@ -108,10 +108,10 @@ EXAMPLES
   gloop
 
   # Interactive session with a specific model
-  gloop anthropic/claude-sonnet-4.5
+  gloop anthropic/claude-sonnet-5.5
 
   # Pin to a specific OpenRouter provider
-  gloop --provider anthropic anthropic/claude-sonnet-4.5
+  gloop --provider anthropic anthropic/claude-sonnet-5.5
 
   # Run a single task non-interactively
   gloop --task "read package.json and list the dependencies"

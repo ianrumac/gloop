@@ -23,7 +23,7 @@ import { createNodeIO } from "../src/defaults/io.js";
 // ---------------------------------------------------------------------------
 
 const API_KEY = process.env.OPENROUTER_API_KEY;
-const MODEL = process.env.GLOOP_TEST_MODEL ?? "moonshotai/kimi-k2.5";
+const MODEL = process.env.GLOOP_TEST_MODEL ?? "moonshotai/kimi-k3.1-pro";
 const TIMEOUT = 180_000; // 3 minutes — real LLM + tool calls
 
 // Paths relative to repo root

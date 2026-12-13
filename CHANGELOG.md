@@ -7,7 +7,10 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 ### Added
 - **Code mode**: `--tool-mode code` (or `"toolMode": "code"` in `.gloop/config.json`; default `native`). The model gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills — `fs.read`, `fs.write`, `fs.patch`, `shell.run`, `user.ask`, `memory.remember` / `forget`, `context.manage`, `gloop.reload` (`gloop.reboot` with `--clone`), custom tools as `tools.<Name>`, skills as `skills.<name>.load()`. The system prompt explains the mapping; `--task` subagents inherit the mode. A custom tool can pick its place with `sdk: "object.method"`.
 
+- **`Subagent` tool** (`agents.run(task, model?)` in code mode): starts a linked `gloop --task` child and returns its summary, like the `Bash("gloop --task …")` form but without depending on `gloop` being on `PATH` or on the command being exactly that invocation. The system prompt now points at it.
+
 ### Changed
+- Default model is `anthropic/claude-opus-5.5` (was `anthropic/claude-opus-4.6`); `--help` and the README named a different, retired default. Model ids in examples, the landing page and tests are current ones.
 - The system prompt now says the working directory is the user's project (where relative paths resolve and work goes) and that gloop's own source is the harness, not the project — models were occasionally writing into gloop's source directory.
 
 ## [0.4.0]

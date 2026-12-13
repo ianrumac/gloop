@@ -19,7 +19,7 @@ import { AgentLoop, OpenRouterProvider } from "@hypen-space/gloop-loop";
 
 const agent = new AgentLoop({
   provider: new OpenRouterProvider({ apiKey: process.env.OPENROUTER_API_KEY! }),
-  model: "anthropic/claude-sonnet-4.5",
+  model: "anthropic/claude-sonnet-5.5",
   system: "You are a helpful assistant.",
 });
 
@@ -71,7 +71,7 @@ A recursive, Lisp-style AI agent for the terminal.
 ## Quickstart
 
 ```bash
-gloop # Launch gloop using Grok 4.1 fast
+gloop # Launch gloop using the default model (anthropic/claude-opus-5.5)
 gloop --debug # Launch gloop with debug logs
 gloop [model] # Launch the agent (via bin/launcher.ts)
 gloop --task "task" # launch gloop in task mode
@@ -97,10 +97,10 @@ gloop graph --html # write a self-contained interactive log viewer next to the l
 | `--compact-at <x>` | `0.85` | When to compact the context automatically: a fraction of the model's context window (`0 < x <= 1`, e.g. `0.85`), an absolute token count (an integer `> 1`, e.g. `150000`), or a range `target-trigger` (`0.6-0.85`, `90000-150000`; `..` works too) — compaction fires at the trigger and brings the context down toward the target, so it settles in the range. Both ends must be the same kind. An absolute trigger above the window is clamped to 95% of it (with a notice). `0` = never. |
 | `--context-window <n>` | looked up | The model's context window in tokens. By default it is looked up in the OpenRouter models list (`${OPENROUTER_BASE_URL}/models` when a base URL is set), cached per model for a day in `.gloop/models-cache.json`; if that fails (2 s timeout, never fatal) gloop assumes 128000. Subagents on the same model get the parent's figure. |
 | `--compaction fold\|llm` | `fold` | How automatic compaction trims: `fold` folds old turns into short notes without a model call; `llm` has a model summarise. The model's own `ManageContext` call always uses the model. |
-| `--tool-mode native\|code` | `native` | How the model uses tools. `code` is code mode: instead of one function call per tool it gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills (`await fs.read(p)`, `await shell.run(cmd)`, `await skills.deploy.load()`, custom tools as `tools.<Name>`), so one model call can chain many tool calls and return only the distilled result. `/tools` prints the SDK. See [Code mode](packages/gloop-loop/README.md#code-mode--tools-and-skills-as-an-sdk). |
+| `--tool-mode native\|code` | `native` | How the model uses tools. `code` is code mode: instead of one function call per tool it gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills (`await fs.read(p)`, `await shell.run(cmd)`, `await skills.deploy.load()`, `await agents.run(task)`, custom tools as `tools.<Name>`), so one model call can chain many tool calls and return only the distilled result. `/tools` prints the SDK. See [Code mode](packages/gloop-loop/README.md#code-mode--tools-and-skills-as-an-sdk). |
 | `--task-timeout <ms>` | 1800000 | Kill a `--task` subagent after this long. `0` = no limit. |
 
-Subagents started with `gloop --task` from a Bash call inherit the parent's explicitly set options (their own flags win). Only a Bash call that is *just* the `gloop --task …` invocation runs as a linked subagent; `gloop --task x && echo done` or `… > out.txt` runs as an ordinary shell command.
+Subagents — started with the `Subagent` tool, or with `gloop --task` from a Bash call — inherit the parent's explicitly set options (their own flags win). Only a Bash call that is *just* the `gloop --task …` invocation runs as a linked subagent; `gloop --task x && echo done` or `… > out.txt` runs as an ordinary shell command.
 
 ### `.gloop/config.json`
 
@@ -205,7 +205,7 @@ Persist via `<remember>note</remember>` / `<forget>note</forget>` tags → `.glo
 
 - **Reboot**: Restart with fresh process/state.
 - **Context Mgmt**: Prune history automatically.
-- **Subagents**: `Bash("gloop --task \"explore\"")`.
+- **Subagents**: the `Subagent` tool (`agents.run(task)` in code mode), or `Bash("gloop --task \"explore\"")`.
 - **TypeScript**: Full types, Zod validation.
 
 ## License

@@ -36,7 +36,7 @@ ${options.clone
   : "Custom tools in .gloop/tools/ are (re)loaded with Reload (see CREATING CUSTOM TOOLS)."}
 Feel free to plan things for yourself by creating temporary plan files or TODO lists for you.
 Before you complete a task, make sure to test if it works. That can include writing tests, running the code, screenshotting the output, checking
-You can spawn other gloop subagents to perform long-running tasks (explore, refactor something, plan things) by calling Bash("gloop --task \\"<task description>\\""). Once it is completed, you will receive the result.
+You can spawn other gloop subagents to perform long-running tasks (explore, refactor something, plan things) with the Subagent tool. Once it is completed, you will receive the result.
 
 ${options.clone ? `==== SELF-MODIFICATION ====
 On first startup, gloop copies its entire source code into .gloop/src/ so you can modify yourself.
@@ -99,9 +99,8 @@ If you need to patch a file or just modify a part of it, use Patch_file instead 
 ==== TOOL CALLING ====
 ${options.codeMode
   ? `You work in code mode: your tools are an SDK, and you use them by calling RunCode with code that calls it. The RunCode description lists the SDK — it is always current, including custom tools after a reload.
-Wherever this prompt names a tool, use its SDK method: ReadFile → fs.read, WriteFile → fs.write, Patch_file → fs.patch, Bash → shell.run, AskUser → user.ask, Remember / Forget → memory.remember / memory.forget, ManageContext → context.manage, Reload → gloop.reload${options.clone ? ", Reboot → gloop.reboot" : ""}, InvokeSkill → skills.<name>.load(). Custom tools from .gloop/tools/ appear as tools.<Name>.
+Wherever this prompt names a tool, use its SDK method: ReadFile → fs.read, WriteFile → fs.write, Patch_file → fs.patch, Bash → shell.run, AskUser → user.ask, Remember / Forget → memory.remember / memory.forget, ManageContext → context.manage, Subagent → agents.run, Reload → gloop.reload${options.clone ? ", Reboot → gloop.reboot" : ""}, InvokeSkill → skills.<name>.load(). Custom tools from .gloop/tools/ appear as tools.<Name>.
 Prefer one program over many small runs: read several files, run a command, filter the output and return only what you need. Only what the code returns or logs reaches you.
-A subagent is shell.run('gloop --task "<task description>"').
 CompleteTask stays an ordinary function call.`
   : `Tools are available as function calls. The system will present available tools and you can call them directly.
 Tool results will be returned to you for further processing.`}

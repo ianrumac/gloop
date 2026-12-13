@@ -117,7 +117,82 @@ function compileReturningTail(code: string, names: string[]): ((...args: unknown
   return null;
 }
 
-function compile(code: string, names: string[]): (...args: unknown[]) => Promise<unknown> {
+const IMPORT_RE =
+  /^\s*import\s+(?:type\s+)?(?:([A-Za-z_$][\w$]*)\s*,?\s*)?(?:\*\s*as\s+([A-Za-z_$][\w$]*)|\{([^}]*)\})?\s*from\s*(["'][^"']+["'])\s*;?\s*$/;
+const BARE_IMPORT_RE = /^\s*import\s*(["'][^"']+["'])\s*;?\s*$/;
+
+function rewriteImport(statement: string): string | null {
+  const bare = statement.match(BARE_IMPORT_RE);
+  if (bare) return `await import(${bare[1]});`;
+  const m = statement.match(IMPORT_RE);
+  if (!m) return null;
+  const [, def, ns, named, spec] = m;
+  const out: string[] = [];
+  if (def) out.push(`const ${def} = ((m) => m.default ?? m)(await import(${spec}));`);
+  if (ns) out.push(`const ${ns} = await import(${spec});`);
+  if (named !== undefined) {
+    const fields = named
+      .split(",")
+      .map((f) => f.trim().replace(/^type\s+/, ""))
+      .filter(Boolean)
+      .map((f) => f.replace(/\s+as\s+/, ": "));
+    out.push(`const { ${fields.join(", ")} } = await import(${spec});`);
+  }
+  return out.join(" ");
+}
+
+/**
+ * Static `import` is not allowed in a function body, and models write it
+ * anyway — turn the imports that open the code into dynamic imports.  Only
+ * the leading run of import statements is touched, so an `import` line
+ * inside a string further down (a file being written) is never rewritten.
+ */
+export function rewriteStaticImports(code: string): string {
+  const lines = code.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const t = line.trim();
+    if (t === "" || t.startsWith("//")) {
+      out.push(line);
+      i++;
+      continue;
+    }
+    if (!/^import\b/.test(t)) break;
+    // An import may span lines: `import {\n  a,\n  b\n} from "x";`
+    let statement = line;
+    let end = i;
+    while (!/["']\s*;?\s*$/.test(statement) && end + 1 < lines.length && end - i < 20) {
+      statement += " " + lines[++end]!.trim();
+    }
+    const rewritten = rewriteImport(statement);
+    if (rewritten === null) break;
+    // Keep the line count so error positions still match the code.
+    out.push(rewritten, ...Array<string>(end - i).fill(""));
+    i = end + 1;
+  }
+  return [...out, ...lines.slice(i)].join("\n");
+}
+
+let requireFn: unknown;
+/** `require`, where the runtime has one (Node / Bun) — undefined in a browser. */
+async function getRequire(): Promise<unknown> {
+  if (requireFn !== undefined) return requireFn ?? undefined;
+  try {
+    // A computed specifier keeps bundlers for the browser from resolving it.
+    const spec = "node:module";
+    const mod = (await import(spec)) as { createRequire: (from: string) => unknown };
+    const cwd = (globalThis as { process?: { cwd?: () => string } }).process?.cwd?.() ?? "/";
+    requireFn = mod.createRequire(`${cwd}/`);
+  } catch {
+    requireFn = null;
+  }
+  return requireFn ?? undefined;
+}
+
+function compile(source: string, names: string[]): (...args: unknown[]) => Promise<unknown> {
+  const code = rewriteStaticImports(source);
   // Compile as written first, so a syntax error is reported against the code itself.
   const plain = compileBody(code, names);
   return compileReturningTail(code, names) ?? plain;
@@ -192,7 +267,12 @@ export async function runCode(
   globals: Record<string, unknown> = {},
 ): Promise<RunCodeResult> {
   const lines: string[] = [];
-  const scope: Record<string, unknown> = { console: makeConsole(lines), ...globals };
+  const require = await getRequire();
+  const scope: Record<string, unknown> = {
+    console: makeConsole(lines),
+    ...(require !== undefined && { require }),
+    ...globals,
+  };
   scope.globalThis = scope.global = scopedGlobal(scope);
   const names = Object.keys(scope);
 

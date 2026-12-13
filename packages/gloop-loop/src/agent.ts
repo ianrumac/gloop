@@ -132,7 +132,7 @@ const SKILLS_MARKER = "==== AVAILABLE SKILLS ====";
 export interface AgentLoopOptions {
   /** AI provider (e.g. new OpenRouterProvider({ apiKey: "..." })) */
   provider: AIProvider;
-  /** Model identifier (e.g. "anthropic/claude-sonnet-4") */
+  /** Model identifier (e.g. "anthropic/claude-sonnet-5.5") */
   model: string;
   /** System prompt */
   system?: string;
