@@ -85,13 +85,30 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
 | `src/demo.ts` | the model-free demo provider (plays both agents) |
 
+## Native shell
+
+Astral serves the standard Hypen remote protocol, so the Rust desktop renderer
+(`hypen-renderer-desktop`: winit + wgpu + Vello) renders it unchanged. From a
+Hypen checkout:
+
+```bash
+cargo run --release -p hypen-browser -- ws://localhost:4321
+```
+
+![Astral in Hypen Browser, with the experiment tree pinned to the stage](docs/native.png)
+
+Checked under Xvfb with software Vulkan: typing and sending, apps mounting
+after a live reload, clicks inside apps, pin to stage, `ui.reshape` and
+`ui.setTheme` all work. Known differences from the web client:
+
+- Enter-to-send needs the `.onKey` support added to the desktop renderer on
+  the Hypen branch of the same name; without it only the Send button sends.
+- Theme `font` / `mono` are ignored (one built-in face); colours and radius apply.
+- Hypen Browser draws its address pill over the top of the window. A real
+  Astral binary would be the same renderer without the browser chrome.
+
 ## Not here yet
 
-- **Native shell.** Astral serves the standard Hypen remote protocol, so the
-  Rust desktop renderer (`hypen-renderer-desktop`: winit + wgpu + Vello) should
-  be able to render it as-is by pointing Hypen Browser at `ws://localhost:4321`.
-  That has not been tried yet; the stock shell leans on a few CSS-only
-  applicators (`100vh`, `column-reverse`) that will need native equivalents.
 - **Free-form drawing.** Hypen has layout, controls and charts (`Path` takes
   SVG path data in chart units), but no general canvas primitive, so a
   node-link graph with edges has to be built from chart marks today.
