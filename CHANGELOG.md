@@ -16,6 +16,7 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 - A failed subagent's summary says why when the child logged an error (`Task did not complete: … is not a valid model ID`).
 
 ### Changed
+- A `--task` / headless run whose turn ends normally with a text answer is complete even when the model did not call `CompleteTask`: the answer is the summary (the JSONL `complete` event carries `implicit: true`) and the exit code is 0. Previously that was "Task did not complete", exit 1.
 - Default model is `anthropic/claude-opus-5.5` (was `anthropic/claude-opus-4.6`); `--help` and the README named a different, retired default. Model ids in examples, the landing page and tests are current ones.
 - The system prompt now says the working directory is the user's project (where relative paths resolve and work goes) and that gloop's own source is the harness, not the project — models were occasionally writing into gloop's source directory.
 

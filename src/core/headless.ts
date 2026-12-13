@@ -211,9 +211,29 @@ function logFinalUsage(): void {
 // ============================================================================
 
 let currentStreamText = "";
+// A turn that ends normally with a text answer counts as complete even when
+// the model did not call CompleteTask: the answer is the summary.
+let completedThisTurn = false;
+let lastResponseText = "";
 
 agent.onEvent((event: AgentEvent) => {
   switch (event.type) {
+    case "turn_start":
+      completedThisTurn = false;
+      lastResponseText = "";
+      break;
+
+    case "llm_response":
+      lastResponseText = event.text.trim();
+      break;
+
+    case "turn_end":
+      if (event.status === "ok" && !completedThisTurn && lastResponseText) {
+        console.log(`\n[complete] ${lastResponseText}`);
+        logEvent({ type: "complete", summary: lastResponseText, usage: usageTotals(), implicit: true });
+      }
+      break;
+
     case "stream_chunk":
       currentStreamText += event.text;
       process.stdout.write(event.text);
@@ -256,6 +276,7 @@ agent.onEvent((event: AgentEvent) => {
       break;
 
     case "task_complete":
+      completedThisTurn = true;
       console.log(`\n[complete] ${event.summary}`);
       logEvent({
         type: "complete",
