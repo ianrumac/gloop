@@ -37,7 +37,10 @@ async function waitFor(cond: () => boolean, timeoutMs = 3000) {
 test("streamed text shows while streaming and is committed on stream_done", async () => {
   const out: string[] = [];
   const { agent, emit } = fakeAgent();
-  const app = render(<App model="m" agent={agent as never} />, { stdin: fakeStdin(), stdout: fakeStdout(out), stderr: fakeStdout([]), patchConsole: false, exitOnCtrlC: false });
+  // debug: Ink writes every frame. Without it, under CI=true (GitHub
+  // Actions) Ink writes only static output, so live streaming text never
+  // reaches stdout.
+  const app = render(<App model="m" agent={agent as never} />, { stdin: fakeStdin(), stdout: fakeStdout(out), stderr: fakeStdout([]), patchConsole: false, exitOnCtrlC: false, debug: true });
   await sleep(30);
   emit({ type: "turn_start" });
   for (const t of ["alpha ", "beta ", "gamma"]) emit({ type: "stream_chunk", text: t });
