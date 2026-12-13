@@ -9,7 +9,7 @@ import { readFile, writeFile, mkdir, access } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
-import type { BuiltinIO, ShellResult } from "../tools/builtins.js";
+import type { BuiltinIO, ExecOptions, ShellResult } from "../tools/builtins.js";
 
 const DEFAULT_TIMEOUT = 120_000; // 2 minutes
 // Hard memory safety cap per stream.  What the model sees is capped much
@@ -43,8 +43,11 @@ export function createNodeIO(): BuiltinIO {
       await writeFile(path, content, "utf-8");
     },
 
-    exec(command: string, timeoutMs?: number, signal?: AbortSignal): Promise<ShellResult> {
-      const timeout = timeoutMs ?? DEFAULT_TIMEOUT;
+    exec(command: string, timeoutMs?: number, signal?: AbortSignal, options?: ExecOptions): Promise<ShellResult> {
+      const job = options?.job;
+      // A background job runs until it exits or is cancelled — unless the
+      // caller asked for a limit.
+      const timeout = timeoutMs ?? (job ? 0 : DEFAULT_TIMEOUT);
       return new Promise((resolve) => {
         if (signal?.aborted) {
           resolve({ stdout: "", stderr: "[interrupted before start]", exitCode: 130, timedOut: false });
@@ -57,6 +60,7 @@ export function createNodeIO(): BuiltinIO {
           detached: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
+        if (proc.pid !== undefined) job?.setInfo({ pid: proc.pid });
         let stdout = "", stderr = "", note = "";
         let settled = false;
         let grace: ReturnType<typeof setTimeout> | undefined;
@@ -97,8 +101,8 @@ export function createNodeIO(): BuiltinIO {
         // chunks is not turned into replacement characters.
         proc.stdout?.setEncoding("utf8");
         proc.stderr?.setEncoding("utf8");
-        proc.stdout?.on("data", collect((d) => { stdout += d; }));
-        proc.stderr?.on("data", collect((d) => { stderr += d; }));
+        proc.stdout?.on("data", collect((d) => { stdout += d; job?.write(d); }));
+        proc.stderr?.on("data", collect((d) => { stderr += d; job?.write(d); }));
         proc.on("error", (err) => {
           note = `${stderr ? "\n" : ""}${err.message}`;
           finish(127);
@@ -115,10 +119,12 @@ export function createNodeIO(): BuiltinIO {
           if (settled) return;
           grace = setTimeout(() => finish(exitCode(code, sig)), EXIT_GRACE_MS);
         });
-        const timer = setTimeout(() => {
-          killTree();
-          finish(124, true);
-        }, Math.min(timeout, MAX_TIMER_MS));
+        const timer = timeout > 0
+          ? setTimeout(() => {
+              killTree();
+              finish(124, true);
+            }, Math.min(timeout, MAX_TIMER_MS))
+          : undefined;
         const onAbort = () => {
           note = `${stderr ? "\n" : ""}[interrupted — process killed]`;
           killTree();
@@ -126,7 +132,8 @@ export function createNodeIO(): BuiltinIO {
         };
         signal?.addEventListener("abort", onAbort, { once: true });
         // Ensure the process doesn't keep the event loop alive if parent exits
-        proc.unref?.();
+        // (a background job is work someone is waiting for — keep it).
+        if (!job) proc.unref?.();
       });
     },
   };

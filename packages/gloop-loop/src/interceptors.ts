@@ -76,7 +76,7 @@ export interface ToolCallContext {
 
 /** Output of the tool-call boundary. Mirrors `ToolResult`'s success-vs-error shape. */
 export type ToolCallResult =
-  | { readonly success: true; readonly output: string }
+  | { readonly success: true; readonly output: string; /** Structured value for code mode. */ readonly data?: unknown }
   | { readonly success: false; readonly output: string; readonly error?: unknown };
 
 /** Context for memory writes. */

@@ -1,8 +1,15 @@
+import type { JobChannel } from "../jobs.js";
+
 export interface ToolArgument {
   name: string;
   description: string;
   /** Leave the argument out of the JSON schema's `required` list.  Default: false. */
   optional?: boolean;
+  /**
+   * The argument's type in the code-mode SDK declarations.  Default
+   * `"string"`.  The tool still receives it as a string.
+   */
+  type?: "string" | "number" | "boolean";
 }
 
 /** What the interpreter hands a tool alongside its arguments. */
@@ -12,6 +19,21 @@ export interface ToolContext {
    * work when it fires; the interpreter stops waiting either way.
    */
   signal?: AbortSignal;
+  /**
+   * Attach a structured value to this call's result.  In code mode the
+   * calling code receives it instead of the returned text (declare its
+   * shape with `ToolDefinition.returns`); the model in native mode, the
+   * event log and the UI still get the text.
+   */
+  setData?: (value: unknown) => void;
+  /**
+   * Set when the call runs as a background job (code mode's `.start()`):
+   * the job's id and its log.  A long-running tool should `write` its
+   * output as it goes (or `setTail` a reader for it) so the job can be
+   * inspected while it runs, and should not give up on its own schedule —
+   * the job is stopped through `signal`.
+   */
+  job?: JobChannel;
 }
 
 export interface ToolDefinition {
@@ -31,6 +53,19 @@ export interface ToolDefinition {
    * overrides `maxToolOutputChars` for this tool.  `0` disables the cap.
    */
   maxOutputChars?: number;
+  /**
+   * Where the tool lives in the code-mode SDK, as `"object.method"` —
+   * e.g. `"fs.read"` makes it callable as `fs.read(path)`.  Tools without
+   * one are exposed as `tools.<name>`.  Ignored outside code mode.
+   */
+  sdk?: string;
+  /**
+   * TypeScript type of the structured value the tool attaches with
+   * `ctx.setData(…)` — e.g. `"{ stdout: string; exitCode: number }"`.  Shown
+   * as the method's return type in the code-mode SDK.  Default `"string"`
+   * (the code gets the returned text).
+   */
+  returns?: string;
 }
 
 export interface ToolCall {
@@ -61,4 +96,6 @@ export interface ToolResult {
   success: boolean;
   /** Tool call id this result answers (copied from `ToolCall.id`). */
   id?: string;
+  /** Structured value the tool attached (`ToolContext.setData`) — what code-mode code receives. */
+  data?: unknown;
 }

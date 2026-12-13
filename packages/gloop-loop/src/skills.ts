@@ -114,7 +114,11 @@ export function findSkill(skills: Skill[], name: string): Skill | undefined {
 /**
  * Append a short listing of available skills so the model knows names and when to use them.
  */
-export function mergeSkillsIntoSystem(base: string | undefined, skills: Skill[]): string {
+export function mergeSkillsIntoSystem(
+  base: string | undefined,
+  skills: Skill[],
+  options: { codeMode?: boolean } = {},
+): string {
   const prefix = (base ?? "").trimEnd();
   if (!skills.length) return prefix;
 
@@ -126,7 +130,9 @@ export function mergeSkillsIntoSystem(base: string | undefined, skills: Skill[])
     "==== AVAILABLE SKILLS ====",
     "Skills can assist you with a specific tasks and provide you with more abilities and informations on certain topics and tasks.",
     "The user may invoke a skill with /skill-name [arguments]. When a user message starts with /, treat it as a skill invocation (unless it is a built-in slash command).",
-    "You can load the full skill text yourself by calling the InvokeSkill tool with the same name and optional arguments (equivalent to a slash invocation).",
+    options.codeMode
+      ? "You can load the full skill text yourself from code: `return await skills.<name>.load(args)` (equivalent to a slash invocation; hyphenated names are camelCased, or use skills[\"the-name\"])."
+      : "You can load the full skill text yourself by calling the InvokeSkill tool with the same name and optional arguments (equivalent to a slash invocation).",
     "If a skill references a file with a relative path, you can check for its existance in the skill folder",
     "Available project skills:",
     ...lines,

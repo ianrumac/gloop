@@ -6,10 +6,12 @@ import {
   createInvokeSkillTool,
   registerBuiltins as libRegisterBuiltins,
   type BuiltinIO,
+  type ExecOptions,
   type ShellResult,
   type Skill,
 } from "@hypen-space/gloop-loop";
-import { exec as shellExec, formatBackgrounded, type ShellResult as GloopShellResult } from "../../bin/shell.ts";
+import { readSessionTranscript } from "../core/task-mode.ts";
+import { exec as shellExec, formatBackgrounded, readTailLines, type ShellResult as GloopShellResult } from "../../bin/shell.ts";
 
 /** Thrown by the Reboot tool — caught by the outer run loop to trigger process restart. */
 export class RebootError extends Error {
@@ -32,6 +34,8 @@ const BUILTIN_NAMES = new Set([
   "Remember",
   "Forget",
   "InvokeSkill",
+  "Subagent",
+  "SessionTranscript",
 ]);
 const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
 
@@ -42,13 +46,18 @@ const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
  * status as its output, so the model sees that instead of `(exit code 1)`.
  */
 export function toBuiltinShellResult(r: GloopShellResult): ShellResult {
-  if (r.backgrounded) return { stdout: formatBackgrounded(r), stderr: "", exitCode: 0 };
+  if (r.backgrounded) return { stdout: formatBackgrounded(r), stderr: "", exitCode: 0, backgrounded: true };
   return {
     stdout: r.stdout,
     stderr: r.stderr,
     exitCode: r.exitCode ?? 1,
     timedOut: r.timedOut,
   };
+}
+
+/** A command job's log: its output, with stderr set apart when there is any. */
+function formatJobTail(out: string, err: string): string {
+  return err.trim() ? `${out}\n[stderr]\n${err}` : out;
 }
 
 export interface BunIOOptions {
@@ -69,8 +78,32 @@ export function createBunIO(options: BunIOOptions = {}): BuiltinIO {
     async writeFile(path: string, content: string) {
       await Bun.write(path, content);
     },
-    async exec(command: string, timeoutMs?: number, signal?: AbortSignal) {
-      const result = await shellExec({ command, timeoutMs, signal, bgTimeoutMs: options.bashBackgroundAfterMs });
+    async exec(command: string, timeoutMs?: number, signal?: AbortSignal, execOptions?: ExecOptions) {
+      const job = execOptions?.job;
+      const result = await shellExec({
+        command,
+        timeoutMs,
+        signal,
+        bgTimeoutMs: options.bashBackgroundAfterMs,
+        // As a job the command is already in the background: wait for it,
+        // and let the job's log read the files it writes to.
+        ...(job && {
+          noBackground: true,
+          onStart: (files) => {
+            job.setInfo({ pid: files.pid });
+            job.setTail(async () => formatJobTail(
+              ...(await Promise.all([readTailLines(files.stdout, 200), readTailLines(files.stderr, 50, 16 * 1024)])),
+            ));
+          },
+        }),
+      });
+      if (job) {
+        // The output files are gone once the command exits — keep the log
+        // readable from what was collected.
+        const lastLines = (text: string, n: number) => text.replace(/\n$/, "").split("\n").slice(-n).join("\n");
+        const final = `${formatJobTail(lastLines(result.stdout, 200), lastLines(result.stderr, 50))}\n[exit code ${result.exitCode}]`;
+        job.setTail(() => final);
+      }
       return toBuiltinShellResult(result);
     },
   };
@@ -89,10 +122,51 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   const invokeSkill = createInvokeSkillTool(options.skills ?? []);
   if (invokeSkill) registry.register(invokeSkill);
 
+  // Gloop-specific: Subagent.  The loop's `classifySpawn` (taskSpawnOptions)
+  // turns a call into a linked `gloop --task` child, so `execute` only runs
+  // in a host that did not wire spawning.
+  registry.register({
+    name: "Subagent",
+    sdk: "agents.run",
+    description:
+      "Hand a self-contained task to a fresh gloop subagent and wait for its summary. Use it for long or separable work (explore, refactor, plan). The subagent starts with no knowledge of this conversation — put everything it needs in the task.",
+    arguments: [
+      { name: "task", description: "What the subagent should do, with all the context it needs" },
+      { name: "model", description: "OpenRouter model id for the subagent, e.g. vendor/model-name. Leave it out to use the current model.", optional: true },
+    ],
+    // The engine attaches the spawn result; a failed subagent is a failed call.
+    returns: "{ summary: string; exitCode: number; /** Its session log — read it with agents.transcript(log). */ log?: string }",
+    execute: async () => {
+      throw new Error("Subagents are not available in this session.");
+    },
+  });
+
+  // Gloop-specific: read a session log (a subagent's, or any under
+  // .gloop/sessions/) as a transcript instead of raw JSONL events.
+  registry.register({
+    name: "SessionTranscript",
+    sdk: "agents.transcript",
+    description:
+      "Read a gloop session log as a readable transcript: the messages, tool calls and results of that agent, most recent last. Use it to see what a subagent actually did — its log path is in the Subagent result (`log`) and in a running job's `info.log`.",
+    arguments: [
+      { name: "log", description: "Path of the session log (.jsonl), e.g. .gloop/sessions/<name>.jsonl" },
+      { name: "maxChars", description: "Keep at most this many characters, from the end. Default 12000; 0 = everything.", optional: true, type: "number" },
+    ],
+    retryable: true,
+    execute: async (args) => {
+      const path = args.log?.trim() ?? "";
+      if (!path || !(await Bun.file(path).exists())) throw new Error(`No session log at ${path || "(empty path)"}`);
+      const max = args.maxChars !== undefined && args.maxChars !== "" ? Number(args.maxChars) : undefined;
+      if (max !== undefined && (!Number.isFinite(max) || max < 0)) throw new Error(`Invalid maxChars: ${args.maxChars}`);
+      return (await readSessionTranscript(path, max)) || "(the log has no events yet)";
+    },
+  });
+
   // Gloop-specific: Reboot tool (only in clone mode)
   if (options.clone) {
     registry.register({
       name: "Reboot",
+      sdk: "gloop.reboot",
       description:
         "Save the current conversation history, restart with fresh code, and resume where you left off. Use this after modifying the agent's own codebase so changes take effect.",
       arguments: [
@@ -107,9 +181,11 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   // Gloop-specific: Reload custom tools from .gloop/tools/
   registry.register({
     name: "Reload",
+    sdk: "gloop.reload",
     description: "Reload custom tools from .gloop/tools/ directory",
     arguments: [],
-    execute: async () => {
+    returns: "{ loaded: number; tools: string[]; errors: string[] }",
+    execute: async (_args, ctx) => {
       // Remove all non-builtin tools
       for (const name of registry.names()) {
         if (!BUILTIN_NAMES.has(name)) {
@@ -161,6 +237,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       if (errors.length) {
         result += `\nErrors:\n${errors.map((e) => `  - ${e}`).join("\n")}`;
       }
+      ctx?.setData?.({ loaded, tools: registry.names(), errors });
       return result;
     },
   });

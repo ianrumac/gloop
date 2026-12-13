@@ -47,6 +47,14 @@ export interface ShellOptions {
   /** Most bytes read back per stream (head + tail are kept).  Default 2 MiB. */
   maxOutputBytes?: number;
   cwd?: string;
+  /**
+   * Never leave the command running on its own: without `timeoutMs` it is
+   * waited for until it exits or `signal` fires.  For commands run as a
+   * background job, which is already not blocking anyone.
+   */
+  noBackground?: boolean;
+  /** Called once the command has started, with the files its output goes to. */
+  onStart?: (info: { pid: number; stdout: string; stderr: string }) => void;
 }
 
 export const DEFAULT_BG_TIMEOUT_MS = 60_000;
@@ -85,7 +93,7 @@ export async function readBounded(path: string, maxBytes: number = DEFAULT_MAX_O
 }
 
 /** The last `lines` lines of a file, reading no more than its last `maxBytes`. */
-async function readTailLines(path: string, lines: number, maxBytes = 64 * 1024): Promise<string> {
+export async function readTailLines(path: string, lines: number, maxBytes = 64 * 1024): Promise<string> {
   const file = Bun.file(path);
   if (!(await file.exists())) return "";
   const text = await file.slice(Math.max(0, file.size - maxBytes)).text();
@@ -114,13 +122,14 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
     cwd: opts.cwd,
   });
   const untrack = trackChild(() => killProcessTree(proc.pid));
+  opts.onStart?.({ pid: proc.pid, stdout: outPath, stderr: errPath });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const outcome = await new Promise<Outcome>((resolve) => {
     proc.exited.then((code) => resolve({ kind: "exit", code }));
     if (opts.timeoutMs != null) timer = setTimeout(() => resolve({ kind: "timeout" }), opts.timeoutMs);
-    else timer = setTimeout(() => resolve({ kind: "background" }), bgAfter);
+    else if (!opts.noBackground) timer = setTimeout(() => resolve({ kind: "background" }), bgAfter);
     if (opts.signal) {
       onAbort = () => resolve({ kind: "abort" });
       if (opts.signal.aborted) onAbort();

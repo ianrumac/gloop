@@ -29,6 +29,8 @@ export type CompactionMode = "fold" | "llm";
  * compacts at `trigger` down toward `target`.  `0` = never.
  */
 export type CompactAtSetting = number | [number, number];
+/** How the model uses tools: one function call per tool, or code against the generated SDK. */
+export type ToolMode = "native" | "code";
 export type RunMode = "interactive" | "headless";
 
 export interface GloopSettings {
@@ -44,6 +46,8 @@ export interface GloopSettings {
   contextWindow?: number;
   /** How automatic compaction trims: fold old turns (no model call) or ask the model. */
   compaction: CompactionMode;
+  /** `code` = code mode: the model writes code against an SDK built from the tools and skills. */
+  toolMode: ToolMode;
   /** Most recent turns `fold` keeps whole.  Unset = the engine default (3). */
   keepTurns?: number;
   /** Kill a `--task` subagent after this long (ms).  0 = no limit. */
@@ -63,6 +67,7 @@ export const SETTING_FLAGS = {
   maxToolOutput: "--max-tool-output",
   compactAt: "--compact-at",
   compaction: "--compaction",
+  toolMode: "--tool-mode",
   contextWindow: "--context-window",
   taskTimeoutMs: "--task-timeout",
 } as const satisfies Partial<Record<SettingKey, string>>;
@@ -102,6 +107,7 @@ export function defaultSettings(mode: RunMode): GloopSettings {
     maxToolOutput: 50_000,
     compactAt: 0.85,
     compaction: "fold",
+    toolMode: "native",
     taskTimeoutMs: 30 * 60_000,
   };
 }
@@ -144,6 +150,7 @@ const RULES: Record<SettingKey, Rule & { hint?: string }> = {
     check: validCompactAt,
   },
   compaction: { expected: '"fold" or "llm"', check: (v) => v === "fold" || v === "llm" },
+  toolMode: { expected: '"native" or "code"', check: (v) => v === "native" || v === "code" },
   contextWindow: { ...posInt, hint: "tokens" },
   keepTurns: posInt,
   taskTimeoutMs: { ...nonNegInt, hint: "milliseconds, 0 = no limit" },
@@ -160,7 +167,7 @@ function describeRule(key: SettingKey): string {
 
 /** Parse a flag's string value: integers may use `_` separators. */
 function parseFlagValue(key: FlagSettingKey, raw: string): unknown {
-  if (key === "compaction") return raw;
+  if (key === "compaction" || key === "toolMode") return raw;
   if (key === "compactAt") return parseCompactAt(raw);
   const s = raw.replace(/_/g, "");
   return /^-?\d+$/.test(s) ? Number(s) : NaN;
@@ -315,9 +322,10 @@ export function resolveCompactAt(
 /** The `AgentLoop` options these settings translate to, for a model with this context window. */
 export function agentOptionsFor(settings: GloopSettings, contextWindow: number = DEFAULT_CONTEXT_WINDOW): Pick<
   AgentLoopOptions,
-  "maxIterations" | "retry" | "maxToolOutputChars" | "context" | "maxTokens" | "llmIdleTimeoutMs"
+  "maxIterations" | "retry" | "maxToolOutputChars" | "context" | "maxTokens" | "llmIdleTimeoutMs" | "codeMode"
 > {
   return {
+    ...(settings.toolMode === "code" && { codeMode: true }),
     maxIterations: settings.maxIterations,
     retry: settings.retries > 1 ? { llm: { attempts: settings.retries, backoffMs: RETRY_BACKOFF_MS } } : undefined,
     maxToolOutputChars: settings.maxToolOutput,

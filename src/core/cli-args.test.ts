@@ -9,7 +9,7 @@ describe("parseGloopArgs", () => {
   });
 
   test("model is the first bare positional", () => {
-    expect(parseGloopArgs(["anthropic/claude-sonnet-4.5", "--debug"]).model).toBe("anthropic/claude-sonnet-4.5");
+    expect(parseGloopArgs(["anthropic/claude-sonnet-5.5", "--debug"]).model).toBe("anthropic/claude-sonnet-5.5");
   });
 
   test("--provider and --resume values are not mistaken for the model", () => {

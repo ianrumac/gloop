@@ -2,6 +2,24 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Code mode**: `--tool-mode code` (or `"toolMode": "code"` in `.gloop/config.json`; default `native`). The model gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills — `fs.read`, `fs.write`, `fs.patch`, `shell.run`, `user.ask`, `memory.remember` / `forget`, `context.manage`, `gloop.reload` (`gloop.reboot` with `--clone`), custom tools as `tools.<Name>`, skills as `skills.<name>.load()`. The system prompt explains the mapping; `--task` subagents inherit the mode. A custom tool can pick its place with `sdk: "object.method"`.
+
+- **`Subagent` tool** (`agents.run(task, model?)` in code mode): starts a linked `gloop --task` child and returns its summary, like the `Bash("gloop --task …")` form but without depending on `gloop` being on `PATH` or on the command being exactly that invocation. The system prompt now points at it.
+
+- In code mode tools return objects: `shell.run` → `{ stdout, stderr, exitCode, timedOut, backgrounded }` (a command detached after a minute reads `backgrounded: true, exitCode: null`, not exit code 0), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `gloop.reload` → `{ loaded, tools, errors }`, `agents.run` → `{ summary, exitCode, log? }`. A custom tool does the same with `returns` and `ctx.setData(…)` (shown in the system prompt's example).
+
+- **Background jobs in code mode.** `agents.run.start(task)` starts a subagent and returns at once, `shell.run.start(cmd)` does the same for a command (no 60 s detach — it is tracked, `await job.log()` shows its output, `job.cancel()` kills it), and `jobs.start(async () => { … })` backgrounds any code. Several run in parallel; `jobs.wait()` / `await job.result` collect them, in the same turn or a later one. A job that finishes uncollected is reported to the model in a new message. `Esc` interrupts the turn but leaves jobs running; quitting cancels them. The TUI shows a line when a job starts and ends; headless runs (`--task`) wait for running jobs before exiting.
+- **Inspecting jobs and subagents.** `await job.log()` shows a running or finished job's work: a command's output (kept after it exits, with its exit code), a subagent's transcript — its messages, the code it ran, its tool calls and failures — and a code job's `console.log` lines. `job.info` has a command's `pid` and a subagent's `log` path. New `SessionTranscript` tool (`agents.transcript(log)`) renders any session log, e.g. the `log` of a subagent that was run without `.start()`.
+- A failed subagent's summary says why when the child logged an error (`Task did not complete: … is not a valid model ID`).
+
+### Changed
+- A `--task` / headless run whose turn ends normally with a text answer is complete even when the model did not call `CompleteTask`: the answer is the summary (the JSONL `complete` event carries `implicit: true`) and the exit code is 0. Previously that was "Task did not complete", exit 1.
+- Default model is `anthropic/claude-opus-5.5` (was `anthropic/claude-opus-4.6`); `--help` and the README named a different, retired default. Model ids in examples, the landing page and tests are current ones.
+- The system prompt now says the working directory is the user's project (where relative paths resolve and work goes) and that gloop's own source is the harness, not the project — models were occasionally writing into gloop's source directory.
+
 ## [0.4.1]
 
 ### Fixed

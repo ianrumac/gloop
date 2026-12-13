@@ -49,7 +49,7 @@ import { createShutdown, installSignalHandlers } from "./shutdown.ts";
 
 function usage(): never {
   console.error(
-    'Usage: bun headless.ts --model <provider/model> [--provider <name>] [--output <path>] [--debug] [--task "<task>"] [--session <log>] [--agent-id <id>] [--cause <json>] [--max-iterations <n>] [--retries <n>] [--max-tool-output <n>] [--compact-at <n|range>] [--context-window <tokens>] [--compaction fold|llm] [--task-timeout <ms>] "<instruction>"',
+    'Usage: bun headless.ts --model <provider/model> [--provider <name>] [--output <path>] [--debug] [--task "<task>"] [--session <log>] [--agent-id <id>] [--cause <json>] [--max-iterations <n>] [--retries <n>] [--max-tool-output <n>] [--compact-at <n|range>] [--context-window <tokens>] [--compaction fold|llm] [--tool-mode native|code] [--task-timeout <ms>] "<instruction>"',
   );
   process.exit(1);
 }
@@ -110,7 +110,7 @@ if (compactAt.notice) console.error(`gloop: ${compactAt.notice}`);
 
 const skills = await discoverSkills(process.cwd());
 
-let systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput });
+let systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput, codeMode: settings.toolMode === "code" });
 debugLog("SYSTEM", systemPrompt);
 
 const rebootSession = await loadRebootSession();
@@ -170,7 +170,7 @@ const agent: AgentLoop = await AgentLoop.resume({
   },
 
   refreshSystem: async () => {
-    systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput });
+    systemPrompt = await buildSystemPrompt({ clone, maxToolOutput: settings.maxToolOutput, codeMode: settings.toolMode === "code" });
     debugLog("SYSTEM", "System prompt refreshed");
     return systemPrompt;
   },
@@ -212,9 +212,29 @@ function logFinalUsage(): void {
 // ============================================================================
 
 let currentStreamText = "";
+// A turn that ends normally with a text answer counts as complete even when
+// the model did not call CompleteTask: the answer is the summary.
+let completedThisTurn = false;
+let lastResponseText = "";
 
 agent.onEvent((event: AgentEvent) => {
   switch (event.type) {
+    case "turn_start":
+      completedThisTurn = false;
+      lastResponseText = "";
+      break;
+
+    case "llm_response":
+      lastResponseText = event.text.trim();
+      break;
+
+    case "turn_end":
+      if (event.status === "ok" && !completedThisTurn && lastResponseText) {
+        console.log(`\n[complete] ${lastResponseText}`);
+        logEvent({ type: "complete", summary: lastResponseText, usage: usageTotals(), implicit: true });
+      }
+      break;
+
     case "stream_chunk":
       currentStreamText += event.text;
       process.stdout.write(event.text);
@@ -246,7 +266,18 @@ agent.onEvent((event: AgentEvent) => {
       logEvent({ type: "refresh_system" });
       break;
 
+    case "job_start":
+      console.log(`[job] ${event.id} started — ${event.kind}: ${event.title}`);
+      logEvent({ type: "job_start", id: event.id, kind: event.kind, title: event.title });
+      break;
+
+    case "job_done":
+      console.log(`[job] ${event.id} ${event.status}`);
+      logEvent({ type: "job_done", id: event.id, status: event.status, summary: event.summary, durationMs: event.durationMs });
+      break;
+
     case "task_complete":
+      completedThisTurn = true;
       console.log(`\n[complete] ${event.summary}`);
       logEvent({
         type: "complete",
@@ -326,6 +357,18 @@ logEvent({
 try {
   // `cause` links this run's first turn to the parent's spawn_start event.
   await agent.sendSync(firstMessage, cause ? { cause } : undefined);
+} catch {
+  // Event sink already logged the error.
+}
+
+// Background jobs the turn left running are part of the task: wait for them,
+// and for the turns their reports start, before exiting.
+try {
+  while (!shutdown.inProgress && agent.isRunning() && agent.jobs.running().length > 0) {
+    await agent.jobs.idle();
+    await new Promise((r) => setTimeout(r, 0));
+    await agent.awaitIdle();
+  }
 } catch {
   // Event sink already logged the error.
 }

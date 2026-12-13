@@ -19,7 +19,7 @@ import { AgentLoop, OpenRouterProvider } from "@hypen-space/gloop-loop";
 
 const agent = new AgentLoop({
   provider: new OpenRouterProvider({ apiKey: process.env.OPENROUTER_API_KEY! }),
-  model: "anthropic/claude-sonnet-4.5",
+  model: "anthropic/claude-sonnet-5.5",
   system: "You are a helpful assistant.",
 });
 
@@ -71,7 +71,7 @@ A recursive, Lisp-style AI agent for the terminal.
 ## Quickstart
 
 ```bash
-gloop # Launch gloop using Grok 4.1 fast
+gloop # Launch gloop using the default model (anthropic/claude-opus-5.5)
 gloop --debug # Launch gloop with debug logs
 gloop [model] # Launch the agent (via bin/launcher.ts)
 gloop --task "task" # launch gloop in task mode
@@ -97,9 +97,10 @@ gloop graph --html # write a self-contained interactive log viewer next to the l
 | `--compact-at <x>` | `0.85` | When to compact the context automatically: a fraction of the model's context window (`0 < x <= 1`, e.g. `0.85`), an absolute token count (an integer `> 1`, e.g. `150000`), or a range `target-trigger` (`0.6-0.85`, `90000-150000`; `..` works too) — compaction fires at the trigger and brings the context down toward the target, so it settles in the range. Both ends must be the same kind. An absolute trigger above the window is clamped to 95% of it (with a notice). `0` = never. |
 | `--context-window <n>` | looked up | The model's context window in tokens. By default it is looked up in the OpenRouter models list (`${OPENROUTER_BASE_URL}/models` when a base URL is set), cached per model for a day in `.gloop/models-cache.json`; if that fails (2 s timeout, never fatal) gloop assumes 128000. Subagents on the same model get the parent's figure. |
 | `--compaction fold\|llm` | `fold` | How automatic compaction trims: `fold` folds old turns into short notes without a model call; `llm` has a model summarise. The model's own `ManageContext` call always uses the model. |
+| `--tool-mode native\|code` | `native` | How the model uses tools. `code` is code mode: instead of one function call per tool it gets a single `RunCode` tool and writes code against an SDK generated from the tools and skills (`await fs.read(p)`, `await shell.run(cmd)`, `await skills.deploy.load()`, `await agents.run(task)`, custom tools as `tools.<Name>`), so one model call can chain many tool calls and return only the distilled result. `/tools` prints the SDK. See [Code mode](packages/gloop-loop/README.md#code-mode--tools-and-skills-as-an-sdk). |
 | `--task-timeout <ms>` | 1800000 | Kill a `--task` subagent after this long. `0` = no limit. |
 
-Subagents started with `gloop --task` from a Bash call inherit the parent's explicitly set options (their own flags win). Only a Bash call that is *just* the `gloop --task …` invocation runs as a linked subagent; `gloop --task x && echo done` or `… > out.txt` runs as an ordinary shell command.
+Subagents — started with the `Subagent` tool, or with `gloop --task` from a Bash call — inherit the parent's explicitly set options (their own flags win). Only a Bash call that is *just* the `gloop --task …` invocation runs as a linked subagent; `gloop --task x && echo done` or `… > out.txt` runs as an ordinary shell command.
 
 ### `.gloop/config.json`
 
@@ -113,6 +114,7 @@ The same settings, per project, as JSON. Flags override the file; the file overr
   "compactAt": [0.6, 0.85],
   "contextWindow": 200000,
   "compaction": "fold",
+  "toolMode": "native",
   "keepTurns": 3,
   "taskTimeoutMs": 1800000,
   "maxTokens": 16000,
@@ -126,9 +128,9 @@ In the file, a `compactAt` range is a `[target, trigger]` array. `contextWindow`
 
 The dim line above the prompt shows token usage: `ctx 42.1k/200k (21%) · in 310k · out 12k` — the size of the last request's context against the model's context window, then session totals. Retries and automatic compaction are noted inline; `--resume` starts with `resumed session <file>, N turns`.
 
-`Esc` interrupts the current turn: a running Bash command or subagent is killed (its process group), and the loop stays alive. `Ctrl+C` (or SIGINT / SIGTERM / SIGHUP) quits: it stops the turn, kills processes tied to it, flushes the session log and exits; press it again to quit immediately. A Bash command still running after 60 s is left running in the background on purpose — the model gets its PID and log file — and survives gloop exiting.
+`Esc` interrupts the current turn: a running Bash command or subagent is killed (its process group), and the loop stays alive. Background jobs started in code mode (`agents.run.start(…)`, `shell.run.start(…)`) are not part of the turn: they keep running and report back when they finish. `Ctrl+C` (or SIGINT / SIGTERM / SIGHUP) quits: it stops the turn, kills processes tied to it, flushes the session log and exits; press it again to quit immediately. A Bash command still running after 60 s is left running in the background on purpose — the model gets its PID and log file — and survives gloop exiting.
 
-Headless runs (`--task`, `src/core/headless.ts`) write real token totals in their `complete` and final `usage` JSONL events, and on a signal write a `shutdown` event and exit with 128 + the signal number.
+A `--task` run is complete when the model calls `CompleteTask` — or simply ends its turn with a text answer, which then is the summary. Headless runs (`--task`, `src/core/headless.ts`) write real token totals in their `complete` and final `usage` JSONL events, and on a signal write a `shutdown` event and exit with 128 + the signal number.
 
 Every session is an append-only event log in `.gloop/sessions/` — inputs, outputs, tool calls, memory ops, confirmations. `--resume` (or a `Reboot`) rebuilds the agent from it; a turn that was cut off is rolled back and re-run. `gloop graph` shows a log as a graph of turns across agents (including `--task` subagents, whose logs are linked and followed), and `gloop graph --html` writes an interactive viewer: turn graph, per-event causality, and a scrubber that replays the agent's state at any point. The same viewer is hosted next to the homepage at `/viewer/` — drop any session file on it.
 
@@ -203,7 +205,7 @@ Persist via `<remember>note</remember>` / `<forget>note</forget>` tags → `.glo
 
 - **Reboot**: Restart with fresh process/state.
 - **Context Mgmt**: Prune history automatically.
-- **Subagents**: `Bash("gloop --task \"explore\"")`.
+- **Subagents**: the `Subagent` tool (`agents.run(task)` in code mode), or `Bash("gloop --task \"explore\"")`.
 - **TypeScript**: Full types, Zod validation.
 
 ## License
