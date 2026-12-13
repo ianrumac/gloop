@@ -8,6 +8,7 @@ Column {
     Icon(@resources.sparkle, size: 16)
     Text("Astral").fontSize(14).fontWeight(600).color(@state.theme.text)
   }.gap(8).alignItems("center").height(48).paddingLeft(16).marginTop(@state.view.inset)
+    .backgroundColor(@state.theme.panel).windowDrag(true)
 
   Column {
     Button {

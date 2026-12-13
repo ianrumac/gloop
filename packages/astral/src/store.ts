@@ -42,6 +42,8 @@ export interface AstralState {
     /** Space kept free for the window's own buttons (macOS): above the sidebar, or left of the top bar when it is hidden. */
     inset: number;
     barInset: number;
+    /** The window has no system chrome: the top bar is the drag region and shows the window buttons. */
+    chromeless: boolean;
   };
   /** Every saved app, for the launcher. */
   apps: { id: string; name: string; description: string }[];
@@ -87,7 +89,7 @@ export interface Transcript {
 export function initialState(title: string): AstralState {
   return {
     title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24 }, cards: [], apps: [], data: {},
-    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, inset: 0, barInset: 0 },
+    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, inset: 0, barInset: 0, chromeless: false },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],
     nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },

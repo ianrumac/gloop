@@ -1630,7 +1630,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 [[package]]
 name = "hypen-engine"
 version = "0.6.7"
-source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#c55d949db41ef038a9053a3f79fa524cbc7d6a84"
+source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#7b108e4d00ead6e67b8f181338b1f71c67388a4f"
 dependencies = [
  "exprimo",
  "hypen-parser",
@@ -1647,7 +1647,7 @@ dependencies = [
 [[package]]
 name = "hypen-parser"
 version = "0.6.7"
-source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#c55d949db41ef038a9053a3f79fa524cbc7d6a84"
+source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#7b108e4d00ead6e67b8f181338b1f71c67388a4f"
 dependencies = [
  "ariadne",
  "chumsky",
@@ -1658,7 +1658,7 @@ dependencies = [
 [[package]]
 name = "hypen-renderer-desktop"
 version = "0.6.7"
-source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#c55d949db41ef038a9053a3f79fa524cbc7d6a84"
+source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#7b108e4d00ead6e67b8f181338b1f71c67388a4f"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1701,7 +1701,7 @@ dependencies = [
 [[package]]
 name = "hypen-server"
 version = "0.6.7"
-source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#c55d949db41ef038a9053a3f79fa524cbc7d6a84"
+source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#7b108e4d00ead6e67b8f181338b1f71c67388a4f"
 dependencies = [
  "getrandom 0.2.17",
  "hypen-engine",
@@ -1715,7 +1715,7 @@ dependencies = [
 [[package]]
 name = "hypen-tailwind-parse"
 version = "0.6.7"
-source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#c55d949db41ef038a9053a3f79fa524cbc7d6a84"
+source = "git+https://github.com/hypen-lang/hypen?branch=ir%2Fadoring-shannon-5n1oz1#7b108e4d00ead6e67b8f181338b1f71c67388a4f"
 dependencies = [
  "serde",
  "serde_json",

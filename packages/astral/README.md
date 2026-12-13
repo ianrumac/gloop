@@ -5,25 +5,67 @@ A canvas for the agent instead of a CLI.
 Astral looks like a modern agent harness — projects and threads in a sidebar,
 a conversation, a composer — but the whole interface is a
 [Hypen](https://github.com/hypen-lang/hypen) app that the agent on the other
-end (a [gloop-loop](../gloop-loop) `AgentLoop`) can change. Ask *"show me a
-tree of all the experiments we are running"* and a Hypen component is written,
-cached, and opened in the canvas beside the conversation — a live part of the
-same UI, with its own data and buttons that talk back to the agent. The
-conversation can be hidden, leaving the apps and a composer.
+end can change. Ask *"show me a tree of all the experiments we are running"*
+and a Hypen component is written, cached, and dropped onto a board as a card —
+a live part of the same UI, with its own data and buttons that talk back to
+the agent. The agent can be Astral's own (gloop-loop), Claude Code or Codex.
 
 ```bash
 bun install
 cd packages/astral
 
-bun run demo                       # no API key: a canned agent that draws an experiment tree
-OPENROUTER_API_KEY=… bun start     # the real thing, in the current project
+bun run demo      # no key needed: a canned agent that draws an experiment tree
+bun start         # the real thing, in the current project; add a key in Settings
 ```
 
-![Astral: sidebar with threads, the conversation, and an app open in the canvas](docs/demo.png)
+![Astral: threads in the sidebar, and a board with the chat and an app as cards](docs/demo.png)
 
 Then open `http://localhost:4321`, or build the native window (below).
 `astral --help` lists the flags (`--dir`, `--port`, `--model`, `--resume`,
 `--reset-shell`).
+
+## Settings
+
+The gear at the bottom of the sidebar (`Cmd/Ctrl+,`) opens settings, kept in
+`~/.astral/settings.json` (readable only by you):
+
+- **Agent** — which engine new threads run on (see Engines). A thread that has
+  not started can be moved to another engine from the composer.
+- **OpenRouter key** — for the Gloop engine, the render agent and voice.
+  Astral starts without one and opens on this screen. The key is never sent to
+  a window; the interface is told only that one is set and its last four
+  characters. `OPENROUTER_API_KEY` in the environment is used when none is saved.
+- **Models** — one per engine. Claude Code and Codex can each run on their own
+  login, or "via OpenRouter" with the key above.
+- **Import**, **Appearance** (theme) and **Voice models**.
+
+![The settings screen in the native window](docs/voice.png)
+
+## Engines
+
+A thread runs on one of three agents, behind one interface (`src/engine.ts`):
+
+| Engine | What runs | Draws apps | Needs |
+| --- | --- | --- | --- |
+| Gloop | gloop-loop's `AgentLoop` in code mode | yes (`ui.*` SDK) | OpenRouter key |
+| Claude Code | the Claude Agent SDK | yes (the same tools, as in-process MCP tools) | your Claude login or key, or OpenRouter |
+| Codex | the Codex SDK | not yet | your Codex login or key, or OpenRouter |
+
+The two SDKs are optional dependencies (each ships a large native binary) and
+are loaded the first time a thread uses them. Codex has no in-process tool
+mechanism, so it cannot reach the board until Astral's tools are served to it
+over MCP. All three run tools without asking, as the gloop engine does.
+
+## Import
+
+Claude Code and Codex sessions of the open project are brought in as threads
+on start (and with "Import now"): Claude Code from
+`~/.claude/projects/<project>/`, Codex from `~/.codex/sessions/`. A thread
+shows the session's prompts, replies and tool runs, carries the tool's own
+session id, and continues that very session on the matching engine when you
+send a message. A session is imported once; later changes made to it outside
+Astral are not pulled in. Projects Claude Code has been used in are offered in
+the project switcher.
 
 ## Projects and threads
 
@@ -34,10 +76,12 @@ Then open `http://localhost:4321`, or build the native window (below).
 - A **thread** is one conversation with its own agent and history, in
   `.astral/conversations/<id>/`. Threads keep running when another is on
   screen. `Cmd/Ctrl+N` starts one.
-- **The canvas** holds apps as tabs beside the conversation. `Hide chat` in
-  the top bar gives the canvas the whole window (the composer moves under it);
-  the sidebar hides too. Apps are not part of the chat unless the agent
-  places one inline on purpose (`ui.show(name, "inline")`).
+- **The board** is a pinboard. An app opens on it as a card; once one is open
+  the chat is a card there too, and everything is arranged by dragging cards
+  by their headers (positions are kept per thread). `Hide chat` removes the
+  chat card and leaves a composer under the board; the sidebar hides too. Apps
+  are not part of the chat unless the agent places one inline on purpose
+  (`ui.show(name, "inline")`).
 - In the conversation, a run of tool calls is one collapsed line
   ("3 steps") that expands to the calls; replies render markdown as
   paragraphs, headings, lists and code; a question the agent asks is answered
@@ -91,7 +135,7 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 
 | File | What it is |
 | --- | --- |
-| `ui/{App,Sidebar,Chat,Message,Composer,Canvas,Voice}.hypen` | the stock shell, copied into a project on first run |
+| `ui/{App,Sidebar,Chat,Message,Composer,Canvas,Voice,Settings}.hypen` | the stock shell, copied into a project on first run |
 | `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
 | `src/renderer.ts` | the render agent |
 | `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `setTheme`, `reshape`, `revertShell`, `resetShell` |
@@ -100,7 +144,10 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `src/voice.ts` | dictation, talk, read-aloud, and the model dropdowns |
 | `src/voice-api.ts` | OpenRouter speech-to-text, text-to-speech, speech-to-speech and catalogue |
 | `src/audio.ts` | microphone and speaker through system commands |
-| `src/thread.ts` | threads: one agent, log and transcript each |
+| `src/thread.ts` | threads: one engine, session and transcript each |
+| `src/engine.ts` | the gloop, Claude Code and Codex engines |
+| `src/settings.ts` | the user's settings and key |
+| `src/import.ts` | reading Claude Code and Codex session files |
 | `src/messages.ts` | the message model: markdown blocks, tool-step runs |
 | `src/projects.ts` | the list of opened projects |
 | `src/icons.ts` | the shell's icon set |
@@ -134,7 +181,6 @@ Speech models come from OpenRouter.
   OpenRouter's catalogue, with a built-in shortlist offline. Choices are kept
   per project in `.astral/voice.json`.
 
-![The chat hidden: the canvas and a composer](docs/voice.png)
 
 The **microphone** is the window's own. The native app records through
 Hypen's `mic.record` (built into the binary, no extra tools) and streams the
@@ -171,7 +217,7 @@ cargo build --release
 ./target/release/astral --demo          # same flags as the server, plus --connect <ws url>
 ```
 
-![The native Astral window](docs/native.png)
+![The native Astral window: no system chrome, the chat and an app as cards on the board](docs/native.png)
 
 The window finds its server in this order: an `astral-server` executable next
 to it, `ASTRAL_SERVER`, then this checkout's `bin/astral.ts` run with `bun`.
@@ -185,9 +231,13 @@ Both files can then be copied anywhere together. The window is only a
 renderer: the interface is still `.hypen` source parsed at runtime, so it
 changes without rebuilding either binary.
 
-The window has no title bar of its own on macOS: the content runs to the top
-and the window buttons float over the sidebar (untried — there is no Mac
-here). Checked on Linux under Xvfb with software Vulkan: typing and Enter to send, apps
+The window has no system title bar or buttons on any platform: the top bar
+is the drag region and carries Astral's own minimise / maximise / close
+buttons. On Linux this was checked under a window manager (dragging by the
+top bar moves the window; the buttons work; closing stops the server). The
+macOS side — hiding the system buttons while keeping the rounded, resizable
+window — is written but has never been compiled or run, since there is no Mac
+here. Also checked on Linux under Xvfb with software Vulkan: typing and Enter to send, apps
 mounting after a live reload, clicks inside apps, pin to stage, `ui.reshape`
 and `ui.setTheme`. Known gaps:
 

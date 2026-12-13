@@ -45,9 +45,27 @@ Row {
         .onClick(@actions.toggleChat)
         .padding(6).paddingLeft(9).paddingRight(10).border("none").borderRadius(8).cursor("pointer")
         .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      // The window's own buttons, when it has no system title bar (the native app).
+      If(@state.view.chromeless) {
+        Row {
+          Button { Icon(@resources.minus, size: 14) }
+            .onClick(@actions.windowMinimize)
+            .padding(7).border("none").borderRadius(8).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          Button { Icon(@resources.square, size: 13) }
+            .onClick(@actions.windowMaximize)
+            .padding(7).border("none").borderRadius(8).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          Button { Icon(@resources.close, size: 14) }
+            .onClick(@actions.windowClose)
+            .padding(7).border("none").borderRadius(8).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(232,80,70,0.85)", active: "rgba(200,60,52,0.9)"}).transition(120)
+        }.gap(2).alignItems("center").marginLeft(8)
+      }
     }
+      // The top bar is the window's drag region: press anywhere on it that is not a button.
       .alignItems("center").height(48).paddingLeft(12).paddingRight(12).marginLeft(@state.view.barInset)
-      .borderBottom("1px solid @{state.theme.border}")
+      .backgroundColor(@state.theme.bg).borderBottom("1px solid @{state.theme.border}").windowDrag(true)
 
     Row {
       // The conversation fills the window on its own; with apps open it is a card on the board.

@@ -63,7 +63,9 @@ Column {
             }
           }
         }
-          .position("absolute").width(@item.w).translateX(@item.x).translateY(@item.y)
+          // Placed with left / top rather than a translate: the native renderer clips
+          // the contents of a translated container at its untranslated position.
+          .position("absolute").width(@item.w).left(@item.x).top(@item.y)
           .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
           .boxShadow("0 12px 32px rgba(0,0,0,0.22)")
       }

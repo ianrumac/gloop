@@ -180,6 +180,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       inset: titlebarInset,
       // Without the sidebar the window buttons sit over the top bar instead.
       barInset: titlebarInset > 0 && !panes.sidebar ? 78 : 0,
+      chromeless: process.env.ASTRAL_CHROMELESS === "1",
     };
   };
   store.mutate(layout);
@@ -439,6 +440,10 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
         threads.active.save();
       }
     })
+    // The native window performs these itself; anywhere else they do nothing.
+    .onAction("windowClose", () => {})
+    .onAction("windowMinimize", () => {})
+    .onAction("windowMaximize", () => {})
     // Panes
     .onAction("toggleChat", () => { panes.chat = !panes.chat; store.mutate(layout); })
     .onAction("toggleSidebar", () => { panes.sidebar = !panes.sidebar; store.mutate(layout); })
