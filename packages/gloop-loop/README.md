@@ -598,12 +598,12 @@ declare const deploy: {
 ```
 
 - **Calls.** Up to three arguments are positional (in declared order); more become one named-args object. Either form is accepted at run time, non-string values are coerced (objects as JSON), and a wrong call fails with the usage: `Missing required argument "service" — usage: deploy.run(service, env?, replicas?)`.
-- **Structured results.** A method resolves to the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); a tool that attaches nothing resolves to its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut }` (a non-zero exit is a result, not an error), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
+- **Structured results.** A method resolves to the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); a tool that attaches nothing resolves to its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut, backgrounded }` (a non-zero exit is a result, not an error; `backgrounded` with `exitCode: null` when the IO left the command running), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
 - **Failures.** A failing tool throws `ToolError` (`.tool`, `.output`), so code can `try/catch`; uncaught, the run fails and the model sees the error after anything it logged.
 - **Skills** are objects: `skills.deployApp` has `name`, `description`, `dir` and `load(args?)`, which returns the `SKILL.md` body with `$ARGUMENTS` filled in. (`skills["deploy-app"]` works too; `InvokeSkill` is left out of the SDK.)
 - **`state`** is an object that persists between runs for the life of the agent (in memory — not restored by `resume`). `console.log` output is returned ahead of the return value.
 - **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); leading `import … from` statements become dynamic imports and `require` exists on Node / Bun; `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
-- **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Calls are run one at a time, so `Promise.all` is fine but not parallel. A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
+- **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Calls are run one at a time, so `Promise.all` is fine but not parallel — for that, see "Background jobs". A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
 - **Output cap.** Results handed to code are not capped — only what the run returns is (`maxToolOutputChars`).
 - `CompleteTask` stays a native function call. The SDK is rebuilt on every model call, so `addTool` / `setTools` show up immediately. A tool registered while code is running (a reload) is callable later in the same run as `tools.<Name>` — every tool is reachable there by its registered name, whatever its `sdk` path.
 
@@ -612,6 +612,37 @@ Options (`codeMode: { … }`): `toolName` (default `"RunCode"`), `nativeTools` (
 The code runs **in-process**, as the body of an async function (TypeScript is stripped on Bun; elsewhere write JavaScript). It is not a sandbox: it can do what your process can, and a synchronous infinite loop cannot be interrupted. Use it with tools you would hand the model anyway.
 
 The pieces are exported for hosts that want them without the loop: `buildSdk(tools, skills)` → `{ declarations, bind(invoke) }`, and `runCode(code, globals)`.
+
+### Background jobs
+
+A job is work that runs outside the turn that started it — a subagent, a shell command, a block of code. Every `AgentLoop` has a `JobManager` at `agent.jobs`; code mode is its main client.
+
+```ts
+// what the model can write in code mode:
+const tests  = shell.run.start("bun test");                 // returns a Job at once
+const review = agents.run.start("review the diff in src/"); // any SDK method has .start()
+const scan   = jobs.start(async () => {                     // or any block of code
+  const files = (await shell.run("git ls-files")).stdout.split("\n");
+  return files.filter((f) => f.endsWith(".ts")).length;
+});
+
+const outcomes = await jobs.wait();     // everything running, or jobs.wait([tests], 30_000)
+const { exitCode } = await tests.result; // one job; rejects if it failed or was cancelled
+await tests.log();                       // what it has done so far (and after it ends)
+review.info.log;                         // details the job published — here the subagent's session log
+tests.cancel();
+```
+
+- **Parallel.** Calls made directly from code run one at a time; jobs run concurrently with each other and with the turn. Starting three subagents with `.start()` runs three at once.
+- **They outlive the run and the turn.** A handle taken in one run is found again with `jobs.get(id)` / `jobs.list()` in a later one. `interrupt()` stops the turn, not its jobs; `job.cancel()`, `agent.jobs.cancel(id)` and `agent.stop()` stop jobs.
+- **Collected or reported.** Reading `job.result` (or `jobs.wait`) collects a job. A job that finishes without having been collected is reported to the model as a message — `[Background job update …] Job j2 (agents.run: review the diff…) finished after 41s: …` — which starts a turn if none is running, or is delivered when the current turn ends.
+- **Same tool boundary.** A job's tool calls get permission prompts, interceptors, spawn classification and `tool_start` / `tool_done` events like any other; those events carry `job: "<id>"` and sit outside the running turn's causal chain. Confirm / ask prompts are asked one at a time. `ManageContext` is refused inside a job.
+- **Events.** `job_start { id, kind, title }` and `job_done { id, kind, title, status, summary, durationMs }`.
+- **Inspectable.** `job.log()` is readable while the job runs and after it ends. What it shows depends on the work: a command's output, a function's `console.log` lines (`jobs.start(fn)` routes them there), a subagent's transcript when the host supplies one. `job.info` holds details the work published — a `pid`, a subagent's log path.
+- **Tools can cooperate.** A tool run as a job gets `ctx.job` (`id`, `write(text)`, `setTail(read)`, `setInfo(info)`) to publish output and details while it runs, and `ctx.signal` is the job's own signal. The built-in `Bash` passes it to `BuiltinIO.exec(command, timeoutMs, signal, { job })`: as a job, a command has no default timeout and streams its output to the job's log. A `spawn` handler gets the same channel as `call.job`.
+- **Transcripts.** `formatTranscript(events)` / `formatTranscriptFromJsonl(text)` render an event log as text — messages, tool calls (code included), failures, results — keeping the end when over `maxChars`. Use it as a subagent job's log: `call.job?.setTail(() => formatTranscriptFromJsonl(readFileSync(childLog, "utf8")))`.
+- **Hosts can start jobs too**: `agent.jobs.start({ kind: "index", title: "rebuild search index", run: async (ctx) => { … } })` — the same reporting applies.
+- `jobs.start(fn)` needs `node:async_hooks` (Node, Bun) to know which job an SDK call inside `fn` belongs to; `<method>.start()` works everywhere. Jobs live in memory: they do not survive a process restart, and `resume` does not bring them back.
 
 ### Common one-liners
 
@@ -719,8 +750,10 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 | `queue_changed` | `{ pending }` | Inbox size changed |
 | `stream_chunk` | `{ text }` | Assistant text chunk |
 | `stream_done` | — | Stream finished (tools may follow) |
-| `tool_start` | `{ id, name, preview }` | Tool invocation started |
-| `tool_done` | `{ id, name, ok, output }` | Tool invocation finished |
+| `tool_start` | `{ id, name, preview, job? }` | Tool invocation started (`job`: the background job it belongs to) |
+| `tool_done` | `{ id, name, ok, output, job? }` | Tool invocation finished |
+| `job_start` | `{ id, kind, title }` | A background job started |
+| `job_done` | `{ id, kind, title, status, summary, durationMs }` | A background job finished, failed or was cancelled |
 | `user_message` | `{ content }` | A user message was appended to history |
 | `assistant_message` | `{ content, toolCalls?, partial? }` | An assistant message was appended |
 | `assistant_tool_calls` | `{ toolCalls }` | Tool calls attached to the last assistant message (after its tools ran) |

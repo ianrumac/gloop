@@ -14,11 +14,13 @@
 import type { JsonTool } from "../ai/types.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { Skill } from "../skills.js";
-import { buildSdk, type Sdk, type SdkInvoke } from "./sdk.js";
+import { buildSdk, type Sdk, type SdkBackground, type SdkInvoke } from "./sdk.js";
+import type { JobManager } from "../jobs.js";
+import { JOBS_DECLARATIONS, createJobsApi, drain, jobLanes } from "./jobs.js";
 import { runCode, supportsTypeScript, type RunCodeResult } from "./run.js";
 
 export { buildSdk, ToolError, toToolArgs, usageOf } from "./sdk.js";
-export type { Sdk, SdkMethod, SdkInvoke, BuildSdkOptions } from "./sdk.js";
+export type { Sdk, SdkMethod, SdkInvoke, SdkBackground, ToolOutcome, BuildSdkOptions } from "./sdk.js";
 export { runCode, formatValue, supportsTypeScript } from "./run.js";
 export type { RunCodeResult } from "./run.js";
 
@@ -72,7 +74,11 @@ export function codeModeSdk(tools: ToolDefinition[], skills: Skill[], mode: Reso
   });
 }
 
-function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): string {
+function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[], jobs: boolean): string {
+  // Prompts and skills refer to tools by name; say where each one lives.
+  const renamed = sdk.methods
+    .filter((m) => m.object !== "tools")
+    .map((m) => `${m.tool.name} → ${m.object}.${m.method}`);
   const lines = [
     "Run code against this session's SDK. This is how you use tools: write a short program that calls them, instead of one function call per tool.",
     "",
@@ -80,11 +86,17 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): s
     "- Do the work in code: loop, branch, call several tools, parse their output and feed it into the next call, all in one run. Return the distilled answer rather than raw dumps.",
     "- Tool methods resolve to the declared type — an object where one is declared, else the tool's text output — and throw `ToolError` when the tool fails; use try/catch where a failure is expected.",
     "- Variables do not survive between runs; put what you need later on `state`.",
+    ...(jobs
+      ? ["- Calls run one at a time, in order (also under Promise.all). For parallel or long-running work use background jobs: `<method>.start(…)` or `jobs.start(fn)` — see `jobs` below."]
+      : []),
     supportsTypeScript()
       ? "- JavaScript or TypeScript (types are stripped). Everything below is a global — nothing to import."
       : "- Plain JavaScript. Everything below is a global — nothing to import.",
     "- Methods take the arguments as declared, or one object of named arguments.",
     "- Need a module? `const path = await import(\"node:path\")` (import statements at the top work too).",
+    ...(renamed.length > 0
+      ? [`- Tools named elsewhere by their tool name are these methods: ${renamed.join(", ")}. Any other tool is tools.<Name>.`]
+      : []),
     ...(native.length > 0
       ? [`- ${native.join(", ")} ${native.length > 1 ? "are separate function calls" : "is a separate function call"}, not part of the SDK: call ${native.length > 1 ? "them" : "it"} as a tool next to ${mode.toolName}, never inside the code.`]
       : []),
@@ -93,6 +105,7 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): s
     "SDK:",
     "```ts",
     sdk.declarations,
+    ...(jobs ? ["", JOBS_DECLARATIONS] : []),
     "```",
   ];
   return lines.join("\n");
@@ -102,12 +115,17 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): s
  * The code tool as a JSON function-calling definition (description carries
  * the SDK).  `native` names the tools offered next to it as function calls.
  */
-export function codeToolJson(sdk: Sdk, mode: ResolvedCodeMode, native: string[] = []): JsonTool {
+export function codeToolJson(
+  sdk: Sdk,
+  mode: ResolvedCodeMode,
+  native: string[] = [],
+  options: { /** The host runs background jobs — declare `jobs` and `.start()`. */ jobs?: boolean } = {},
+): JsonTool {
   return {
     type: "function",
     function: {
       name: mode.toolName,
-      description: describeCodeTool(sdk, mode, native),
+      description: describeCodeTool(sdk, mode, native, options.jobs ?? false),
       parameters: {
         type: "object",
         properties: {
@@ -132,8 +150,14 @@ export interface CodeToolHost {
   /** Current tools (read at each call so reloads are picked up). */
   tools: () => ToolDefinition[];
   skills: () => Skill[];
-  /** Run one tool through the host's tool boundary. */
+  /**
+   * Run one tool through the host's tool boundary.  `job` is set for a call
+   * that belongs to a background job — it must run against the job's signal,
+   * not the turn's.
+   */
   invoke: SdkInvoke;
+  /** Background jobs.  When set, the code gets `jobs` and `.start()` on every method. */
+  jobs?: JobManager;
   /** Persistent `state` object for the code. */
   state: Record<string, unknown>;
 }
@@ -144,14 +168,19 @@ export interface CodeToolHost {
  * callable in the same run.  The set of global names is fixed at the start;
  * `tools` is always among them.
  */
-function liveGlobals(host: CodeToolHost, mode: ResolvedCodeMode, invoke: SdkInvoke): Record<string, unknown> {
+function liveGlobals(
+  host: CodeToolHost,
+  mode: ResolvedCodeMode,
+  invoke: SdkInvoke,
+  background?: SdkBackground,
+): Record<string, unknown> {
   let cachedFor: ToolDefinition[] = [];
   let cached: Record<string, unknown> | null = null;
   const current = (): Record<string, unknown> => {
     const tools = host.tools();
     if (!cached || tools.length !== cachedFor.length || tools.some((t, i) => t !== cachedFor[i])) {
       cachedFor = tools;
-      cached = codeModeSdk(tools, host.skills(), mode).bind(invoke);
+      cached = codeModeSdk(tools, host.skills(), mode).bind(invoke, background);
     }
     return cached;
   };
@@ -206,7 +235,20 @@ export async function runCodeForHost(
   let escaped: { error: unknown } | null = null;
   let tail: Promise<unknown> = Promise.resolve();
 
+  const lanes = host.jobs ? await jobLanes() : null;
+  const jobsApi = host.jobs
+    ? createJobsApi(host.jobs, host.invoke, lanes)
+    : null;
+
   const invoke: SdkInvoke = (name, args) => {
+    // A call made inside a background function runs in that job's lane: in
+    // order with the job's other calls, independent of this run.
+    const lane = lanes?.getStore();
+    if (lane) {
+      const next = lane.tail.then(() => host.invoke(name, args, lane.job));
+      lane.tail = next.catch(() => {});
+      return next;
+    }
     const next = tail.then(async () => {
       if (escaped) throw escaped.error;
       if (closed) throw new Error(`${name} was called after the run ended — await your tool calls`);
@@ -235,14 +277,20 @@ export async function runCodeForHost(
   const result = await runCode(code, {
     ...nativeStubs,
     ...mode.globals,
-    ...liveGlobals(host, mode, invoke),
+    ...liveGlobals(host, mode, invoke, jobsApi?.startMethod),
+    ...(jobsApi && { jobs: jobsApi.jobs }),
     state: host.state,
+  }, {
+    // console output inside a background function is that job's log.
+    routeLog: (line) => {
+      const lane = lanes?.getStore();
+      if (!lane) return false;
+      lane.job.write(`${line}\n`);
+      return true;
+    },
   });
   // Let calls the code did not await finish before the run is reported done.
-  for (let seen: Promise<unknown> | null = null; seen !== tail; ) {
-    seen = tail;
-    await seen;
-  }
+  await drain(() => tail);
   closed = true;
   if (escaped) throw (escaped as { error: unknown }).error;
   return result;

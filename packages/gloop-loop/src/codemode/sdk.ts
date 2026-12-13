@@ -16,16 +16,40 @@
 import type { ToolDefinition } from "../tools/types.js";
 import type { Skill } from "../skills.js";
 import { applySkillSubstitutions } from "../skills.js";
+import type { JobContext } from "../jobs.js";
 
 // ============================================================================
 // Types
 // ============================================================================
 
-/** Run one tool by its registered name.  Never throws for an ordinary tool failure. */
+/** What running a tool produced: its text, and the structured value it attached, if any. */
+export interface ToolOutcome {
+  success: boolean;
+  output: string;
+  data?: unknown;
+}
+
+/**
+ * Run one tool by its registered name.  Never throws for an ordinary tool
+ * failure.  `job` is set for a call that belongs to a background job.
+ */
 export type SdkInvoke = (
   name: string,
   args: Record<string, string>,
-) => Promise<{ success: boolean; output: string; data?: unknown }>;
+  job?: JobContext,
+) => Promise<ToolOutcome>;
+
+/**
+ * What code gets back from a tool method: the structured value when the
+ * tool attached one, else its text — or a `ToolError` when it failed.
+ */
+export function unwrapOutcome(path: string, r: ToolOutcome): unknown {
+  if (!r.success) throw new ToolError(path, r.output);
+  return r.data !== undefined ? r.data : r.output;
+}
+
+/** Start one tool call in the background; returns the handle the code gets. */
+export type SdkBackground = (method: SdkMethod, args: Record<string, string>) => unknown;
 
 /** One tool's place in the SDK. */
 export interface SdkMethod {
@@ -43,8 +67,12 @@ export interface Sdk {
   skills: Skill[];
   /** TypeScript declarations of every global the code can use. */
   declarations: string;
-  /** Build the runtime globals; tool methods run through `invoke`. */
-  bind(invoke: SdkInvoke): Record<string, unknown>;
+  /**
+   * Build the runtime globals; tool methods run through `invoke`.  With
+   * `background`, every method also gets `.start(…)`, which hands the call
+   * to it (to run as a job) and returns whatever it returns.
+   */
+  bind(invoke: SdkInvoke, background?: SdkBackground): Record<string, unknown>;
 }
 
 export interface BuildSdkOptions {
@@ -72,7 +100,7 @@ export class ToolError extends Error {
 /** Object used for tools without an `sdk` path. */
 const FALLBACK_OBJECT = "tools";
 /** Globals the SDK defines itself — a tool cannot claim them as its object. */
-const RESERVED_OBJECTS = new Set(["skills", "state", "console", "ToolError", "globalThis"]);
+const RESERVED_OBJECTS = new Set(["skills", "state", "jobs", "console", "ToolError", "globalThis"]);
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 /** Positional signatures up to this many parameters; beyond it, one `args` object. */
 const MAX_POSITIONAL = 3;
@@ -297,8 +325,13 @@ export function toToolArgs(m: SdkMethod, callArgs: unknown[]): Record<string, st
   }
 
   for (const a of declared) {
-    if (!a.optional && out[a.name] === undefined) {
-      throw new TypeError(`Missing required argument "${a.name}" — usage: ${usage}`);
+    const v = out[a.name];
+    if (v === undefined) {
+      if (!a.optional) throw new TypeError(`Missing required argument "${a.name}" — usage: ${usage}`);
+    } else if (a.type === "number" && (v.trim() === "" || !Number.isFinite(Number(v)))) {
+      throw new TypeError(`Argument "${a.name}" must be a number, got ${JSON.stringify(v.slice(0, 60))} — usage: ${usage}`);
+    } else if (a.type === "boolean" && v !== "true" && v !== "false") {
+      throw new TypeError(`Argument "${a.name}" must be true or false, got ${JSON.stringify(v.slice(0, 60))} — usage: ${usage}`);
     }
   }
   return out;
@@ -325,23 +358,31 @@ function skillArgs(args: unknown): string {
   return String(args);
 }
 
-function bind(methods: SdkMethod[], skills: Skill[], invoke: SdkInvoke): Record<string, unknown> {
+function bind(
+  methods: SdkMethod[],
+  skills: Skill[],
+  invoke: SdkInvoke,
+  background?: SdkBackground,
+): Record<string, unknown> {
   const objects: Record<string, Record<string, unknown>> = {};
   for (const m of methods) {
     const path = `${m.object}.${m.method}`;
     const fn = (...callArgs: unknown[]): Promise<unknown> => {
       const p = (async () => {
         const args = toToolArgs(m, callArgs);
-        const r = await invoke(m.tool.name, args);
-        if (!r.success) throw new ToolError(path, r.output);
-        // The structured value when the tool attached one, else its text.
-        return r.data !== undefined ? r.data : r.output;
+        return unwrapOutcome(path, await invoke(m.tool.name, args));
       })();
       // A call the code forgot to await must not become an unhandled rejection.
       p.catch(() => {});
       return p;
     };
     Object.defineProperty(fn, "name", { value: m.method });
+    if (background) {
+      // Arguments are checked now, so a bad call fails where it was written.
+      Object.defineProperty(fn, "start", {
+        value: (...callArgs: unknown[]) => background(m, toToolArgs(m, callArgs)),
+      });
+    }
     (objects[m.object] ??= {})[m.method] = fn;
   }
 
@@ -406,6 +447,6 @@ export function buildSdk(
     methods,
     skills,
     declarations: renderDeclarations(methods, skills),
-    bind: (invoke) => bind(methods, skills, invoke),
+    bind: (invoke, background) => bind(methods, skills, invoke, background),
   };
 }

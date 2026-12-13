@@ -35,7 +35,10 @@ export function jsonToolCallsToToolCalls(
           const obj = parsed as Record<string, unknown>;
           for (const arg of tool.arguments) {
             const v = obj[arg.name];
-            if (v !== undefined && v !== null) args[arg.name] = String(v);
+            if (v === undefined || v === null) continue;
+            // A model that sends structured JSON (e.g. file content as an
+            // object) must get JSON text, not "[object Object]" / "a,b".
+            args[arg.name] = typeof v === "object" ? JSON.stringify(v) : String(v);
           }
         }
       } catch (err) {

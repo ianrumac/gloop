@@ -1,3 +1,5 @@
+import type { JobChannel } from "../jobs.js";
+
 export interface ToolArgument {
   name: string;
   description: string;
@@ -24,6 +26,14 @@ export interface ToolContext {
    * event log and the UI still get the text.
    */
   setData?: (value: unknown) => void;
+  /**
+   * Set when the call runs as a background job (code mode's `.start()`):
+   * the job's id and its log.  A long-running tool should `write` its
+   * output as it goes (or `setTail` a reader for it) so the job can be
+   * inspected while it runs, and should not give up on its own schedule —
+   * the job is stopped through `signal`.
+   */
+  job?: JobChannel;
 }
 
 export interface ToolDefinition {

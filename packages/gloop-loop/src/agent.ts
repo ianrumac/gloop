@@ -48,6 +48,7 @@ import {
   run as runCore,
   mkWorld,
   AbortError,
+  raceAbort,
   type Effects,
   type LoopConfig,
   type World,
@@ -60,6 +61,9 @@ import { llmContextStrategy } from "./defaults/context-manager.js";
 import { describeTrim, projectContext, trimContext, type CompactAtTokens, type ContextStrategy } from "./context.js";
 import { mergeSkillsIntoSystem } from "./skills.js";
 import { codeModeSdk, resolveCodeMode } from "./codemode/index.js";
+import { JobManager, formatJobReport } from "./jobs.js";
+import type { Job } from "./jobs.js";
+import { DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "./tools/output.js";
 import type { CodeModeConfig, Sdk } from "./codemode/index.js";
 import type { Skill } from "./skills.js";
 import { withSpan } from "./trace.js";
@@ -114,6 +118,8 @@ export type {
   AskResponseEvent,
   SpawnStartEvent,
   SpawnDoneEvent,
+  JobStartEvent,
+  JobDoneEvent,
   TaskCompleteEvent,
   InterruptedEvent,
   ErrorEvent,
@@ -125,6 +131,16 @@ export type {
 // ============================================================================
 // Options
 // ============================================================================
+
+/** A confirm / ask prompt waiting for the host's answer. */
+interface PendingPrompt<T> {
+  resolve: (value: T) => void;
+  eventId: string;
+  /** The asker's signal (the turn's, or a job's). */
+  signal?: AbortSignal;
+  /** Answer it with the "withdrawn" value on the asker's behalf. */
+  withdraw: () => void;
+}
 
 /** Heading `mergeSkillsIntoSystem` writes — used to avoid merging twice. */
 const SKILLS_MARKER = "==== AVAILABLE SKILLS ====";
@@ -415,15 +431,53 @@ export class AgentLoop implements HookTarget {
   private turnStatus: TurnStatus = "ok";
   /** Id of the most recent event in the current turn — default causal parent. */
   private cursor: string | undefined;
-  private toolIdStack: Array<{ id: string; eventId: string }> = [];
+  /** Open tool invocations by id — how `toolDone` finds its `tool_start`. */
+  private openTools = new Map<string, { eventId: string; job?: string }>();
+  /** `job_start` event ids by job id, so `job_done` can point at them. */
+  private jobEventIds = new Map<string, string>();
+  /** Serialises confirm / ask prompts: a host shows one at a time, jobs may ask concurrently. */
+  private humanQueue: Promise<unknown> = Promise.resolve();
+  private jobReportScheduled = false;
+
+  /**
+   * Background jobs.  Code mode starts them (`agents.run.start(task)`,
+   * `jobs.start(fn)`); a host can start its own with `agent.jobs.start({ kind,
+   * title, run })`.  Jobs outlive the turn that started them and are
+   * cancelled by `stop()`.  When one finishes without its result having been
+   * collected, the agent is sent a message about it.
+   */
+  readonly jobs: JobManager = new JobManager({
+    onStart: (job) => {
+      const event = this.emit({ type: "job_start", id: job.id, kind: job.kind, title: job.title }, undefined, false);
+      this.jobEventIds.set(job.id, event.eventId);
+    },
+    onDone: (job) => {
+      this.emit(
+        {
+          type: "job_done",
+          id: job.id,
+          kind: job.kind,
+          title: job.title,
+          status: job.status as Exclude<Job["status"], "running">,
+          summary: job.summary ?? "",
+          durationMs: (job.endedAt ?? Date.now()) - job.startedAt,
+        },
+        this.jobEventIds.get(job.id),
+        false,
+      );
+      this.jobEventIds.delete(job.id);
+      // Mid-turn the code may still collect the result; report at turn end.
+      if (!this.turnPending) this.scheduleJobReport();
+    },
+  });
   private toolIdCounter = 0;
   private messageIdCounter = 0;
   private lastLlmRequestId: string | undefined;
   private queuedEventIds = new Map<string, string>();
 
   // ---- Pending UI requests (for the default confirm/ask flow) ----
-  private pendingConfirms = new Map<string, { resolve: (ok: boolean) => void; eventId: string }>();
-  private pendingAsks = new Map<string, { resolve: (answer: string) => void; eventId: string }>();
+  private pendingConfirms = new Map<string, PendingPrompt<boolean>>();
+  private pendingAsks = new Map<string, PendingPrompt<string>>();
   private requestCounter = 0;
 
   constructor(opts: AgentLoopOptions) {
@@ -459,6 +513,7 @@ export class AgentLoop implements HookTarget {
       opts.tracer,
       opts.interceptors,
     );
+    this.world.jobs = this.jobs;
 
     // 4. Build effects that route through the event log.
     this.effects = this.buildEffects();
@@ -557,13 +612,11 @@ export class AgentLoop implements HookTarget {
     const requeue = options.requeue ?? true;
     const messages = requeue ? messagesToRequeue(state) : [];
     // Keep the message id counter ahead of anything already in the log so
-    // new ids never collide with replayed ones.
-    for (const m of messages) {
-      const n = /^msg_(\d+)$/.exec(m.id ?? "");
-      if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
-    }
-    for (const t of state.turns) {
-      const n = /^msg_(\d+)$/.exec(t.id);
+    // new ids never collide with replayed ones — including the cut-off turn
+    // and queued messages that are NOT re-queued (`requeue: false`).
+    const known = [...state.turns.map((t) => t.id), ...messagesToRequeue(state).map((m) => m.id ?? "")];
+    for (const id of known) {
+      const n = /^msg_(\d+)$/.exec(id);
       if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
     }
 
@@ -770,18 +823,13 @@ export class AgentLoop implements HookTarget {
    * queued message will be picked up normally.  Chainable.
    */
   interrupt(): this {
+    // Aborting the turn's signal withdraws the turn's own open prompt (see
+    // `awaitHuman`) — a background job's prompt is not the turn's to answer.
     this.currentAbort?.abort();
-    // Resolve any pending UI requests with deny/empty so the loop can unwind.
-    for (const [id, p] of this.pendingConfirms) {
-      this.emit({ type: "confirm_response", id, ok: false }, p.eventId);
-      p.resolve(false);
+    // Prompts raised without a signal have no owner to wait for: deny them.
+    for (const p of [...this.pendingConfirms.values(), ...this.pendingAsks.values()]) {
+      if (!p.signal) p.withdraw();
     }
-    this.pendingConfirms.clear();
-    for (const [id, p] of this.pendingAsks) {
-      this.emit({ type: "ask_response", id, answer: "" }, p.eventId);
-      p.resolve("");
-    }
-    this.pendingAsks.clear();
     return this;
   }
 
@@ -795,9 +843,10 @@ export class AgentLoop implements HookTarget {
       return;
     }
     this.running = false;
-    this.inbox.length = 0;
+    this.dropInbox("stop");
     for (const [, reject] of this.pendingSends) reject(new AbortError());
     this.pendingSends.clear();
+    this.jobs.cancelAll();
     this.interrupt();
     this.wakeInbox();
     if (this.loopPromise) {
@@ -976,6 +1025,19 @@ export class AgentLoop implements HookTarget {
     return event as LogEvent;
   }
 
+  /**
+   * Discard everything still queued and record it (`messages_dropped`), so
+   * the folded inbox matches the live one and a resume does not re-run it.
+   */
+  private dropInbox(reason: "stop" | "fatal"): void {
+    if (this.inbox.length === 0) return;
+    const ids = this.inbox.map((m) => m.id ?? "");
+    this.inbox.length = 0;
+    for (const id of ids) this.queuedEventIds.delete(id);
+    this.emit({ type: "messages_dropped", ids, reason }, undefined, false);
+    this.emit({ type: "queue_changed", pending: 0 }, undefined, false);
+  }
+
   private wakeInbox(): void {
     const wakers = this.inboxWakers;
     this.inboxWakers = [];
@@ -989,6 +1051,9 @@ export class AgentLoop implements HookTarget {
         // Mark the turn in flight the moment the message leaves the inbox so
         // `awaitIdle()` cannot slip through between dequeue and turn_start.
         this.turnPending = true;
+        // …and give it its abort controller now, so an `interrupt()` that
+        // lands before the loop resumes still cancels this turn.
+        this.currentAbort = new AbortController();
         this.emit({ type: "queue_changed", pending: this.inbox.length }, undefined, false);
       }
       return msg;
@@ -1006,11 +1071,11 @@ export class AgentLoop implements HookTarget {
       const msg = await this.takeFromInbox();
       if (!msg || !this.running) break;
 
-      // Fresh abort controller per turn — `interrupt()` only kills the turn,
-      // not the whole loop.
-      this.currentAbort = new AbortController();
-      this.world.signal = this.currentAbort.signal;
-      this.toolIdStack = [];
+      // Fresh abort controller per turn (created at dequeue) — `interrupt()`
+      // only kills the turn, not the whole loop.
+      this.currentAbort ??= new AbortController();
+      const signal = this.currentAbort.signal;
+      this.world.signal = signal;
       this.turnStatus = "ok";
 
       this.emit({ type: "busy" });
@@ -1038,6 +1103,7 @@ export class AgentLoop implements HookTarget {
             const previous = this.world.span;
             this.world.span = span;
             try {
+              if (signal.aborted) throw new AbortError();
               if (msg.role === "system") {
                 // System messages update the conversation's system prompt and
                 // do NOT call the LLM.  They still go through the normal
@@ -1066,7 +1132,7 @@ export class AgentLoop implements HookTarget {
             // Fatal error: stop the loop, clear the inbox, emit `fatal`.
             // The host listens for `fatal` and tears down.
             this.running = false;
-            this.inbox.length = 0;
+            this.dropInbox("fatal");
             // Queued `sendSync` callers will never get a turn — fail them now.
             for (const [, reject] of this.pendingSends) reject(error);
             this.pendingSends.clear();
@@ -1086,6 +1152,9 @@ export class AgentLoop implements HookTarget {
         this.turnPending = false;
       }
 
+      // Jobs that finished during the turn and were not collected by it.
+      this.reportJobs();
+
       // A turn is only "done" once it is durable.
       await this.flush();
 
@@ -1095,6 +1164,92 @@ export class AgentLoop implements HookTarget {
     }
     // The loop is gone (stop / fatal) — nothing more will become idle.
     for (const done of [...this.idleWaiters]) done();
+  }
+
+  /** Report finished, uncollected jobs once the current tick's completions are in. */
+  private scheduleJobReport(): void {
+    if (this.jobReportScheduled) return;
+    this.jobReportScheduled = true;
+    queueMicrotask(() => {
+      this.jobReportScheduled = false;
+      if (!this.turnPending) this.reportJobs();
+    });
+  }
+
+  /**
+   * Tell the model about jobs that finished without their result being
+   * collected: one message in the inbox, which starts a turn.
+   */
+  private reportJobs(): void {
+    if (!this.running) return;
+    const finished: Job[] = this.jobs.takeUnreported();
+    if (finished.length === 0) return;
+    const cap = Math.min(this.options.maxToolOutputChars || DEFAULT_MAX_TOOL_OUTPUT_CHARS, 20_000);
+    const hint = this.options.codeMode
+      ? "To see what a job did, run `return await jobs.get(\"<id>\").log()`."
+      : undefined;
+    this.enqueue({ role: "user", content: formatJobReport(finished, this.jobs.running(), cap, hint) });
+  }
+
+  /**
+   * Run a confirm / ask prompt after any that is already open.  A prompt
+   * whose asker was stopped while it waited its turn is never shown.
+   */
+  private oneAtATime<T>(signal: AbortSignal | undefined, withdrawn: T, prompt: () => Promise<T>): Promise<T> {
+    const run = () => (signal?.aborted ? Promise.resolve(withdrawn) : prompt());
+    const next = this.humanQueue.then(run, run);
+    this.humanQueue = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Emit a request event and wait for the host's answer (`respondToConfirm`
+   * / `respondToAsk`), or for the asker's `signal` to abort — then the
+   * prompt is answered with `withdrawn` on the asker's behalf.
+   */
+  private awaitHuman<T extends boolean | string>(
+    pending: Map<string, PendingPrompt<T>>,
+    id: string,
+    signal: AbortSignal | undefined,
+    withdrawn: T,
+    request: Extract<AgentEvent, { type: "confirm_request" | "ask_request" }>,
+  ): Promise<T> {
+    return new Promise<T>((resolve) => {
+      const entry: PendingPrompt<T> = {
+        eventId: "",
+        ...(signal && { signal }),
+        resolve: (value) => {
+          signal?.removeEventListener("abort", entry.withdraw);
+          resolve(value);
+        },
+        withdraw: () => {
+          if (!pending.delete(id)) return;
+          this.emit(
+            request.type === "confirm_request"
+              ? { type: "confirm_response", id, ok: false }
+              : { type: "ask_response", id, answer: "" },
+            entry.eventId,
+          );
+          entry.resolve(withdrawn);
+        },
+      };
+      // Register BEFORE emitting: a listener may answer synchronously from
+      // inside the request handler.
+      pending.set(id, entry);
+      signal?.addEventListener("abort", entry.withdraw, { once: true });
+      entry.eventId = this.emit(request).eventId;
+    });
+  }
+
+  /**
+   * `promise`, or `onInterrupt` as soon as the current turn is interrupted —
+   * a host callback that never settles must not pin the turn open.
+   */
+  private untilInterrupted<T>(promise: Promise<T>, onInterrupt: T, signal = this.world.signal): Promise<T> {
+    return raceAbort(signal, promise).catch((err) => {
+      if (err instanceof AbortError && signal?.aborted) return onInterrupt;
+      throw err;
+    });
   }
 
   private nextToolId(): string {
@@ -1128,59 +1283,64 @@ export class AgentLoop implements HookTarget {
 
       streamDone: () => { this.emit({ type: "stream_done" }, this.lastLlmRequestId); },
 
-      toolStart: (name, preview, args, callId) => {
+      toolStart: (name, preview, args, callId, meta) => {
         const id = this.nextToolId();
-        const entry = { id, eventId: "" };
-        this.toolIdStack.push(entry);
-        entry.eventId = this.emit({
-          type: "tool_start",
-          id,
-          name,
-          preview,
-          ...(args && { args }),
-          ...(callId && { callId }),
-        }).eventId;
+        const job = meta?.job;
+        // A job's calls are not part of the running turn's causal chain.
+        const event = this.emit(
+          {
+            type: "tool_start",
+            id,
+            name,
+            preview,
+            ...(args && { args }),
+            ...(callId && { callId }),
+            ...(job && { job }),
+          },
+          job ? this.jobEventIds.get(job) : undefined,
+          !job,
+        );
+        this.openTools.set(id, { eventId: event.eventId, ...(job && { job }) });
+        return id;
       },
 
-      toolDone: (name, ok, output) => {
-        const started = this.toolIdStack.pop();
-        const id = started?.id ?? this.nextToolId();
-        this.emit({ type: "tool_done", id, name, ok, output }, started?.eventId || undefined);
+      // The interpreter hands back the id `toolStart` returned, so a start
+      // and its done pair up however tools overlap.
+      toolDone: (name, ok, output, id = this.nextToolId()) => {
+        const open = this.openTools.get(id);
+        this.openTools.delete(id);
+        this.emit(
+          { type: "tool_done", id, name, ok, output, ...(open?.job && { job: open.job }) },
+          open?.eventId,
+          !open?.job,
+        );
       },
 
-      confirm: (command) => {
+      confirm: (command, signal) => this.oneAtATime(signal, false, () => {
         const id = `confirm_${++this.requestCounter}`;
         if (opts.confirm) {
           const req = this.emit({ type: "confirm_request", id, command });
-          return opts.confirm(command).then((ok) => {
+          // An interrupt answers "no" (as in the default flow) instead of
+          // waiting on the host's callback; a late answer is ignored.
+          return this.untilInterrupted(opts.confirm(command), false, signal).then((ok) => {
             this.emit({ type: "confirm_response", id, ok }, req.eventId);
             return ok;
           });
         }
-        // Register the resolver BEFORE emitting: a listener may answer
-        // synchronously from inside the `confirm_request` handler.
-        return new Promise<boolean>((resolve) => {
-          const entry = { resolve, eventId: "" };
-          this.pendingConfirms.set(id, entry);
-          entry.eventId = this.emit({ type: "confirm_request", id, command }).eventId;
-        });
-      },
+        return this.awaitHuman(this.pendingConfirms, id, signal, false, { type: "confirm_request", id, command });
+      }),
 
-      ask: (question) => {
+      ask: (question, signal) => this.oneAtATime(signal, "", () => {
         const id = `ask_${++this.requestCounter}`;
         if (opts.ask) {
           const req = this.emit({ type: "ask_request", id, question });
-          return opts.ask(question).then((answer) => {
+          return this.untilInterrupted(opts.ask(question), "", signal).then((answer) => {
             this.emit({ type: "ask_response", id, answer }, req.eventId);
             return answer;
           });
         }
-        return new Promise<string>((resolve) => {
-          const entry = { resolve, eventId: "" };
-          this.pendingAsks.set(id, entry);
-          entry.eventId = this.emit({ type: "ask_request", id, question }).eventId;
-        });
-      },
+        return this.awaitHuman(this.pendingAsks, id, signal, "", { type: "ask_request", id, question });
+      }),
 
       remember: async (content) => {
         if (opts.remember) await opts.remember(content);

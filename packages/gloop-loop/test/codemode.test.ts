@@ -118,6 +118,8 @@ describe("buildSdk — runtime", () => {
   test("bad calls explain the usage", async () => {
     await expect(g.fs.read()).rejects.toThrow('Missing required argument "path" — usage: fs.read(path)');
     await expect(g.fs.read("a", "b")).rejects.toThrow("Too many arguments");
+    const typed = buildSdk([{ ...echoTool, name: "Wait", arguments: [{ name: "ms", description: "m", type: "number" }] }]).bind(direct([])) as any;
+    await expect(typed.tools.Wait("soon")).rejects.toThrow('Argument "ms" must be a number, got "soon" — usage: tools.Wait(ms)');
     await expect(g.tools.Search({ query: "x", nope: 1 })).rejects.toThrow('Unknown argument "nope"');
     expect(() => g.fs.nope).toThrow("fs.nope does not exist. Available: fs.read");
   });
@@ -155,7 +157,7 @@ describe("structured results", () => {
   test("declared return and argument types", () => {
     const { declarations } = buildSdk([stat, ...primitiveTools()]);
     expect(declarations).toContain("stat(path: string, follow?: boolean): Promise<{ path: string; size: number }>;");
-    expect(declarations).toContain("run(command: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }>;");
+    expect(declarations).toContain("run(command: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; /** null when backgrounded */ exitCode: number | null; timedOut: boolean;");
     expect(declarations).toContain("write(path: string, content: string): Promise<{ path: string; bytes: number }>;");
     expect(declarations).toContain("read(path: string): Promise<string>;");
   });
@@ -200,12 +202,30 @@ describe("structured results", () => {
     await agent.sendSync("go");
     expect(JSON.parse(agent.convo.getHistory().find((m) => m.role === "tool")!.content)).toEqual({
       w: { path: "a.txt", bytes: 5 },
-      r: { stdout: "ran false\n", stderr: "warn", exitCode: 3, timedOut: false },
+      r: { stdout: "ran false\n", stderr: "warn", exitCode: 3, timedOut: false, backgrounded: false },
       answer: "yes",
       text: "hello",
     });
     await agent.stop();
   });
+});
+
+test("a command the IO left running reads as backgrounded, not as exit code 0", async () => {
+  const io = {
+    readFile: async () => "",
+    fileExists: async () => false,
+    writeFile: async () => {},
+    exec: async () => ({ stdout: "Still running in the background (PID 1)", stderr: "", exitCode: 0, backgrounded: true }),
+  };
+  const agent = new AgentLoop({
+    provider: new ScriptedProvider([{ toolCalls: [tc("c1", "RunCode", { code: `return await shell.run("sleep 999");` })] }, { text: "done" }]),
+    model: "m",
+    io,
+    codeMode: true,
+  });
+  await agent.sendSync("go");
+  expect(JSON.parse(agent.convo.getHistory().find((m) => m.role === "tool")!.content)).toMatchObject({ exitCode: null, backgrounded: true });
+  await agent.stop();
 });
 
 describe("runCode", () => {
@@ -234,6 +254,21 @@ describe("runCode", () => {
     expect((await runCode(`let a = 1\n+ 2;\nconsole.log(a);`)).output).toBe("3");
     expect((await runCode(`for (const x of [1]) { console.log(x); }`)).output).toBe("1");
     expect((await runCode(`return 7;`)).output).toBe("7");
+  });
+
+  test("a brace-less loop or branch body is not mistaken for the result", async () => {
+    expect((await runCode(`let n = 0\nfor (const f of [1, 2, 3])\n  n += f\nconsole.log(n)`)).output).toBe("6");
+    expect((await runCode(`const out = []\nfor (const f of [1, 2, 3])\n  out.push(f)`, { })).ok).toBe(true);
+    expect((await runCode(`state.n = 0\nwhile (state.n < 5)\n  state.n++\nreturn state.n`, { state: {} })).output).toBe("5");
+    const s = { hits: 0 };
+    await runCode(`for (const f of [1, 2, 3])\n  state.hits++`, { state: s });
+    expect(s.hits).toBe(3);
+    expect((await runCode(`if (false)\n  1\nelse\n  2`)).ok).toBe(true);
+  });
+
+  test("type-only imports are dropped", async () => {
+    const r = await runCode(`import type { Foo } from "./types-only";\nimport { join, type ParsedPath } from "node:path";\nreturn join("a", "b");`);
+    expect(r).toEqual({ ok: true, output: "a/b" });
   });
 
   test("globalThis and global see the run's globals", async () => {

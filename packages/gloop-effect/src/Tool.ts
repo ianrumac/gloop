@@ -74,26 +74,15 @@ export const toJsonTool = (tool: AnyTool): JsonTool => ({
 })
 
 /**
- * Safely parse a JSON string into a plain record. Malformed input yields
- * `None` — callers fall back to empty args.
- */
-const parseJsonObject = (
-  raw: string,
-): Option.Option<Record<string, unknown>> => {
-  const result = Either.try({
-    try: () => JSON.parse(raw) as unknown,
-    catch: () => "invalid json" as const,
-  })
-  if (Either.isLeft(result)) return Option.none()
-  const value = result.right
-  if (typeof value !== "object" || value === null) return Option.none()
-  return Option.some(value as Record<string, unknown>)
-}
-
-/**
  * Convert provider-reported JSON tool calls into the `ToolCall` shape used
- * by the interpreter. Unknown tools collapse to an empty arg map so the
- * interpreter can emit a clean ToolNotFoundError downstream.
+ * by the interpreter. Only declared argument names are kept (mapped BY KEY,
+ * never positionally). Unknown tools collapse to an empty arg map so the
+ * interpreter can emit a clean "Unknown tool" result downstream.
+ *
+ * Arguments that are not valid JSON yield `args = {}` plus `parseError`:
+ * the interpreter answers such a call with an error instead of executing
+ * it — a response truncated mid-arguments must never be guessed into e.g.
+ * a shell command.  (Matches gloop-loop's parser.)
  */
 export const jsonToolCallsToToolCalls = (
   calls: ReadonlyArray<JsonToolCall>,
@@ -102,23 +91,37 @@ export const jsonToolCallsToToolCalls = (
   calls.map((call) => {
     const tool = lookup(call.function.name)
     const args: Record<string, string> = {}
-    if (Option.isSome(tool)) {
-      const parsed = parseJsonObject(call.function.arguments)
-      if (Option.isSome(parsed)) {
-        // Map declared argument names BY KEY — never positionally.
+    const raw = call.function.arguments ?? ""
+    let parseError: string | undefined
+    // An empty string is how many providers spell "no arguments".
+    if (raw.trim()) {
+      const parsed = Either.try({
+        try: () => JSON.parse(raw) as unknown,
+        catch: (e) => (e instanceof Error ? e.message : String(e)),
+      })
+      if (Either.isLeft(parsed)) {
+        parseError = parsed.left
+      } else if (
+        Option.isSome(tool) &&
+        typeof parsed.right === "object" &&
+        parsed.right !== null
+      ) {
+        const obj = parsed.right as Record<string, unknown>
         for (const arg of tool.value.arguments) {
-          const v = parsed.value[arg.name]
-          if (v !== undefined && v !== null) args[arg.name] = String(v)
+          const v = obj[arg.name]
+          if (v !== undefined && v !== null)
+            args[arg.name] = typeof v === "object" ? JSON.stringify(v) : String(v)
         }
-      } else if (call.function.arguments && tool.value.arguments.length > 0) {
-        // Arguments aren't a JSON object — bind the whole string to the
-        // first declared argument (the "Bash with malformed json" fallback).
-        args[tool.value.arguments[0]!.name] = call.function.arguments
       }
     }
     // Preserve the provider call id so results can be correlated back as
     // native tool messages.
-    return { name: call.function.name, args, ...(call.id && { id: call.id }) }
+    return {
+      name: call.function.name,
+      args,
+      ...(call.id && { id: call.id }),
+      ...(parseError !== undefined && { parseError }),
+    }
   })
 
 // ============================================================================

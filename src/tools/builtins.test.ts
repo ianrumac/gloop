@@ -1,7 +1,10 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { unlink } from "fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { ToolRegistry } from "./registry.ts";
-import { registerBuiltins } from "./builtins.ts";
+import { createBunIO, registerBuiltins } from "./builtins.ts";
 
 function setup() {
   const registry = new ToolRegistry();
@@ -106,4 +109,41 @@ test("Patch_file applies a unified diff patch", async () => {
   } finally {
     await unlink(filename).catch(() => {});
   }
+});
+
+describe("job support in the CLI tools", () => {
+  test("a command run as a job publishes its pid and keeps its output readable after it exits", async () => {
+    const io = createBunIO();
+    let info: Record<string, unknown> = {};
+    let tail: (() => string | Promise<string>) | undefined;
+    const job = {
+      id: "j1",
+      write: () => {},
+      setInfo: (i: Record<string, unknown>) => { info = { ...info, ...i }; },
+      setTail: (read: () => string | Promise<string>) => { tail = read; },
+    };
+    const running = io.exec("echo one; sleep 0.3; echo two; echo oops >&2; exit 3", undefined, undefined, { job });
+    await Bun.sleep(150);
+    expect(typeof info.pid).toBe("number");
+    expect(await tail!()).toBe("one");
+    const result = await running;
+    expect(result.exitCode).toBe(3);
+    expect(await tail!()).toBe("one\ntwo\n[stderr]\noops\n[exit code 3]");
+  });
+
+  test("SessionTranscript renders a session log", async () => {
+    const registry = new ToolRegistry();
+    registerBuiltins(registry);
+    const dir = mkdtempSync(join(tmpdir(), "gloop-transcript-"));
+    const log = join(dir, "s.jsonl");
+    writeFileSync(log, [
+      JSON.stringify({ type: "turn_start", message: { role: "user", content: "count files" } }),
+      JSON.stringify({ type: "llm_response", text: "There are 6.", toolCalls: [] }),
+      JSON.stringify({ type: "task_complete", summary: "6 files" }),
+    ].join("\n"));
+    const tool = registry.get("SessionTranscript")!;
+    expect(await tool.execute({ log })).toBe("── count files\nassistant: There are 6.\ndone: 6 files");
+    await expect(tool.execute({ log: join(dir, "missing.jsonl") })).rejects.toThrow("No session log");
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

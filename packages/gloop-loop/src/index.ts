@@ -39,7 +39,7 @@ export { requiresConfirmation } from "./tools/validator.js";
 export { truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "./tools/output.js";
 
 // --- Builtin tools: portable tool implementations ---
-export type { BuiltinIO, ShellResult } from "./tools/builtins.js";
+export type { BuiltinIO, ExecOptions, ShellResult } from "./tools/builtins.js";
 export { primitiveTools, registerBuiltins, formatShellResult } from "./tools/builtins.js";
 
 // --- Core loop: forms, interpreter, runner ---
@@ -169,6 +169,7 @@ export type {
   BusyEvent,
   IdleEvent,
   QueueChangedEvent,
+  MessagesDroppedEvent,
   UserMessageEvent,
   AssistantMessageEvent,
   ToolMessageEvent,
@@ -192,6 +193,8 @@ export type {
   AskResponseEvent,
   SpawnStartEvent,
   SpawnDoneEvent,
+  JobStartEvent,
+  JobDoneEvent,
   TaskCompleteEvent,
   InterruptedEvent,
   ErrorEvent,
@@ -245,29 +248,26 @@ export {
   keepLastTurns,
 } from "./context.js";
 
+// --- Jobs: background work an agent starts and collects later ---
+export { JobManager, JobCancelledError, formatJobReport, jobLabel } from "./jobs.js";
+export type { Job, JobSpec, JobContext, JobChannel, JobStatus, JobManagerHooks } from "./jobs.js";
+
+// --- Transcript: an event log as readable text ---
+export { formatTranscript, formatTranscriptFromJsonl } from "./transcript.js";
+export type { TranscriptOptions } from "./transcript.js";
+
 // --- Code mode: tools and skills as an SDK the model programs against ---
-export {
-  buildSdk,
-  ToolError,
-  runCode,
-  formatValue,
-  supportsTypeScript,
-  resolveCodeMode,
-  codeModeSdk,
-  codeToolJson,
-  runCodeForHost,
-  CodeRunError,
-  DEFAULT_CODE_TOOL_NAME,
-} from "./codemode/index.js";
+// (How the interpreter hosts a code run is internal; these are the parts a
+// host can use on their own.)
+export { buildSdk, ToolError, runCode, formatValue, supportsTypeScript } from "./codemode/index.js";
 export type {
   Sdk,
   SdkMethod,
   SdkInvoke,
+  ToolOutcome,
   BuildSdkOptions,
   RunCodeResult,
   CodeModeConfig,
-  ResolvedCodeMode,
-  CodeToolHost,
 } from "./codemode/index.js";
 
 // --- AgentLoop: high-level actor-style entry point ---

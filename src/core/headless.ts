@@ -20,6 +20,7 @@ import { enableDebug, debugLog, debugLogRaw } from "./debug.ts";
 import {
   loadRebootSession,
   openSessionStore,
+  rebootResumeMessage,
   rebootIsFatal,
   resolveSessionLog,
   wireRebootHandler,
@@ -211,9 +212,29 @@ function logFinalUsage(): void {
 // ============================================================================
 
 let currentStreamText = "";
+// A turn that ends normally with a text answer counts as complete even when
+// the model did not call CompleteTask: the answer is the summary.
+let completedThisTurn = false;
+let lastResponseText = "";
 
 agent.onEvent((event: AgentEvent) => {
   switch (event.type) {
+    case "turn_start":
+      completedThisTurn = false;
+      lastResponseText = "";
+      break;
+
+    case "llm_response":
+      lastResponseText = event.text.trim();
+      break;
+
+    case "turn_end":
+      if (event.status === "ok" && !completedThisTurn && lastResponseText) {
+        console.log(`\n[complete] ${lastResponseText}`);
+        logEvent({ type: "complete", summary: lastResponseText, usage: usageTotals(), implicit: true });
+      }
+      break;
+
     case "stream_chunk":
       currentStreamText += event.text;
       process.stdout.write(event.text);
@@ -245,7 +266,18 @@ agent.onEvent((event: AgentEvent) => {
       logEvent({ type: "refresh_system" });
       break;
 
+    case "job_start":
+      console.log(`[job] ${event.id} started — ${event.kind}: ${event.title}`);
+      logEvent({ type: "job_start", id: event.id, kind: event.kind, title: event.title });
+      break;
+
+    case "job_done":
+      console.log(`[job] ${event.id} ${event.status}`);
+      logEvent({ type: "job_done", id: event.id, status: event.status, summary: event.summary, durationMs: event.durationMs });
+      break;
+
     case "task_complete":
+      completedThisTurn = true;
       console.log(`\n[complete] ${event.summary}`);
       logEvent({
         type: "complete",
@@ -304,10 +336,18 @@ wireRebootHandler(agent, sessionLogPath, async (reason) => {
 // RUN ONE TURN, THEN EXIT
 // ============================================================================
 
-debugLog("USER", instruction);
+// A reboot respawns this process with the same argv, so `instruction` is
+// the original request — already in the restored history.  Continue from
+// there (as the interactive App does) instead of sending it a second time.
+const firstMessage = rebootSession ? rebootResumeMessage(rebootSession.reason) : instruction;
+
+debugLog("USER", firstMessage);
 console.log(`gloop headless | model=${model}`);
-console.log(`instruction: ${instruction}\n`);
-logEvent({ type: "start", model, instruction, contextWindow: contextWindow.tokens, compactAtTokens: compactAt.tokens });
+console.log(rebootSession ? `resumed after reboot: ${rebootSession.reason}\n` : `instruction: ${instruction}\n`);
+logEvent({
+  type: "start", model, instruction, contextWindow: contextWindow.tokens, compactAtTokens: compactAt.tokens,
+  ...(rebootSession && { resumedAfterReboot: rebootSession.reason }),
+});
 
 // Send the instruction and wait for its turn to finish.  RebootError is
 // routed through `wireRebootHandler` above (it emits `fatal`, saves the
@@ -316,7 +356,19 @@ logEvent({ type: "start", model, instruction, contextWindow: contextWindow.token
 // event sink, so we just swallow the sendSync rejection here.
 try {
   // `cause` links this run's first turn to the parent's spawn_start event.
-  await agent.sendSync(instruction, cause ? { cause } : undefined);
+  await agent.sendSync(firstMessage, cause ? { cause } : undefined);
+} catch {
+  // Event sink already logged the error.
+}
+
+// Background jobs the turn left running are part of the task: wait for them,
+// and for the turns their reports start, before exiting.
+try {
+  while (!shutdown.inProgress && agent.isRunning() && agent.jobs.running().length > 0) {
+    await agent.jobs.idle();
+    await new Promise((r) => setTimeout(r, 0));
+    await agent.awaitIdle();
+  }
 } catch {
   // Event sink already logged the error.
 }

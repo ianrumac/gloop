@@ -9,7 +9,7 @@
  */
 
 import type { AIConversation } from "../ai/builder.js";
-import type { JsonToolCall, Usage } from "../ai/types.js";
+import type { JsonTool, JsonToolCall, Usage } from "../ai/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { ToolCall, ToolResult } from "../tools/types.js";
 import { jsonToolCallsToToolCalls } from "../tools/parser.js";
@@ -44,6 +44,7 @@ import type {
 } from "../interceptors.js";
 import { chainBoundary } from "../interceptors.js";
 import type { ToolDefinition } from "../tools/types.js";
+import type { JobChannel, JobContext, JobManager } from "../jobs.js";
 import type { CodeModeConfig, ResolvedCodeMode } from "../codemode/index.js";
 import {
   CodeRunError,
@@ -92,6 +93,12 @@ export interface SpawnCall {
   cause?: EventRef;
   /** Aborts when the turn is interrupted — kill the child when it fires. */
   signal?: AbortSignal;
+  /**
+   * Set when the subagent runs as a background job: publish where its log
+   * is (`setInfo({ log })`) and how to read it (`setTail`), so the job can
+   * be inspected while the child works.
+   */
+  job?: JobChannel;
 }
 
 /** Continuation: what to do with tool results */
@@ -194,6 +201,8 @@ export interface World {
    * re-run every iteration.  Undefined means armed.
    */
   compactArmed?: boolean;
+  /** Background jobs (see `JobManager`).  When set, code mode exposes `jobs` and `.start()`. */
+  jobs?: JobManager;
   /** Code mode: the `state` object that persists between code runs. */
   codeState?: Record<string, unknown>;
   /** Code mode: a `Reload` ran inside a code run — refresh the system prompt after the batch. */
@@ -284,8 +293,21 @@ export type CoreEvent = Extract<
 export interface Effects {
   streamChunk: (text: string) => void;
   streamDone: () => void;
-  toolStart: (name: string, preview: string, args?: Record<string, string>, callId?: string) => void;
-  toolDone: (name: string, ok: boolean, output: string) => void;
+  /**
+   * A tool started.  May return an id for the invocation; the interpreter
+   * hands it back to `toolDone`, so start/done pair up even when tools run
+   * concurrently (background jobs).  `meta.job` names the job the call
+   * belongs to, if any.
+   */
+  toolStart: (
+    name: string,
+    preview: string,
+    args?: Record<string, string>,
+    callId?: string,
+    meta?: { job?: string },
+  ) => string | void;
+  /** A tool finished.  `id` is what the matching `toolStart` returned. */
+  toolDone: (name: string, ok: boolean, output: string, id?: string) => void;
   /**
    * Record an interpreter event (history writes, LLM request/response,
    * retries, spawns).  Optional — when omitted the interpreter still keeps
@@ -293,8 +315,14 @@ export interface Effects {
    * logged event (with envelope) so the interpreter can reference it.
    */
   record?: (event: CoreEvent) => (CoreEvent & EventEnvelope) | void;
-  confirm: (command: string) => Promise<boolean>;
-  ask: (question: string) => Promise<string>;
+  /**
+   * Ask a person to approve `command`.  `signal` is the asker's own — the
+   * turn's, or a background job's: when it aborts, the prompt is withdrawn
+   * (answered "no") without touching prompts that belong to someone else.
+   */
+  confirm: (command: string, signal?: AbortSignal) => Promise<boolean>;
+  /** Ask a person a question.  `signal` as for `confirm` (withdrawn = `""`). */
+  ask: (question: string, signal?: AbortSignal) => Promise<string>;
   remember: (content: string) => Promise<void>;
   forget: (content: string) => Promise<void>;
   refreshSystem: () => Promise<void>;
@@ -535,12 +563,13 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
 }
 
 /** Run the spawn boundary (interceptors + `fx.spawn`) with start/done events. */
-async function runSpawn(world: World, fx: Effects, task: string): Promise<SpawnResult> {
+async function runSpawn(world: World, fx: Effects, task: string, job?: JobChannel): Promise<SpawnResult> {
   return withWorldSpan(world, "spawn", { taskLength: task.length }, async (span) => {
     const started = fx.record?.({ type: "spawn_start", task });
     const call: SpawnCall = {
       ...(started && { cause: { agent: started.agent, eventId: started.eventId } }),
       ...(world.signal && { signal: world.signal }),
+      ...(job && { job }),
     };
     const r = await chainBoundary(
       world.interceptors,
@@ -583,7 +612,7 @@ function runAsk(world: World, fx: Effects, question: string): Promise<string> {
       const result = await chainBoundary(
         world.interceptors,
         "ask",
-        (ctx) => fx.ask(ctx.question),
+        (ctx) => fx.ask(ctx.question, world.signal),
       )({ question } as AskContext);
       span.setAttribute("answerLength", result.length);
       return result;
@@ -649,7 +678,7 @@ export async function eval_(
           const result = await chainBoundary(
             world.interceptors,
             "confirm",
-            (ctx) => fx.confirm(ctx.command),
+            (ctx) => fx.confirm(ctx.command, world.signal),
           )({ command: form.command } as ConfirmContext);
           span.setAttribute("approved", result);
           return result;
@@ -730,8 +759,8 @@ async function evalThink(
   const idleMs = config?.llmIdleTimeoutMs ?? 120_000;
 
   // Set tools on the conversation for this request
-  const codeMode = resolveCodeMode(config?.codeMode);
-  const jsonTools = codeMode ? codeModeJsonTools(world, config, codeMode) : world.registry.toJsonTools();
+  const tools = turnTools(world, fx, config);
+  const jsonTools = tools.toJsonTools();
   world.convo.setJsonTools(jsonTools);
 
   // The user turn is written to history HERE (paired with a `user_message`
@@ -800,7 +829,14 @@ async function evalThink(
             policy,
             async (attempt): Promise<LlmCallResult> => {
               let fullText = "";
+              // True once a chunk reached the UI and until `stream_done`
+              // closes it — a failure in between must still close it.
+              let streamOpen = false;
               const stream = world.convo.request(world.signal ? { signal: world.signal } : undefined);
+              // Post-stream promises are raced against the idle timer AND the
+              // turn signal, so an interrupt never waits on a stuck provider.
+              const settle = <T>(p: Promise<T>): Promise<T> =>
+                raceIdleTimeout(raceAbort(world.signal, p), idleMs);
               try {
                 const iter = stream.textStream[Symbol.asyncIterator]();
                 while (true) {
@@ -814,19 +850,28 @@ async function evalThink(
                   // above but is neither output nor history.
                   if (value === "") continue;
                   streamedAny = true;
+                  streamOpen = true;
                   fx.streamChunk(value);
                   fullText += value;
                 }
+                streamOpen = false;
                 fx.streamDone();
-                const calls = await raceIdleTimeout(stream.toolCalls, idleMs);
-                const finishReason = await raceIdleTimeout(stream.finishReason, idleMs);
+                const calls = await settle(stream.toolCalls);
+                const finishReason = await settle(stream.finishReason);
                 // Usage is best-effort: a provider that fails to report it
-                // must not fail the turn.
+                // must not fail the turn (an interrupt still does).
                 const usage = stream.usage
-                  ? await raceIdleTimeout(stream.usage, idleMs).catch(() => undefined)
+                  ? await settle(stream.usage).catch((err) => {
+                    if (err instanceof AbortError) throw err;
+                    return undefined;
+                  })
                   : undefined;
                 return { text: fullText, toolCalls: calls, finishReason, ...(usage && { usage }) };
               } catch (err) {
+                if (streamOpen) {
+                  streamOpen = false;
+                  fx.streamDone();
+                }
                 if (err instanceof AbortError) {
                   await stream.cancel().catch(() => {});
                   if (fullText) {
@@ -885,9 +930,7 @@ async function evalThink(
     const truncated = llmResult.finishReason === "length";
     const toolCalls = jsonToolCallsToToolCalls(
       [...llmResult.toolCalls],
-      codeMode
-        ? { get: (name) => (name === codeMode.toolName ? codeToolShape(codeMode) : world.registry.get(name)) }
-        : world.registry,
+      tools,
     ).map((c) =>
       truncated && c.parseError !== undefined
         ? { ...c, parseError: `${c.parseError}; the response hit the max_tokens limit, so the arguments were probably cut off — split large content into smaller calls` }
@@ -1062,7 +1105,7 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
   }
   if (reason === null) return;
 
-  fx.toolStart("ManageContext", reason);
+  const eventId = fx.toolStart("ManageContext", reason) || undefined;
   let changed = false;
   try {
     const r = await runManageContext(
@@ -1074,9 +1117,9 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
       byTokens ? target : undefined,
     );
     changed = r.changed;
-    fx.toolDone("ManageContext", true, r.output);
+    fx.toolDone("ManageContext", true, r.output, eventId);
   } catch (err) {
-    fx.toolDone("ManageContext", false, `Context management failed: ${errorMessage(err)}`);
+    fx.toolDone("ManageContext", false, `Context management failed: ${errorMessage(err)}`, eventId);
     if (mustPropagate(err, config)) throw err;
   }
   // Only re-arm the token trigger when compaction actually changed
@@ -1089,42 +1132,52 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
  * throws (interrupt, fatal error) the tool still gets a failed `tool_done`
  * so UIs keyed on tool_start never show it running forever.
  */
-async function withToolEvents(
+async function emitToolEvents(
   fx: Effects,
   call: ToolCall,
   preview: string,
   body: () => Promise<{ result: ToolResult; done?: string }>,
+  job?: string,
 ): Promise<ToolResult> {
-  fx.toolStart(call.name, preview, call.args, call.id);
+  const eventId = fx.toolStart(call.name, preview, call.args, call.id, job ? { job } : undefined) || undefined;
   try {
     const { result, done } = await body();
-    fx.toolDone(call.name, result.success, done ?? (result.success ? "ok" : result.output));
+    fx.toolDone(call.name, result.success, done ?? (result.success ? "ok" : result.output), eventId);
     return result;
   } catch (err) {
-    fx.toolDone(call.name, false, err instanceof AbortError ? "interrupted" : errorMessage(err));
+    fx.toolDone(call.name, false, err instanceof AbortError ? "interrupted" : errorMessage(err), eventId);
     throw err;
   }
 }
 
 // ---- Code mode --------------------------------------------------------------
 
-/** The code tool's argument shape, for parsing the model's call. */
-function codeToolShape(mode: ResolvedCodeMode): ToolDefinition {
-  return {
-    name: mode.toolName,
-    description: "Run code against the session's SDK",
-    arguments: [{ name: "code", description: "The function body to run" }],
-    execute: async () => "",
-  };
+/**
+ * The tools as one model call sees them: what is offered, and what a call's
+ * name resolves to.  Natively that is the registry.  In code mode it is the
+ * code tool plus the tools kept native on offer, with every registered tool
+ * still resolvable by name (the code calls them; a model that calls one
+ * directly is not refused).
+ */
+interface TurnTools {
+  get(name: string): ToolDefinition | undefined;
+  toJsonTools(): JsonTool[];
 }
 
-/** What the model is offered in code mode: the code tool plus the tools kept native. */
-function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: ResolvedCodeMode) {
-  const sdk = codeModeSdk(world.registry.getAll(), config?.skills ?? [], mode);
-  const native = world.registry
-    .toJsonTools()
-    .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
-  return [codeToolJson(sdk, mode, native.map((t) => t.function.name)), ...native];
+function turnTools(world: World, fx: Effects, config: LoopConfig | undefined): TurnTools {
+  const mode = resolveCodeMode(config?.codeMode);
+  if (!mode) return world.registry;
+  const code = codeTool(world, fx, config, mode);
+  return {
+    get: (name) => (name === mode.toolName ? code : world.registry.get(name)),
+    toJsonTools: () => {
+      const sdk = codeModeSdk(world.registry.getAll(), config?.skills ?? [], mode);
+      const native = world.registry
+        .toJsonTools()
+        .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
+      return [codeToolJson(sdk, mode, native.map((t) => t.function.name), { jobs: !!world.jobs }), ...native];
+    },
+  };
 }
 
 /**
@@ -1134,7 +1187,9 @@ function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: R
  */
 function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mode: ResolvedCodeMode): ToolDefinition {
   return {
-    ...codeToolShape(mode),
+    name: mode.toolName,
+    description: "Run code against the session's SDK",
+    arguments: [{ name: "code", description: "The function body to run" }],
     execute: async (args) => {
       const r = await runCodeForHost(
         args.code ?? "",
@@ -1142,11 +1197,22 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
           tools: () => world.registry.getAll(),
           skills: () => config?.skills ?? [],
           state: (world.codeState ??= {}),
-          invoke: async (name, toolArgs) => {
+          invoke: async (name, toolArgs, job) => {
+            if (job) {
+              // A job outlives the turn: it runs against its own signal, and
+              // never touches the turn's span.
+              if (job.signal.aborted) throw new AbortError();
+              const detached: World = { ...world, signal: job.signal, span: undefined, refreshPending: false };
+              try {
+                return await invokeOne({ name, args: toolArgs }, detached, fx, config, { nested: true, job });
+              } finally {
+                if (detached.refreshPending) world.refreshPending = true;
+              }
+            }
             if (world.signal?.aborted) throw new AbortError();
-            if (name === "Reload") world.refreshPending = true;
-            return invokeOne({ name, args: toolArgs }, world, fx, config, true);
+            return invokeOne({ name, args: toolArgs }, world, fx, config, { nested: true });
           },
+          ...(world.jobs && { jobs: world.jobs }),
         },
         mode,
       );
@@ -1156,15 +1222,30 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
   };
 }
 
+interface InvokeOptions {
+  /** The call was made from inside a code run (its result is data for the code — not capped). */
+  nested?: boolean;
+  /** The call belongs to a background job: its events are tagged, and the tool is told. */
+  job?: JobContext;
+}
+
 /** Execute one tool call and produce its result (never throws for ordinary tool failures). */
 async function invokeOne(
   call: ToolCall,
   world: World,
   fx: Effects,
   config?: LoopConfig,
-  /** Set for a call made from inside a code run. */
-  nested = false,
+  options: InvokeOptions = {},
 ): Promise<ToolResult> {
+  const nested = options.nested ?? false;
+  const job = options.job;
+  // Every start/done pair of this call carries the job it belongs to.
+  const withToolEvents = (
+    f: Effects,
+    c: ToolCall,
+    preview: string,
+    body: () => Promise<{ result: ToolResult; done?: string }>,
+  ) => emitToolEvents(f, c, preview, body, job?.id);
   const ok = (output: string): ToolResult => ({ name: call.name, output, success: true, id: call.id });
   const fail = (output: string): ToolResult => ({ name: call.name, output, success: false, id: call.id });
 
@@ -1183,7 +1264,7 @@ async function invokeOne(
   const spawnTask = config?.classifySpawn?.(call) ?? null;
   if (spawnTask !== null) {
     return withToolEvents(fx, call, `spawn: ${spawnTask.substring(0, 50)}`, async () => {
-      const r = await runSpawn(world, fx, spawnTask);
+      const r = await runSpawn(world, fx, spawnTask, job);
       const result = spawnToToolResult(r);
       return { result: { ...result, name: call.name, id: call.id, ...(r.success && { data: r }) }, done: r.success ? "ok" : result.output };
     });
@@ -1201,6 +1282,12 @@ async function invokeOne(
   // ManageContext — run the context strategy.  A failing strategy is a
   // failed tool result, not a failed turn.
   if (call.name === "ManageContext") {
+    if (job) {
+      // Rewriting history under a turn that is running would corrupt it.
+      return withToolEvents(fx, call, "", async () => ({
+        result: fail("ManageContext cannot run in a background job — call it directly."),
+      }));
+    }
     const instructions = call.args.instructions ?? "Prune stale messages";
     return withToolEvents(fx, call, instructions.substring(0, 60), async () => {
       try {
@@ -1237,12 +1324,8 @@ async function invokeOne(
     .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
     .join(", ");
 
-  // Resolve the tool early so askPermission is available.  In code mode the
-  // code tool is synthesised here — it is not in the registry.
-  const codeMode = nested ? null : resolveCodeMode(config?.codeMode);
-  const tool = codeMode && call.name === codeMode.toolName
-    ? codeTool(world, fx, config, codeMode)
-    : world.registry.get(call.name);
+  // Resolve the tool early so askPermission is available.
+  const tool = turnTools(world, fx, config).get(call.name);
   if (!tool) {
     return withToolEvents(fx, call, preview, async () => ({ result: fail(`Unknown tool: ${call.name}`) }));
   }
@@ -1258,7 +1341,7 @@ async function invokeOne(
     const approved = await chainBoundary(
       world.interceptors,
       "confirm",
-      (ctx) => fx.confirm(ctx.command),
+      (ctx) => fx.confirm(ctx.command, world.signal),
     )({ command: danger } as ConfirmContext);
     if (!approved) {
       return withToolEvents(fx, call, preview, async () => ({
@@ -1314,6 +1397,7 @@ async function invokeOne(
                   return resolved.execute(innerCtx.args, {
                     signal: world.signal,
                     setData: (value) => { data = value; },
+                    ...(job && { job }),
                   });
                 },
                 {
@@ -1350,6 +1434,8 @@ async function invokeOne(
       if (!result.success && "error" in result && result.error !== undefined) {
         span.recordException(result.error);
       }
+      // The tool set changed: the system prompt is rebuilt after the batch.
+      if (call.name === "Reload" && result.success) world.refreshPending = true;
       return {
         result: {
           name: call.name,
@@ -1373,9 +1459,6 @@ async function evalInvoke(
   config?: LoopConfig,
 ): Promise<void> {
   const results: ToolResult[] = [];
-
-  // Check for Reload — will need to refresh system prompt after
-  const hasReload = calls.some(c => c.name === "Reload");
 
   // Process each tool call
   try {
@@ -1403,8 +1486,8 @@ async function evalInvoke(
   // assistant-toolCalls → tool-responses pair.
   recordNativeToolMessages(world, fx, results);
 
-  // Refresh system prompt if Reload was called
-  if (hasReload || world.refreshPending) {
+  // Refresh the system prompt if a Reload ran (directly, or from code).
+  if (world.refreshPending) {
     world.refreshPending = false;
     await fx.refreshSystem();
   }

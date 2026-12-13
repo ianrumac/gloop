@@ -14,7 +14,7 @@
  */
 
 import { join } from "path";
-import { readdirSync } from "fs";
+import { readdirSync, unlinkSync } from "fs";
 import {
   createJsonlEventStore,
   isEphemeralEvent,
@@ -106,20 +106,35 @@ export async function saveRebootSession(logPath: string, reason: string): Promis
   debugLog("REBOOT", `Session saved: ${reason} → ${logPath}`);
 }
 
+/**
+ * The message a rebooted session continues with.  The original request is
+ * already in the restored history, so a relaunch sends this — never the
+ * original instruction again.  Shared by the interactive and headless hosts.
+ */
+export function rebootResumeMessage(reason: string): string {
+  return `[System: Rebooted successfully. Reason: ${reason}. Fresh code is now loaded. Continue where you left off.]`;
+}
+
 /** Read and delete the reboot pointer.  Null when absent or corrupt. */
 export async function loadRebootSession(): Promise<RebootSession | null> {
   const file = Bun.file(REBOOT_SESSION_PATH());
   if (!(await file.exists())) return null;
+  let session: Partial<RebootSession> | null = null;
   try {
-    const session = (await file.json()) as Partial<RebootSession>;
-    const { unlinkSync } = await import("fs");
-    unlinkSync(REBOOT_SESSION_PATH());
-    if (typeof session.log !== "string" || typeof session.reason !== "string") return null;
-    return { reason: session.reason, log: session.log, timestamp: session.timestamp };
+    session = (await file.json()) as Partial<RebootSession> | null;
   } catch (_: unknown) {
     // Corrupt/unreadable pointer — start fresh
-    return null;
+  } finally {
+    // Consume the pointer even when it is corrupt, so it cannot linger and
+    // hijack a later, unrelated run.
+    try {
+      unlinkSync(REBOOT_SESSION_PATH());
+    } catch (_: unknown) {
+      // Already gone
+    }
   }
+  if (!session || typeof session.log !== "string" || typeof session.reason !== "string") return null;
+  return { reason: session.reason, log: session.log, timestamp: session.timestamp };
 }
 
 /**

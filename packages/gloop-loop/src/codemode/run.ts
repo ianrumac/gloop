@@ -109,6 +109,10 @@ function compileReturningTail(code: string, names: string[]): ((...args: unknown
     const head = lines.slice(0, i).join("\n");
     const tail = lines.slice(i).join("\n");
     try {
+      // The head must be complete on its own: after `for (…)` or `if (…)`
+      // the last line is that statement's body, and returning from it
+      // would end a loop on its first pass.
+      compileBody(head, names);
       return compileBody(`${head}\nreturn (\n${tail}\n);`, names);
     } catch {
       /* not a statement boundary, or not an expression — try further up */
@@ -122,6 +126,8 @@ const IMPORT_RE =
 const BARE_IMPORT_RE = /^\s*import\s*(["'][^"']+["'])\s*;?\s*$/;
 
 function rewriteImport(statement: string): string | null {
+  // Type-only imports have no runtime form.
+  if (/^\s*import\s+type\b/.test(statement)) return "";
   const bare = statement.match(BARE_IMPORT_RE);
   if (bare) return `await import(${bare[1]});`;
   const m = statement.match(IMPORT_RE);
@@ -133,10 +139,10 @@ function rewriteImport(statement: string): string | null {
   if (named !== undefined) {
     const fields = named
       .split(",")
-      .map((f) => f.trim().replace(/^type\s+/, ""))
-      .filter(Boolean)
+      .map((f) => f.trim())
+      .filter((f) => f && !/^type\s/.test(f))
       .map((f) => f.replace(/\s+as\s+/, ": "));
-    out.push(`const { ${fields.join(", ")} } = await import(${spec});`);
+    if (fields.length > 0) out.push(`const { ${fields.join(", ")} } = await import(${spec});`);
   }
   return out.join(" ");
 }
@@ -175,18 +181,26 @@ export function rewriteStaticImports(code: string): string {
   return [...out, ...lines.slice(i)].join("\n");
 }
 
+/**
+ * Import a Node built-in where there is one — `null` in a browser.  The
+ * specifier is passed in (never a literal at the `import`) so bundlers for
+ * the browser do not try to resolve it.
+ */
+export async function optionalNodeModule<T>(specifier: string): Promise<T | null> {
+  try {
+    return (await import(specifier)) as T;
+  } catch {
+    return null;
+  }
+}
+
 let requireFn: unknown;
 /** `require`, where the runtime has one (Node / Bun) — undefined in a browser. */
 async function getRequire(): Promise<unknown> {
-  if (requireFn !== undefined) return requireFn ?? undefined;
-  try {
-    // A computed specifier keeps bundlers for the browser from resolving it.
-    const spec = "node:module";
-    const mod = (await import(spec)) as { createRequire: (from: string) => unknown };
+  if (requireFn === undefined) {
+    const mod = await optionalNodeModule<{ createRequire: (from: string) => unknown }>("node:module");
     const cwd = (globalThis as { process?: { cwd?: () => string } }).process?.cwd?.() ?? "/";
-    requireFn = mod.createRequire(`${cwd}/`);
-  } catch {
-    requireFn = null;
+    requireFn = mod ? mod.createRequire(`${cwd}/`) : null;
   }
   return requireFn ?? undefined;
 }
@@ -239,9 +253,14 @@ export function formatValue(value: unknown): string {
   return String(value);
 }
 
-function makeConsole(lines: string[]): Record<string, (...args: unknown[]) => void> {
+function makeConsole(
+  lines: string[],
+  route?: (line: string) => boolean,
+): Record<string, (...args: unknown[]) => void> {
   const write = (prefix: string) => (...args: unknown[]) => {
-    lines.push(prefix + args.map(formatValue).join(" "));
+    const line = prefix + args.map(formatValue).join(" ");
+    // `route` may take the line (output of a background job goes to its log).
+    if (!route?.(line)) lines.push(line);
   };
   return {
     log: write(""),
@@ -265,11 +284,15 @@ function describeError(err: unknown): string {
 export async function runCode(
   code: string,
   globals: Record<string, unknown> = {},
+  options: {
+    /** Offered each console line first; return true to take it (it is then not part of the run's output). */
+    routeLog?: (line: string) => boolean;
+  } = {},
 ): Promise<RunCodeResult> {
   const lines: string[] = [];
   const require = await getRequire();
   const scope: Record<string, unknown> = {
-    console: makeConsole(lines),
+    console: makeConsole(lines, options.routeLog),
     ...(require !== undefined && { require }),
     ...globals,
   };

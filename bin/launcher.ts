@@ -162,6 +162,13 @@ function printVersion(): void {
   console.log("gloop unknown");
 }
 
+// `gloop graph …` — read-only log tooling, never needs the agent.
+// Before --help: `gloop graph --help` is the subcommand's own help.
+if (args[0] === "graph") {
+  const { runGraphCommand } = await import("../src/core/graph-command.ts");
+  process.exit(await runGraphCommand(args.slice(1)));
+}
+
 if (args.includes("--help") || args.includes("-h")) {
   printHelp();
   process.exit(0);
@@ -169,12 +176,6 @@ if (args.includes("--help") || args.includes("-h")) {
 if (args.includes("--version") || args.includes("-v")) {
   printVersion();
   process.exit(0);
-}
-
-// `gloop graph …` — read-only log tooling, never needs the agent.
-if (args[0] === "graph") {
-  const { runGraphCommand } = await import("../src/core/graph-command.ts");
-  process.exit(await runGraphCommand(args.slice(1)));
 }
 
 // Prefer local .gloop/src fork if it exists (from --clone self-replication).

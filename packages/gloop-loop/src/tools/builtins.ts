@@ -1,5 +1,6 @@
 import { applyPatches, parsePatch } from "diff";
 import type { ToolDefinition } from "./types.js";
+import type { JobChannel } from "../jobs.js";
 import type { ToolRegistry } from "./registry.js";
 import { createNodeIO } from "../defaults/io.js";
 
@@ -37,11 +38,19 @@ export function normalizeHunkCounts(patch: string): string {
     out.push(""); // placeholder, rewritten after counting body
     i++;
     let oldN = 0, newN = 0;
+    // Blank lines up to this index are known to be followed by more body —
+    // checked once per run of blanks, not once per blank line.
+    let blanksOkUntil = -1;
     while (i < lines.length) {
       let line = lines[i]!;
       if (endsHunk(line)) break;
       if (line === "") {
-        if (!bodyContinues(i)) break; // trailing blank — ends the hunk body
+        if (i > blanksOkUntil) {
+          if (!bodyContinues(i)) break; // trailing blank — ends the hunk body
+          let j = i;
+          while (lines[j + 1] === "") j++;
+          blanksOkUntil = j;
+        }
         line = " "; // blank context line with its leading space stripped
       }
       const c = line[0];
@@ -67,6 +76,12 @@ export interface ShellResult {
   stderr: string;
   exitCode: number;
   timedOut?: boolean;
+  /**
+   * The command was left running (an IO that detaches long commands) and
+   * has NOT finished: `exitCode` is a placeholder and `stdout` describes
+   * where it is.  Code-mode code sees `exitCode: null`.
+   */
+  backgrounded?: boolean;
 }
 
 export interface BuiltinIO {
@@ -80,7 +95,17 @@ export interface BuiltinIO {
    * Execute a shell command. Return structured result.  `signal` fires when
    * the turn is interrupted — implementations should kill the process.
    */
-  exec(command: string, timeoutMs?: number, signal?: AbortSignal): Promise<ShellResult>;
+  exec(command: string, timeoutMs?: number, signal?: AbortSignal, options?: ExecOptions): Promise<ShellResult>;
+}
+
+export interface ExecOptions {
+  /**
+   * The command runs as a background job.  It should run until it exits or
+   * `signal` fires — no default timeout, no detaching on its own — and make
+   * its output readable while it runs, by `write`-ing it as it arrives or by
+   * handing `setTail` a reader for it.
+   */
+  job?: JobChannel;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +263,13 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
               .then((content) => callback(null, content), (err) => callback(err, ""));
           },
           patched(index, content, callback) {
+            // `+++ /dev/null` deletes the file; BuiltinIO cannot delete, and
+            // writing the result to /dev/null would report a false success.
+            if (index.newFileName === "/dev/null") {
+              errors.push(`Cannot delete ${index.oldFileName ?? "file"} with Patch_file: deleting files is not supported (use Bash rm)`);
+              callback(null);
+              return;
+            }
             const name = index.newFileName ?? index.oldFileName ?? "";
             resolvePath(name).then((filePath) => {
               if (content === false) {
@@ -283,7 +315,8 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       { name: "command", description: "The command to execute" },
       { name: "timeoutMs", description: "Optional timeout in milliseconds (e.g. 30000). If exceeded, the command is terminated.", optional: true, type: "number" },
     ],
-    returns: "{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }",
+    returns:
+      "{ stdout: string; stderr: string; /** null when backgrounded */ exitCode: number | null; timedOut: boolean; /** true: still running — it was detached for taking too long, stdout says where it is. Use shell.run.start() for long commands. */ backgrounded: boolean }",
     askPermission: (args) => {
       const cmd = args.command ?? "";
       const dangerous = [/\brm\b/, /\brmdir\b/, /\brm\s+-rf?\b/, /\brm\s+-fr?\b/];
@@ -302,12 +335,13 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
         timeoutMs = parsed;
       }
 
-      const result = await io.exec(args.command!, timeoutMs, ctx?.signal);
+      const result = await io.exec(args.command!, timeoutMs, ctx?.signal, ctx?.job ? { job: ctx.job } : undefined);
       ctx?.setData?.({
         stdout: result.stdout,
         stderr: result.stderr,
-        exitCode: result.exitCode,
+        exitCode: result.backgrounded ? null : result.exitCode,
         timedOut: result.timedOut ?? false,
+        backgrounded: result.backgrounded ?? false,
       });
       return formatShellResult(result);
     },

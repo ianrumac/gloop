@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { unlink } from "fs/promises";
 import os, { tmpdir } from "os";
 import { join } from "path";
-import type { EventRef, Usage } from "@hypen-space/gloop-loop";
+import { formatTranscriptFromJsonl, type EventRef, type JobChannel, type Usage } from "@hypen-space/gloop-loop";
 import { newSessionLogPath } from "./session.ts";
 import {
   ConfigError,
@@ -61,6 +61,8 @@ export interface TaskRunOptions {
   timeoutMs?: number;
   /** Kill the child when this fires (the parent's turn was interrupted). */
   signal?: AbortSignal;
+  /** Called once the child has started, with where its session log is being written. */
+  onStart?: (info: { pid: number; agent: string; log: string }) => void;
   /** Override the child's argv, given the JSONL path it should write (tests). */
   argv?: (outputPath: string) => string[];
   /** Grace period between SIGTERM and SIGKILL when stopping the child.  Default 3s. */
@@ -187,8 +189,13 @@ export function splitShellCommand(command: string): string[] | null {
     const ch = command[i]!;
 
     if (escaped) {
-      current += ch;
       escaped = false;
+      // Backslash-newline is a line continuation: both characters vanish.
+      if (ch === "\n") continue;
+      // Inside double quotes a backslash only escapes $ ` " \ (POSIX sh);
+      // before anything else it is kept literally.
+      if (quote === '"' && !'$`"\\'.includes(ch)) current += "\\";
+      current += ch;
       continue;
     }
 
@@ -213,6 +220,9 @@ export function splitShellCommand(command: string): string[] | null {
       quote = ch;
       continue;
     }
+    // An unquoted `#` at the start of a word begins a comment.  (A newline
+    // would end it, but a multi-line command never gets here.)
+    if (ch === "#" && current.length === 0 && (i === 0 || /\s/.test(command[i - 1]!))) break;
     if (/\s/.test(ch)) {
       if (current.length > 0) {
         tokens.push(current);
@@ -325,8 +335,9 @@ function requestTimeout(raw: string | undefined): number | undefined {
 }
 
 /** Read the child's JSONL output: its CompleteTask summary and final token totals. */
-async function readTaskOutput(outputPath: string): Promise<{ summary: string; usage?: Usage }> {
+async function readTaskOutput(outputPath: string): Promise<{ summary: string; usage?: Usage; error?: string }> {
   let summary = "";
+  let error: string | undefined;
   let usage: Usage | undefined;
   try {
     const text = await Bun.file(outputPath).text();
@@ -337,6 +348,7 @@ async function readTaskOutput(outputPath: string): Promise<{ summary: string; us
         if (event.type === "complete" && typeof event.summary === "string") {
           summary = event.summary;
         }
+        if (event.type === "error" && typeof event.message === "string") error = event.message;
         if (event.type === "usage" && typeof event.totalTokens === "number") {
           usage = {
             promptTokens: Number(event.promptTokens) || 0,
@@ -351,7 +363,7 @@ async function readTaskOutput(outputPath: string): Promise<{ summary: string; us
   } catch {
     // Ignore missing or unreadable output file
   }
-  return { summary, usage };
+  return { summary, usage, ...(error !== undefined && { error }) };
 }
 
 export async function runTaskSubagent(
@@ -380,6 +392,12 @@ export async function runTaskSubagent(
     cwd: options?.cwd ?? process.cwd(),
     detached: true,
   });
+
+  try {
+    options.onStart?.({ pid: proc.pid, agent: agentId, log: sessionLog });
+  } catch {
+    // An observer must not break the run.
+  }
 
   let exited = false;
   let stoppedBy: "timeout" | "abort" | null = null;
@@ -419,7 +437,7 @@ export async function runTaskSubagent(
     untrack();
   }
 
-  let { summary, usage } = await readTaskOutput(outputPath);
+  let { summary, usage, error: childError } = await readTaskOutput(outputPath);
   await unlink(outputPath).catch(() => {});
 
   const success = stoppedBy === null && exitCode === 0 && summary.length > 0;
@@ -428,7 +446,8 @@ export async function runTaskSubagent(
   } else if (stoppedBy === "abort") {
     summary = "Task was interrupted and killed.";
   } else if (!summary) {
-    summary = success ? "Task completed." : "Task did not complete.";
+    // Say why, when the child logged an error (a bad model id, a provider failure).
+    summary = success ? "Task completed." : `Task did not complete${childError ? `: ${childError.split("\n")[0]}` : "."}`;
   }
 
   return {
@@ -481,6 +500,22 @@ export function childInheritFlags(parent: Pick<TaskSpawnParent, "model" | "inher
   return flags;
 }
 
+function isModelId(value: string | undefined): boolean {
+  const v = value?.trim();
+  return !!v && !/\s/.test(v);
+}
+
+/**
+ * A session log (`.gloop/sessions/….jsonl`) as a readable transcript: the
+ * messages, tool calls and results, without the event plumbing.  Empty when
+ * the file does not exist yet.
+ */
+export async function readSessionTranscript(path: string, maxChars?: number): Promise<string> {
+  const file = Bun.file(path);
+  if (!(await file.exists())) return "";
+  return formatTranscriptFromJsonl(await file.text(), maxChars !== undefined ? { maxChars } : undefined);
+}
+
 /** The tool that starts a subagent — see `taskSpawnOptions` and src/tools/builtins.ts. */
 export const SUBAGENT_TOOL_NAME = "Subagent";
 
@@ -492,24 +527,29 @@ export const SUBAGENT_TOOL_NAME = "Subagent";
  */
 export function taskSpawnOptions(parent: TaskSpawnParent): {
   classifySpawn: (call: { name: string; args: Record<string, string> }) => string | null;
-  spawn: (task: string, call: { cause?: EventRef; signal?: AbortSignal }) => Promise<TaskRunResult>;
+  spawn: (task: string, call: { cause?: EventRef; signal?: AbortSignal; job?: JobChannel }) => Promise<TaskRunResult>;
 } {
-  const requests = new Map<string, TaskRequest>();
+  // The engine hands `spawn` only the task text, so requests wait here in
+  // order — a queue per text, since jobs can start the same task twice.
+  const requests = new Map<string, TaskRequest[]>();
   return {
     classifySpawn: (call) => {
       // The Subagent tool is a spawn by definition; a Bash call only when it
       // is exactly one `gloop --task …` invocation.
       const req: TaskRequest | null =
         call.name === SUBAGENT_TOOL_NAME
-          ? (call.args.task?.trim() ? { task: call.args.task.trim(), ...(call.args.model?.trim() && { model: call.args.model.trim() }) } : null)
+          // A model id has no spaces — anything else in that slot is a
+          // label the caller added, not a model; the parent's model is used.
+          ? (call.args.task?.trim() ? { task: call.args.task.trim(), ...(isModelId(call.args.model) && { model: call.args.model!.trim() }) } : null)
           : call.name === "Bash" ? parseGloopTaskBashCommand(call.args.command ?? "") : null;
       if (!req) return null;
-      requests.set(req.task, req);
+      requests.set(req.task, [...(requests.get(req.task) ?? []), req]);
       return req.task;
     },
     spawn: (task, call) => {
-      const req = requests.get(task);
-      requests.delete(task);
+      const queued = requests.get(task) ?? [];
+      const req = queued.shift();
+      if (queued.length === 0) requests.delete(task);
       const model = req?.model ?? parent.model;
       return runTaskSubagent(
         {
@@ -526,6 +566,14 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
           inheritFlags: childInheritFlags(parent, model),
           timeoutMs: parent.timeoutMs,
           signal: call.signal,
+          // As a background job: say where the child's log is, and let the
+          // job's log read it as a transcript — while it runs and after.
+          ...(call.job && {
+            onStart: ({ pid, agent, log }) => {
+              call.job!.setInfo({ pid, agent, log });
+              call.job!.setTail(() => readSessionTranscript(log));
+            },
+          }),
         },
       );
     },
