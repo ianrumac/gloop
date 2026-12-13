@@ -27,6 +27,7 @@ import { ClaudeEngine, CodexEngine, ENGINE_KINDS, ENGINE_LABELS, gloopEngine, ty
 import { SettingsStore } from "./settings.js";
 import { claudeProjects, claudeSessions, codexSessions, type ImportedSession } from "./import.js";
 import { PRESETS } from "./theme.js";
+import { McpServer } from "./mcp.js";
 import { Projects } from "./projects.js";
 import { canvasTools, closeApp, moveCard, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
@@ -217,6 +218,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     ANTHROPIC_AUTH_TOKEN: settings.openrouterKey,
     ANTHROPIC_API_KEY: "",
   });
+  const mcp = new McpServer();
   const threadHost: ThreadHost = {
     defaultEngine: () => settings.current.engine,
     createEngine: async (thread, ctx) => {
@@ -233,6 +235,8 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       if (thread.engine === "codex") {
         return new CodexEngine(context, {
           model: settings.current.codexModel || undefined,
+          toolsUrl: mcp.expose(thread.id, () => context.tools),
+          instructions: `${mainPrompt({ projectDir })}\n\n${TOOLS_GUIDE.replace("mcp__astral__<Tool>", "<Tool> on the astral MCP server")}`,
           ...(settings.current.codexAuth === "openrouter"
             ? { apiKey: settings.openrouterKey, baseUrl: "https://openrouter.ai/api/v1" }
             : {}),
@@ -276,7 +280,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
         id, label: ENGINE_LABELS[id], active: c.engine === id,
         hint: id === "gloop" ? "Astral's own agent, through OpenRouter. Draws apps; cheapest to run."
           : id === "claude" ? "Claude Code, through the Claude Agent SDK. Draws apps; uses your Claude login or key."
-          : "Codex, through the Codex SDK. Uses your Codex login or key; cannot draw apps yet.",
+          : "Codex, through the Codex SDK. Draws apps; uses your Codex login or key.",
       })),
       keySet: settings.openrouterKey !== "", keyHint: settings.keyHint,
       model: options.model ?? c.model, claudeModel: c.claudeModel, codexModel: c.codexModel,
@@ -523,6 +527,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     stop: async (stopOptions) => {
       clearInterval(clock);
       voice?.dispose();
+      mcp.stop();
       // Closing as a reload makes clients reconnect on their own; they find
       // whatever is listening on the port next.
       if (stopOptions?.handover) await server.reload().catch(() => {});

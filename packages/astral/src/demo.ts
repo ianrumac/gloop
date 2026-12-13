@@ -27,6 +27,7 @@ export const EXPERIMENT_TREE_SOURCE = `Column {
       }
         .gap(8).alignItems("center").padding(5).paddingLeft(8).paddingRight(8).borderRadius(6).cursor("pointer")
         .backgroundColor("@{item.id == state.data.ExperimentTree.selected ? state.theme.accentSoft : 'transparent'}")
+        .boxShadow({default: "none", hover: "inset 0 0 0 1px rgba(128,128,128,0.35)"}).transition(120)
         .onClick(@actions.set, path: "data.ExperimentTree.selected", value: @item.id)
     }
   }.gap(2)

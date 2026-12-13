@@ -17,7 +17,7 @@
 // Actions: send, stop, suggest(text), newThread, openThread(id), toggleSteps(id),
 //          toggleChat, toggleSidebar, openApp(name), closeApp(name), projectsMenu, openProject(path),
 //          emit(event, ...) -> forwarded to the agent, set(path, value)
-// Hover and press feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+// Hover and press feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
 // — a translucent grey that reads on any theme. Do not set backgroundColor on the same node.
 Row {
   If(@state.view.sidebar) { Sidebar() }
@@ -27,7 +27,7 @@ Row {
       Button { Icon(@resources.panel, size: 16) }
         .onClick(@actions.toggleSidebar)
         .padding(7).border("none").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text).marginLeft(6)
       Spacer()
       If(@state.busy) {
@@ -44,18 +44,18 @@ Row {
       }
         .onClick(@actions.toggleChat)
         .padding(6).paddingLeft(9).paddingRight(10).border("none").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       // The window's own buttons, when it has no system title bar (the native app).
       If(@state.view.chromeless) {
         Row {
           Button { Icon(@resources.minus, size: 14) }
             .onClick(@actions.windowMinimize)
             .padding(7).border("none").borderRadius(8).cursor("pointer")
-            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
           Button { Icon(@resources.square, size: 13) }
             .onClick(@actions.windowMaximize)
             .padding(7).border("none").borderRadius(8).cursor("pointer")
-            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
           Button { Icon(@resources.close, size: 14) }
             .onClick(@actions.windowClose)
             .padding(7).border("none").borderRadius(8).cursor("pointer")

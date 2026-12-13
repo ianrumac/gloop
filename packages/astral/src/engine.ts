@@ -330,6 +330,10 @@ export interface CodexEngineOptions {
   model?: string;
   apiKey?: string;
   baseUrl?: string;
+  /** Where Astral serves this thread's canvas tools over MCP. */
+  toolsUrl?: string;
+  /** Guidance on using those tools, given to Codex as developer instructions. */
+  instructions?: string;
 }
 
 /** Codex reports retries and transport fallbacks as errors; they are not failures. */
@@ -349,6 +353,19 @@ export class CodexEngine extends TurnEngine {
       const codex = new sdk.Codex({
         ...(this.o.apiKey ? { apiKey: this.o.apiKey } : {}),
         ...(this.o.baseUrl ? { baseUrl: this.o.baseUrl } : {}),
+        // Codex takes tools only from MCP servers, so Astral's are served to
+        // it as one.  Drawing can take a while (a render agent writes the UI).
+        config: {
+          ...(this.o.toolsUrl ? {
+                mcp_servers: {
+                  // Its tools are Astral's own, on loopback: approved up front, since
+                  // nobody can answer an approval prompt in this mode and Codex
+                  // would otherwise refuse every call.
+                  [MCP_SERVER]: { url: this.o.toolsUrl, tool_timeout_sec: 600, default_tools_approval_mode: "approve" },
+                },
+              } : {}),
+          ...(this.o.instructions ? { developer_instructions: this.o.instructions } : {}),
+        },
       });
       const options = {
         workingDirectory: this.ctx.projectDir,
@@ -364,12 +381,14 @@ export class CodexEngine extends TurnEngine {
     const label = (item: any): string => {
       switch (item.type) {
         case "command_execution": return short(String(item.command ?? ""), 160);
-        case "mcp_tool_call": return `${item.server}.${item.tool}(${short(JSON.stringify(item.arguments ?? {}), 120)})`;
+        case "mcp_tool_call": return short(JSON.stringify(item.arguments ?? {}), 160);
         case "file_change": return (item.changes ?? []).map((c: any) => `${c.kind} ${c.path}`).join(", ");
         case "web_search": return `search: ${item.query}`;
         default: return item.type;
       }
     };
+    // Astral's own tools are shown by name, like on the other engines.
+    const nameOf = (item: any): string => (item.type === "mcp_tool_call" && item.server === MCP_SERVER ? String(item.tool) : item.type);
     const isTool = (item: any) => ["command_execution", "mcp_tool_call", "file_change", "web_search"].includes(item?.type);
     const started = new Set<string>();
     let said = "";
@@ -379,7 +398,7 @@ export class CodexEngine extends TurnEngine {
       if (ev.type === "thread.started") this.adopt(ev.thread_id);
       else if (ev.type === "item.started" && isTool(ev.item)) {
         started.add(ev.item.id);
-        e.toolStart({ id: ev.item.id, name: ev.item.type, preview: label(ev.item) });
+        e.toolStart({ id: ev.item.id, name: nameOf(ev.item), preview: label(ev.item) });
       } else if (ev.type === "item.completed") {
         const item = ev.item;
         if (item.type === "agent_message" && item.text) {
@@ -388,8 +407,9 @@ export class CodexEngine extends TurnEngine {
           e.textDone();
         } else if (isTool(item)) {
           // Some items only ever report completion.
-          if (!started.has(item.id)) e.toolStart({ id: item.id, name: item.type, preview: label(item) });
-          const ok = item.status !== "failed" && !item.error && (item.exit_code === undefined || item.exit_code === 0);
+          if (!started.has(item.id)) e.toolStart({ id: item.id, name: nameOf(item), preview: label(item) });
+          const ok = item.status !== "failed" && !item.error && !item.result?.is_error
+            && (item.exit_code === undefined || item.exit_code === 0);
           e.toolDone({ id: item.id, ok, output: String(item.aggregated_output ?? item.error?.message ?? "") });
         } else if (item.type === "error" && !NOTICE.test(String(item.message))) {
           e.error(`Codex: ${item.message}`);

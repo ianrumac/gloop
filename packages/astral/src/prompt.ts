@@ -68,7 +68,7 @@ Column {
 - There is no recursion and no loop other than ForEach. If the data is not shaped for that, say so instead of saving something that cannot work.
 - Icons: Icon(@resources.<name>, size: 16) with exactly these names — ${ICON_NAMES.join(", ")}. Any other name, and Icon("name") with a string, draws nothing. They are a fixed neutral grey; do not try to colour them. A name from data needs a When: When(@item.type) { Case("folder") { Icon(@resources.folder, size: 14) } Case("file") { Icon(@resources.file, size: 14) } }.
 - A component file contains exactly one root element. No imports, no module blocks.
-- Interaction feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120) on clickable rows and buttons that have no background of their own; .opacity({default: 1, hover: 0.86}) on filled buttons. Appearing content: .enter(fade). Every clickable thing should respond to the pointer.
+- Interaction feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120) on clickable rows and buttons that have no background of their own; .opacity({default: 1, hover: 0.86}) on filled buttons. Appearing content: .enter(fade). Every clickable thing should respond to the pointer.
 - // comments are allowed.`;
 
 export function renderPrompt(): string {
@@ -118,7 +118,7 @@ Brief: ${job.brief}
 Shell state: @state.messages, @state.pinned [{ id, app }], @state.apps [{ id, name, description }], @state.data.<App>, @state.input, @state.busy, @state.status, @state.title.
 Voice state: @state.voice { open, recording: "" | "dictate" | "talk", speaking, status, speak, selectors [{ id, label, value, open }], options [{ id, name, detail, selected }], query }; actions @actions.dictate, @actions.talk, @actions.voicePanel, @actions.voiceSpeak, @actions.voiceStop, @actions.voiceMenu(id), @actions.voiceFilter, @actions.voicePick(id).
 Messages are { id, kind: "user" | "assistant" | "steps" | "app" | "error" | "note", text, app, blocks [{ id, type: "p" | "h" | "li" | "code" | "quote", text }], steps [{ id, label, state, nested }], state, open }. Sidebar state: @state.threads [{ id, title, when, active, busy }], @state.project { name, path }, @state.projects, @state.nav { projectsOpen, projectPath, error, model }, @state.suggestions, @state.empty.
-Hover and press feedback is a state map — .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120) — on a node with no other backgroundColor; motion is .enter(fade) / .enter(fade, slide, from: bottom) and .transition(ms).
+Hover and press feedback is a state map — .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120) — on a node with no other backgroundColor; motion is .enter(fade) / .enter(fade, slide, from: bottom) and .transition(ms).
 Shell components: Sidebar() is the project / thread / app list; Chat() the conversation pane; Canvas() the open apps as tabs; Message() renders the surrounding @item of @state.messages; Composer() is the input card and the voice-mode bar; Voice() is the voice status and settings panel; AppHost() mounts the saved app named by the surrounding @item.app.
 Across its parts the shell must keep the conversation (@state.messages), an input with .bind(@state.input), and a control that fires @actions.send — Save refuses a change that loses one.
 

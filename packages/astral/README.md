@@ -49,12 +49,14 @@ A thread runs on one of three agents, behind one interface (`src/engine.ts`):
 | --- | --- | --- | --- |
 | Gloop | gloop-loop's `AgentLoop` in code mode | yes (`ui.*` SDK) | OpenRouter key |
 | Claude Code | the Claude Agent SDK | yes (the same tools, as in-process MCP tools) | your Claude login or key, or OpenRouter |
-| Codex | the Codex SDK | not yet | your Codex login or key, or OpenRouter |
+| Codex | the Codex SDK | yes (the same tools, served to it over MCP) | your Codex login or key, or OpenRouter |
 
 The two SDKs are optional dependencies (each ships a large native binary) and
-are loaded the first time a thread uses them. Codex has no in-process tool
-mechanism, so it cannot reach the board until Astral's tools are served to it
-over MCP. All three run tools without asking, as the gloop engine does.
+are loaded the first time a thread uses them. Codex takes tools only from MCP
+servers, so Astral runs one on loopback (`src/mcp.ts`) and gives each Codex
+thread its own endpoint, pre-approved since nobody can answer an approval
+prompt in that mode. All three run tools without asking, as the gloop engine
+does.
 
 ## Import
 
@@ -146,6 +148,7 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `src/audio.ts` | microphone and speaker through system commands |
 | `src/thread.ts` | threads: one engine, session and transcript each |
 | `src/engine.ts` | the gloop, Claude Code and Codex engines |
+| `src/mcp.ts` | the canvas tools served over MCP, for Codex |
 | `src/settings.ts` | the user's settings and key |
 | `src/import.ts` | reading Claude Code and Codex session files |
 | `src/messages.ts` | the message model: markdown blocks, tool-step runs |

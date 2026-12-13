@@ -23,7 +23,7 @@ Column {
                 .width("100%").padding(11).paddingLeft(14).paddingRight(12)
                 .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
                 .cursor("pointer").textAlign("left")
-                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
             }
           }.gap(8).marginTop(14).width("100%").maxWidth(420)
         }.gap(10).alignItems("flex-start").paddingTop(72).paddingBottom(48).enter(fade)

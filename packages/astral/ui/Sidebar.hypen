@@ -22,7 +22,7 @@ Column {
       .onClick(@actions.projectsMenu)
       .width("100%").padding(9).paddingLeft(10).paddingRight(10)
       .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
-      .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
 
     If(@state.nav.projectsOpen) {
       Column {
@@ -36,7 +36,7 @@ Column {
             .onClick(@actions.openProject, path: @item.path)
             .width("100%").padding(7).paddingLeft(9).paddingRight(9)
             .border("none").borderRadius(6).cursor("pointer").textAlign("left")
-            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
         }
         Row {
           Input(placeholder: "Open a folder: ~/code/project")
@@ -65,7 +65,7 @@ Column {
       .onClick(@actions.newThread)
       .width("100%").padding(9).paddingLeft(10).paddingRight(10)
       .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
-      .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
   }.gap(8).paddingLeft(12).paddingRight(12)
 
   Text("THREADS").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted)
@@ -85,7 +85,7 @@ Column {
           .onClick(@actions.openThread, id: @item.id)
           .width("100%").padding(8).paddingLeft(10).paddingRight(10)
           .border("none").borderRadius(8).cursor("pointer")
-          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       }
         .borderRadius(8).backgroundColor("@{item.active ? state.theme.accentSoft : 'transparent'}")
         .enter(fade)
@@ -105,7 +105,7 @@ Column {
         .onClick(@actions.openApp, name: @item.name)
         .width("100%").padding(7).paddingLeft(10).paddingRight(10)
         .border("none").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }
   }.gap(2).paddingLeft(8).paddingRight(8).maxHeight(180).overflow("auto")
 
@@ -118,7 +118,7 @@ Column {
     }
       .onClick(@actions.settings)
       .padding(7).paddingLeft(9).paddingRight(11).border("none").borderRadius(8).cursor("pointer")
-      .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     Spacer()
     Text("@{state.nav.model}").fontSize(11).color(@state.theme.textMuted).fontFamily(@state.theme.mono)
   }.alignItems("center").padding(8).paddingLeft(8).paddingRight(14).marginTop(8).borderTop("1px solid @{state.theme.border}")

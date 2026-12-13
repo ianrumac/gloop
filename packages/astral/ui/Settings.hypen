@@ -14,7 +14,7 @@ Column {
       Button { Icon(@resources.close, size: 14) }
         .onClick(@actions.settings)
         .padding(7).border("none").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }.gap(12).alignItems("center")
 
     // ── Agent ──
@@ -34,7 +34,7 @@ Column {
             .onClick(@actions.setEngine, id: @item.id)
             .width("100%").padding(11).paddingLeft(13).paddingRight(13).border("none").borderRadius(@state.theme.radius)
             .cursor("pointer").textAlign("left")
-            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
         }
           .borderRadius(@state.theme.radius)
           .border("1px solid @{item.active ? state.theme.accentBorder : state.theme.border}")
@@ -59,7 +59,7 @@ Column {
         Button { Text("Remove").fontSize(12).color(@state.theme.textDim) }
           .onClick(@actions.clearKey)
           .padding(9).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
-          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       }
     }.gap(8).alignItems("center")
 
@@ -79,7 +79,7 @@ Column {
       Button { Text("@{state.settings.claudeOpenRouter ? 'via OpenRouter' : 'own login'}").fontSize(12).color(@state.theme.textDim) }
         .onClick(@actions.toggleAuth, engine: "claude")
         .padding(8).paddingLeft(11).paddingRight(11).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }.gap(10).alignItems("center")
     Row {
       Text("Codex").fontSize(13).color(@state.theme.text).width(96)
@@ -89,7 +89,7 @@ Column {
       Button { Text("@{state.settings.codexOpenRouter ? 'via OpenRouter' : 'own login'}").fontSize(12).color(@state.theme.textDim) }
         .onClick(@actions.toggleAuth, engine: "codex")
         .padding(8).paddingLeft(11).paddingRight(11).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }.gap(10).alignItems("center")
     Row {
       Text('Type a model id and press Enter. "default" clears one.').fontSize(12).color(@state.theme.textMuted)
@@ -97,7 +97,7 @@ Column {
       Button { Text("Save models").fontSize(12).color(@state.theme.textDim) }
         .onClick(@actions.saveModels)
         .padding(7).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }.alignItems("center")
 
     // ── Import ──
@@ -108,18 +108,18 @@ Column {
       Button { Text("Claude Code · @{state.settings.importClaude ? 'on' : 'off'}").fontSize(12).color("@{state.settings.importClaude ? state.theme.accent : state.theme.textDim}") }
         .onClick(@actions.toggleImport, source: "claude")
         .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       Button { Text("Codex · @{state.settings.importCodex ? 'on' : 'off'}").fontSize(12).color("@{state.settings.importCodex ? state.theme.accent : state.theme.textDim}") }
         .onClick(@actions.toggleImport, source: "codex")
         .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       Spacer()
       Button {
         Row { Icon(@resources.download, size: 13) Text("Import now").fontSize(12).color(@state.theme.textDim) }.gap(6).alignItems("center")
       }
         .onClick(@actions.importNow)
         .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }.gap(8).alignItems("center")
     Text("@{state.settings.imported}").fontSize(12).color(@state.theme.textDim)
 
@@ -131,7 +131,7 @@ Column {
           .onClick(@actions.pickTheme, id: @item.id)
           .padding(8).paddingLeft(13).paddingRight(13).borderRadius(999).cursor("pointer")
           .border("1px solid @{item.active ? state.theme.accentBorder : state.theme.border}")
-          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       }
       Spacer()
       Button {
@@ -139,7 +139,7 @@ Column {
       }
         .onClick(@actions.voicePanel)
         .padding(8).paddingLeft(12).paddingRight(12).border("1px solid @{state.theme.border}").borderRadius(8).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }.gap(8).alignItems("center").flexWrap("wrap")
 
     Text("Shortcuts: ⌘/Ctrl+N new thread · ⌘/Ctrl+D dictate · ⌘/Ctrl+Shift+D voice mode · ⌘/Ctrl+, settings · Esc stop speech")

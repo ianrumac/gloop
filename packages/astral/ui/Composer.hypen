@@ -35,14 +35,14 @@ Column {
           .onClick(@actions.voiceMode)
           .padding(6).paddingLeft(9).paddingRight(10)
           .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
-          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
         Spacer()
         // Which agent answers. A thread that has not started yet can be moved to another by clicking.
         Button { Text("@{state.engine.label}").fontSize(12).color(@state.theme.textMuted) }
           .onClick(@actions.cycleEngine)
           .padding(6).paddingLeft(9).paddingRight(9).border("none").borderRadius(999).cursor("pointer")
           .opacity("@{state.engine.locked ? 0.6 : 1}")
-          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
         If(@state.busy) {
           Button {
             Row { Icon(@resources.stop, size: 13) Text("Stop").fontSize(12).color(@state.theme.textDim) }.gap(6).alignItems("center")
@@ -50,7 +50,7 @@ Column {
             .onClick(@actions.stop)
             .padding(6).paddingLeft(10).paddingRight(12)
             .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
-            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120).enter(fade)
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120).enter(fade)
         }
         Button { Text("↑").fontSize(16).fontWeight(600).color(@state.theme.accentText) }
           .onClick(@actions.send)
@@ -61,7 +61,7 @@ Column {
       }.gap(8).alignItems("center").padding(10).paddingTop(4)
     }
       .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(16)
-      .boxShadow("0 8px 24px rgba(0,0,0,0.12)")
+      .boxShadow({default: "0 8px 24px rgba(0,0,0,0.12)", hover: "0 0 0 1px rgba(128,128,128,0.4), 0 8px 24px rgba(0,0,0,0.16)"}).transition(150)
   }
 
   If(@state.voice.mode) {
@@ -81,7 +81,7 @@ Column {
         .onClick(@actions.voiceMode)
         .padding(8).paddingLeft(14).paddingRight(14)
         .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
-        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
     }
       .gap(14).alignItems("center").padding(14).paddingLeft(16).paddingRight(16)
       .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.accentBorder}").borderRadius(16)
