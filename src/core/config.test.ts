@@ -14,6 +14,7 @@ import {
   loadSettings,
   matchSettingFlag,
   missingApiKeyMessage,
+  providerEnvOptions,
   parseCompactAt,
   resolveCompactAt,
   resolveSettings,
@@ -209,6 +210,17 @@ describe("startup checks", () => {
     expect(missingApiKeyMessage({})).toContain("OPENROUTER_API_KEY is not set");
     expect(missingApiKeyMessage({ OPENROUTER_API_KEY: "k" })).toBeNull();
     expect(missingApiKeyMessage({ OPENROUTER_BASE_URL: "http://localhost:1234/v1" })).toBeNull();
+  });
+
+  test("provider options from the environment", () => {
+    expect(providerEnvOptions({})).toEqual({});
+    expect(providerEnvOptions({ OPENROUTER_BASE_URL: "http://localhost:1234/v1" })).toEqual({ baseUrl: "http://localhost:1234/v1" });
+    for (const off of ["0", "false", "OFF", " no "]) {
+      expect(providerEnvOptions({ GLOOP_STREAM_USAGE: off })).toEqual({ streamUsage: false });
+    }
+    for (const on of ["1", "true", ""]) {
+      expect(providerEnvOptions({ GLOOP_STREAM_USAGE: on })).toEqual({});
+    }
   });
 
   test("tool output cap note", () => {

@@ -358,6 +358,24 @@ export function flagsToArgv(flags: SettingFlags): string[] {
 }
 
 /**
+ * Provider options taken from the environment, shared by the interactive
+ * CLI and headless mode.  `GLOOP_STREAM_USAGE=0` (or `false` / `off` / `no`)
+ * stops gloop asking for token usage on streamed responses — for servers
+ * that answer `stream_options.include_usage` with `usage: null` chunks.
+ */
+export function providerEnvOptions(env: Record<string, string | undefined> = process.env): {
+  baseUrl?: string;
+  streamUsage?: boolean;
+} {
+  const usage = env.GLOOP_STREAM_USAGE?.trim().toLowerCase();
+  return {
+    // OPENROUTER_BASE_URL points gloop at any OpenAI-compatible endpoint.
+    ...(env.OPENROUTER_BASE_URL && { baseUrl: env.OPENROUTER_BASE_URL }),
+    ...(usage !== undefined && ["0", "false", "off", "no"].includes(usage) && { streamUsage: false }),
+  };
+}
+
+/**
  * The one-line startup error for a missing API key, or null when the key is
  * set or `OPENROUTER_BASE_URL` points at an endpoint that may not need one.
  */

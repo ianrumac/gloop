@@ -115,6 +115,14 @@ describe("OpenRouterProvider (local server)", () => {
     expect(seen.at(-1)!.body.stream_options).toEqual({ include_usage: true });
   });
 
+  test("streamUsage: false does not send stream_options; usage resolves undefined when none arrives", async () => {
+    const p = new OpenRouterProvider({ apiKey: "k", baseUrl, streamUsage: false });
+    const s = p.stream({ model: "m", messages: [{ role: "user", content: "tools" }] });
+    for await (const _ of s.textStream) { /* drain */ }
+    expect(seen.at(-1)!.body.stream_options).toBeUndefined();
+    expect(await s.usage).toBeUndefined();
+  });
+
   test('stream() yields "" heartbeats for chunks without text (tool-call deltas)', async () => {
     const p = new OpenRouterProvider({ apiKey: "k", baseUrl });
     const s = p.stream({ model: "m", messages: [{ role: "user", content: "tools" }] });
