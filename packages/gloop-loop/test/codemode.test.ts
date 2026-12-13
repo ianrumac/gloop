@@ -148,6 +148,26 @@ describe("runCode", () => {
     expect(r).toEqual({ ok: true, output: "42" });
   });
 
+  test("a trailing expression is the result", async () => {
+    expect((await runCode(`const a = 2;\na * 21;`)).output).toBe("42");
+    expect((await runCode(`const a = 2;\nawait Promise.resolve(a + 1)\n// done`)).output).toBe("3");
+    // an un-returned async IIFE — a common way models wrap their code
+    expect((await runCode(`const a = 2;\n(async () => {\n  const b = await Promise.resolve(a);\n  return { b };\n})();`)).output).toBe('{\n  "b": 2\n}');
+    // multi-line call
+    expect((await runCode(`const xs = [1, 2];\nxs.map((x) => {\n  return x * 2;\n}).join(",")`)).output).toBe("2,4");
+  });
+
+  test("code that does not end in an expression is left alone", async () => {
+    expect((await runCode(`if (true) { return "early"; }\nconst unused = 1;`)).output).toBe("early");
+    expect((await runCode(`let a = 1\n+ 2;\nconsole.log(a);`)).output).toBe("3");
+    expect((await runCode(`for (const x of [1]) { console.log(x); }`)).output).toBe("1");
+    expect((await runCode(`return 7;`)).output).toBe("7");
+  });
+
+  test("globalThis and global see the run's globals", async () => {
+    expect((await runCode(`return [globalThis.x, global.x, typeof globalThis.setTimeout];`, { x: 1 })).output).toBe('[\n  1,\n  1,\n  "function"\n]');
+  });
+
   test("nothing returned", async () => {
     expect((await runCode(`const a = 1;`)).output).toContain("no output");
   });
@@ -162,6 +182,9 @@ describe("runCode", () => {
     const r = await runCode(`const = ;`);
     expect(r.ok).toBe(false);
     expect(r.output).toContain("The code was not run.");
+    const raw = await runCode(`const a = 1;\nconst s = 'x\ny';`);
+    expect(raw.output).toContain("Unterminated string literal (line 2: const s = 'x)");
+    expect(raw.output).toContain("raw line break");
   });
 });
 
@@ -194,7 +217,8 @@ describe("AgentLoop — codeMode", () => {
     const description = tools[0]!.function.description;
     expect(description).toContain("read(path: string): Promise<string>;");
     expect(description).toContain("deployApp: Skill;");
-    expect(description).not.toContain("CompleteTask");
+    expect(description).not.toContain("CompleteTask(");
+    expect(description).toContain("CompleteTask is a separate function call");
     expect(provider.calls[0]!.messages[0]!.content).toContain("skills.<name>.load");
     await agent.stop();
   });
@@ -321,6 +345,35 @@ describe("AgentLoop — codeMode", () => {
     );
     await agent.sendSync("go").catch(() => {});
     expect(events.some((e) => e.type === "fatal")).toBe(true);
+  });
+
+  test("a tool registered during a run is callable in the same run", async () => {
+    const { agent } = agentWith(
+      [
+        { toolCalls: [tc("c1", "RunCode", { code: `const before = Object.keys(tools);\nawait tools.Install();\nreturn [before, await tools.Echo("late")];` })] },
+        { text: "done" },
+      ],
+      { tools: [] },
+    );
+    agent.addTool({
+      name: "Install",
+      description: "registers Echo",
+      arguments: [],
+      execute: async () => { agent.addTool(echoTool); return "installed"; },
+    });
+    await agent.sendSync("go");
+    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual([["Install"], "echo:late"]);
+    await agent.stop();
+  });
+
+  test("a native tool called from code says how to call it", async () => {
+    const { agent } = agentWith([
+      { toolCalls: [tc("c1", "RunCode", { code: `await CompleteTask({ summary: "x" });` })] },
+      { text: "done" },
+    ]);
+    await agent.sendSync("go");
+    expect(toolMessages(agent)[0]).toContain("CompleteTask is not part of the SDK — it is a separate function call");
+    await agent.stop();
   });
 
   test("CompleteTask still ends the turn; sdk() exposes the declarations", async () => {

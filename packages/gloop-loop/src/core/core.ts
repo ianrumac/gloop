@@ -1124,7 +1124,7 @@ function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: R
   const native = world.registry
     .toJsonTools()
     .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
-  return [codeToolJson(sdk, mode), ...native];
+  return [codeToolJson(sdk, mode, native.map((t) => t.function.name)), ...native];
 }
 
 /**

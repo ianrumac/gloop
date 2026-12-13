@@ -44,23 +44,27 @@ export function supportsTypeScript(): boolean {
 }
 
 function describeSyntaxError(err: unknown): string {
-  const errors = (err as { errors?: unknown[] })?.errors;
-  if (Array.isArray(errors) && errors.length > 0) {
-    return errors
-      .map((e) => {
-        const pos = (e as { position?: { line?: number; lineText?: string } }).position;
-        const message = (e as { message?: string }).message ?? String(e);
-        // Line 1 of the wrapped source is the function header.
-        const line = pos?.line !== undefined ? ` (line ${pos.line - 1}${pos.lineText ? `: ${pos.lineText.trim()}` : ""})` : "";
-        return `${message}${line}`;
-      })
-      .join("\n");
-  }
-  return err instanceof Error ? err.message : String(err);
+  // Bun reports one problem as a single message object, several as `errors`.
+  const nested = (err as { errors?: unknown[] })?.errors;
+  const errors = Array.isArray(nested) && nested.length > 0 ? nested : [err];
+  return errors
+    .map((e) => {
+      const pos = (e as { position?: { line?: number; lineText?: string } } | null)?.position;
+      const message = (e as { message?: string } | null)?.message ?? String(e);
+      // Line 1 of the wrapped source is the function header.
+      const line = pos?.line !== undefined
+        ? ` (line ${pos.line - 1}${pos.lineText ? `: ${pos.lineText.trim().slice(0, 120)}` : ""})`
+        : "";
+      const hint = /unterminated string/i.test(message)
+        ? " — a quoted string contains a raw line break; write the newline as \\n or use a template literal"
+        : "";
+      return `${message}${line}${hint}`;
+    })
+    .join("\n");
 }
 
-function compile(code: string, names: string[]): (...args: unknown[]) => Promise<unknown> {
-  const wrapped = `async function ${MAIN}() {\n${code}\n}`;
+function compileBody(body: string, names: string[]): (...args: unknown[]) => Promise<unknown> {
+  const wrapped = `async function ${MAIN}() {\n${body}\n}`;
   const ts = getTranspiler();
   let source = wrapped;
   if (ts) {
@@ -71,6 +75,63 @@ function compile(code: string, names: string[]): (...args: unknown[]) => Promise
     }
   }
   return new AsyncFunction(...names, `${source}\nreturn ${MAIN}();`);
+}
+
+/** Lines a trailing expression may span when looking for it. */
+const MAX_TAIL_LINES = 400;
+/** A line starting like this continues the previous one — never a statement of its own. */
+const CONTINUATION_RE = /^\s*(?:[+\-*/%.,?:&|^<>=]|\binstanceof\b|\bin\b)/;
+/** A line starting like this is only its own statement after a terminated line. */
+const AMBIGUOUS_START_RE = /^\s*[(\[`]/;
+const TERMINATED_RE = /[;{}]\s*$/;
+
+/**
+ * REPL behaviour: when the code ends in an expression statement, return its
+ * value — so `await fs.read(p)` on the last line, or a body wrapped in an
+ * un-returned `(async () => { … })()`, yields a result instead of nothing.
+ *
+ * Without a parser, this tries each line start (from the end) as the start
+ * of the final statement and keeps the first split where
+ * `…head; return (tail)` compiles.  Returns null when the code does not end
+ * in an expression (a declaration, a block, an explicit `return`, …).
+ */
+function compileReturningTail(code: string, names: string[]): ((...args: unknown[]) => Promise<unknown>) | null {
+  const lines = code.replace(/[\s;]+$/, "").split("\n");
+  const first = Math.max(0, lines.length - MAX_TAIL_LINES);
+  for (let i = lines.length - 1; i >= first; i--) {
+    const line = lines[i]!;
+    if (line.trim() === "" || CONTINUATION_RE.test(line)) continue;
+    if (i > 0 && AMBIGUOUS_START_RE.test(line)) {
+      let prev = i - 1;
+      while (prev > 0 && lines[prev]!.trim() === "") prev--;
+      if (lines[prev]!.trim() !== "" && !TERMINATED_RE.test(lines[prev]!)) continue;
+    }
+    const head = lines.slice(0, i).join("\n");
+    const tail = lines.slice(i).join("\n");
+    try {
+      return compileBody(`${head}\nreturn (\n${tail}\n);`, names);
+    } catch {
+      /* not a statement boundary, or not an expression — try further up */
+    }
+  }
+  return null;
+}
+
+function compile(code: string, names: string[]): (...args: unknown[]) => Promise<unknown> {
+  // Compile as written first, so a syntax error is reported against the code itself.
+  const plain = compileBody(code, names);
+  return compileReturningTail(code, names) ?? plain;
+}
+
+/**
+ * `globalThis` / `global` as the code sees them: the run's own globals
+ * first, the real global object behind them — so `globalThis.fs` is the SDK.
+ */
+function scopedGlobal(scope: Record<string, unknown>): object {
+  return new Proxy(scope, {
+    get: (target, prop) => (prop in target ? target[prop as string] : Reflect.get(globalThis, prop)),
+    has: (target, prop) => prop in target || prop in globalThis,
+  });
 }
 
 /** Render a value for the model: strings as they are, everything else as JSON where possible. */
@@ -132,6 +193,7 @@ export async function runCode(
 ): Promise<RunCodeResult> {
   const lines: string[] = [];
   const scope: Record<string, unknown> = { console: makeConsole(lines), ...globals };
+  scope.globalThis = scope.global = scopedGlobal(scope);
   const names = Object.keys(scope);
 
   let fn: (...args: unknown[]) => Promise<unknown>;
@@ -148,7 +210,7 @@ export async function runCode(
       ok: true,
       output: lines.length > 0
         ? lines.join("\n")
-        : "(no output — `return` a value or console.log to see results)",
+        : "(no output — the code returned nothing. `return` a value or console.log to see results)",
     };
   } catch (err) {
     lines.push(describeError(err));

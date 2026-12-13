@@ -340,6 +340,9 @@ function bind(methods: SdkMethod[], skills: Skill[], invoke: SdkInvoke): Record<
     (objects[m.object] ??= {})[m.method] = fn;
   }
 
+  // `tools` always exists, so a tool loaded mid-session has somewhere to appear.
+  objects[FALLBACK_OBJECT] ??= {};
+
   const globals: Record<string, unknown> = {};
   for (const [name, members] of Object.entries(objects)) {
     globals[name] = strictObject(name, members);

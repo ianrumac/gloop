@@ -72,11 +72,11 @@ export function codeModeSdk(tools: ToolDefinition[], skills: Skill[], mode: Reso
   });
 }
 
-function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode): string {
+function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[]): string {
   const lines = [
     "Run code against this session's SDK. This is how you use tools: write a short program that calls them, instead of one function call per tool.",
     "",
-    "- `code` is the body of an async function: `await` freely and `return` the result. You get back what it returns plus anything it console.logs — nothing else.",
+    "- `code` is the body of an async function — write statements directly, no wrapper function. `await` freely and `return` the result (a final expression is returned for you). You get back that value plus anything it console.logs — nothing else.",
     "- Do the work in code: loop, branch, call several tools, parse their output and feed it into the next call, all in one run. Return the distilled answer rather than raw dumps.",
     "- Tool methods resolve to the tool's output as a string and throw `ToolError` when the tool fails; use try/catch where a failure is expected.",
     "- Variables do not survive between runs; put what you need later on `state`.",
@@ -84,6 +84,10 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode): string {
       ? "- JavaScript or TypeScript (types are stripped). Everything below is a global — nothing to import."
       : "- Plain JavaScript. Everything below is a global — nothing to import.",
     "- Methods take the arguments as declared, or one object of named arguments.",
+    "- There is no `require`; if you need a module, `await import(\"node:path\")`.",
+    ...(native.length > 0
+      ? [`- ${native.join(", ")} ${native.length > 1 ? "are separate function calls" : "is a separate function call"}, not part of the SDK: call ${native.length > 1 ? "them" : "it"} as a tool next to ${mode.toolName}, never inside the code.`]
+      : []),
     ...(mode.guide ? ["", mode.guide.trim()] : []),
     "",
     "SDK:",
@@ -94,13 +98,16 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode): string {
   return lines.join("\n");
 }
 
-/** The code tool as a JSON function-calling definition (description carries the SDK). */
-export function codeToolJson(sdk: Sdk, mode: ResolvedCodeMode): JsonTool {
+/**
+ * The code tool as a JSON function-calling definition (description carries
+ * the SDK).  `native` names the tools offered next to it as function calls.
+ */
+export function codeToolJson(sdk: Sdk, mode: ResolvedCodeMode, native: string[] = []): JsonTool {
   return {
     type: "function",
     function: {
       name: mode.toolName,
-      description: describeCodeTool(sdk, mode),
+      description: describeCodeTool(sdk, mode, native),
       parameters: {
         type: "object",
         properties: {
@@ -132,6 +139,48 @@ export interface CodeToolHost {
 }
 
 /**
+ * The SDK globals, resolved against the host's CURRENT tools on every
+ * property access — a tool registered while the code runs (a reload) is
+ * callable in the same run.  The set of global names is fixed at the start;
+ * `tools` is always among them.
+ */
+function liveGlobals(host: CodeToolHost, mode: ResolvedCodeMode, invoke: SdkInvoke): Record<string, unknown> {
+  let cachedFor: ToolDefinition[] = [];
+  let cached: Record<string, unknown> | null = null;
+  const current = (): Record<string, unknown> => {
+    const tools = host.tools();
+    if (!cached || tools.length !== cachedFor.length || tools.some((t, i) => t !== cachedFor[i])) {
+      cachedFor = tools;
+      cached = codeModeSdk(tools, host.skills(), mode).bind(invoke);
+    }
+    return cached;
+  };
+
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(current())) {
+    if (typeof value !== "object" || value === null) {
+      out[name] = value;
+      continue;
+    }
+    const target = (): object => {
+      const now = current()[name];
+      if (typeof now !== "object" || now === null) throw new TypeError(`${name} is no longer available`);
+      return now;
+    };
+    out[name] = new Proxy({}, {
+      get: (_t, prop) => Reflect.get(target(), prop),
+      has: (_t, prop) => Reflect.has(target(), prop),
+      ownKeys: () => Reflect.ownKeys(target()),
+      getOwnPropertyDescriptor: (_t, prop) => {
+        const d = Reflect.getOwnPropertyDescriptor(target(), prop);
+        return d && { ...d, configurable: true };
+      },
+    });
+  }
+  return out;
+}
+
+/**
  * Run one snippet for a host: binds the SDK, serialises the tool calls the
  * code makes (so their start/done events nest cleanly even under
  * `Promise.all`), and waits for stragglers before returning.
@@ -144,7 +193,6 @@ export async function runCodeForHost(
   host: CodeToolHost,
   mode: ResolvedCodeMode,
 ): Promise<RunCodeResult> {
-  const sdk = codeModeSdk(host.tools(), host.skills(), mode);
   let closed = false;
   let escaped: { error: unknown } | null = null;
   let tail: Promise<unknown> = Promise.resolve();
@@ -164,7 +212,23 @@ export async function runCodeForHost(
     return next;
   };
 
-  const result = await runCode(code, { ...mode.globals, ...sdk.bind(invoke), state: host.state });
+  // A native tool called from code fails with a pointer instead of a bare ReferenceError.
+  const nativeStubs: Record<string, unknown> = {};
+  for (const name of mode.nativeTools) {
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) continue;
+    nativeStubs[name] = () => {
+      throw new TypeError(
+        `${name} is not part of the SDK — it is a separate function call. End this run, then call ${name} as a tool.`,
+      );
+    };
+  }
+
+  const result = await runCode(code, {
+    ...nativeStubs,
+    ...mode.globals,
+    ...liveGlobals(host, mode, invoke),
+    state: host.state,
+  });
   // Let calls the code did not await finish before the run is reported done.
   for (let seen: Promise<unknown> | null = null; seen !== tail; ) {
     seen = tail;
