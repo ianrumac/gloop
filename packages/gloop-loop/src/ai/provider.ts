@@ -92,9 +92,13 @@ export class OpenRouterProvider implements AIProvider {
       },
       { signal: controller.signal },
     ) as any;
-    // Errors surface through `textStream.next()`; this only keeps a request
-    // that is cancelled before anyone iterates from becoming unhandled.
-    streamPromise.catch(() => {});
+    // Errors surface through `textStream.next()`.  A request that fails is
+    // settled for good: finalize right away (unlinks the caller's signal and
+    // settles the side promises) even if nobody ever iterates or cancels —
+    // otherwise the listener stays on a long-lived signal forever.  This
+    // also keeps a request cancelled before anyone iterates from becoming
+    // an unhandled rejection.
+    streamPromise.catch(() => finalize());
 
     // Accumulate tool call deltas across chunks
     const toolCallAcc = new Map<number, { id: string; name: string; arguments: string }>();

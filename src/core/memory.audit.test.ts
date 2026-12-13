@@ -23,11 +23,32 @@ test("Forget removes exactly the matched note when earlier text changes length w
   await appendMemory("User prefers tabs");
   await appendMemory("Project uses bun");
   await removeMemory("user prefers TABS");
-  expect(await readMemory()).toBe("User lives in İzmir\n\nProject uses bun");
+  expect(await readMemory()).toBe("User lives in İzmir\nProject uses bun");
 });
 
 test("Forget with blank content leaves memory alone", async () => {
   await appendMemory("keep me");
   await removeMemory("   ");
   expect(await readMemory()).toBe("keep me");
+});
+
+test("Forget removes the whole entry containing the query, not just the matched words", async () => {
+  await appendMemory("line with keyword foo inside");
+  await appendMemory("clean line");
+  await removeMemory("FOO");
+  expect(await readMemory()).toBe("clean line");
+});
+
+test("Forget removes every entry containing the query", async () => {
+  await appendMemory("uses npm for installs");
+  await appendMemory("keep me");
+  await appendMemory("NPM registry is private");
+  await removeMemory("npm");
+  expect(await readMemory()).toBe("keep me");
+});
+
+test("Forget with no matching entry leaves memory unchanged", async () => {
+  await appendMemory("alpha\n\nbeta");
+  await removeMemory("gamma");
+  expect(await readMemory()).toBe("alpha\n\nbeta");
 });

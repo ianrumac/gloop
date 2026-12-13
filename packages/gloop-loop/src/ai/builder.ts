@@ -57,6 +57,16 @@ export class AIBuilder {
     return this;
   }
 
+  frequencyPenalty(value: Lazy<number>): this {
+    this.config.frequencyPenalty = value;
+    return this;
+  }
+
+  presencePenalty(value: Lazy<number>): this {
+    this.config.presencePenalty = value;
+    return this;
+  }
+
   stop(value: Lazy<string[]>): this {
     this.config.stop = value;
     return this;

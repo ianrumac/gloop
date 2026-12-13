@@ -38,7 +38,6 @@ Guidelines:
 - Delete old ReadFile/Bash tool results that have been superseded
 - Delete back-and-forth that led to a conclusion (keep the conclusion)
 - Keep memory operations (remember/forget) and their results
-- Keep the system message (#0) always
 - When in doubt, keep the message
 - Be aggressive with large tool outputs that are no longer relevant
 - ALWAYS call Summarize before CompleteTask — the summary preserves important context from deleted messages
@@ -55,7 +54,8 @@ export interface LlmContextStrategyOptions {
 /**
  * The default strategy: a forked agent reviews a numbered index of the
  * context, marks stale messages for deletion and writes a summary of what
- * it removed.  The summary comes back as a new node right after the first.
+ * it removed.  The summary comes back as a new node where the first deleted
+ * message was (leading system messages, if any, are never deleted).
  */
 export function llmContextStrategy(options: LlmContextStrategyOptions = {}): ContextStrategy {
   return (graph, ctx) => pruneWithFork(graph, ctx, options);
@@ -79,6 +79,15 @@ async function pruneWithFork(
     })
     .join("\n");
 
+  // Leading system messages (only present when the history carries its own
+  // system prompt — an AIConversation keeps that outside the history) are
+  // never deletable.  Otherwise #0 is just the first user message.
+  let protectedHead = 0;
+  while (protectedHead < history.length && history[protectedHead]!.role === "system") protectedHead++;
+  const protectNote = protectedHead > 0
+    ? `\n\nMessages #0${protectedHead > 1 ? `-#${protectedHead - 1}` : ""} are system messages and cannot be deleted.`
+    : "";
+
   // Shared mutable state the tools write into.
   const toDelete: number[] = [];
   let condensedSummary = "";
@@ -98,15 +107,11 @@ async function pruneWithFork(
     },
     {
       name: "DeleteMessages",
-      description: "Mark messages for deletion by index (comma-separated)",
-      arguments: [{ name: "indexes", description: "Comma-separated message indexes to delete" }],
+      description: "Mark messages for deletion by index: a comma-separated list of indexes and inclusive ranges, e.g. \"3, 5-9, 12\"",
+      arguments: [{ name: "indexes", description: "Comma-separated message indexes and/or inclusive ranges (e.g. \"3, 5-9\")" }],
       execute: async (args) => {
-        const idxs = (args.indexes ?? "")
-          .split(",")
-          .map((s) => parseInt(s.trim()))
-          .filter((n) => !isNaN(n));
-        // Don't allow deleting the system message (#0).
-        const safe = idxs.filter((i) => i > 0 && i < history.length);
+        const idxs = parseIndexes(args.indexes ?? "", history.length);
+        const safe = idxs.filter((i) => i >= protectedHead);
         toDelete.push(...safe);
         return `Marked ${safe.length} messages for deletion: [${safe.join(", ")}]`;
       },
@@ -148,7 +153,7 @@ async function pruneWithFork(
 
   // Drive a single turn and wait for completion.
   await forkAgent.sendSync(
-    `Instructions: ${instructions}${sizeNote(ctx)}\n\nMessage index:\n${index}`,
+    `Instructions: ${instructions}${sizeNote(ctx)}${protectNote}\n\nMessage index:\n${index}`,
   );
   await forkAgent.stop();
 
@@ -159,14 +164,35 @@ async function pruneWithFork(
 
   const kept = graph.nodes.filter((_, i) => !deleteSet.has(i));
 
-  // Inject condensed summary as a user message right after the system prompt.
+  // Inject the condensed summary where the (first) deleted messages were —
+  // after the protected system messages and anything kept before them.
   if (condensedSummary) {
-    kept.splice(1, 0, contextNode({
+    // Every node before the first deleted one is kept, so its index holds.
+    const first = Math.min(...deleteSet);
+    kept.splice(first, 0, contextNode({
       role: "user",
       content: `[This is a summary of conversation history up to this point]\n\n${condensedSummary}`,
     }));
   }
   return contextGraph(graph.agent, kept);
+}
+
+/**
+ * Parse "3, 5-9, 12" into indexes within [0, length).  Ranges are inclusive
+ * and may be written backwards ("9-5"); out-of-range values are dropped.
+ */
+export function parseIndexes(spec: string, length: number): number[] {
+  const out = new Set<number>();
+  for (const part of spec.split(",")) {
+    const m = part.trim().replace(/^#/, "").match(/^(\d+)\s*(?:(?:-|\.\.|–)\s*#?(\d+))?$/);
+    if (!m) continue;
+    const a = Number(m[1]);
+    const b = m[2] !== undefined ? Number(m[2]) : a;
+    const lo = Math.max(0, Math.min(a, b));
+    const hi = Math.min(length - 1, Math.max(a, b));
+    for (let i = lo; i <= hi; i++) out.add(i);
+  }
+  return [...out].sort((x, y) => x - y);
 }
 
 /** The current size and the target, when an automatic run was given one. */

@@ -4,6 +4,7 @@ import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
 import type { AgentLoop, AgentEvent } from "../src/core/core.ts";
 import { formatUsageLine, type UsageView } from "../src/core/ui.ts";
+import { rebootResumeMessage } from "../src/core/session.ts";
 import ToolExecution from "./ToolExecution.tsx";
 import type { ToolStatus } from "./ToolExecution.tsx";
 import ConfirmDialog from "./ConfirmDialog.tsx";
@@ -355,9 +356,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
   useEffect(() => {
     if (rebootReason && !didResume.current) {
       didResume.current = true;
-      handleSubmit(
-        `[System: Rebooted successfully. Reason: ${rebootReason}. Fresh code is now loaded. Continue where you left off.]`,
-      );
+      handleSubmit(rebootResumeMessage(rebootReason));
     }
   }, [rebootReason, handleSubmit]);
 

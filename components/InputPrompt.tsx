@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 
 interface Props {
@@ -8,7 +8,16 @@ interface Props {
 }
 
 export default function InputPrompt({ onSubmit, onEscape, isActive = true }: Props) {
-  const [value, setValue] = useState("");
+  const [value, setValueState] = useState("");
+  // The handler below is re-bound only on render, so separate input events
+  // that arrive back to back (fast typing, a paste followed by Enter) would
+  // all see the same stale `value`.  Keep the live text in a ref, updated
+  // synchronously on every keystroke, and render from state.
+  const valueRef = useRef("");
+  const setValue = (next: string | ((v: string) => string)) => {
+    valueRef.current = typeof next === "function" ? next(valueRef.current) : next;
+    setValueState(valueRef.current);
+  };
 
   useInput((input, key) => {
     if (key.escape) {
@@ -17,7 +26,7 @@ export default function InputPrompt({ onSubmit, onEscape, isActive = true }: Pro
     }
 
     if (key.return) {
-      const trimmed = value.trim();
+      const trimmed = valueRef.current.trim();
       if (!trimmed) return;
       setValue("");
       onSubmit(trimmed);

@@ -17,6 +17,11 @@ const DEFAULT_TIMEOUT = 120_000; // 2 minutes
 const MAX_BUFFER = 10 * 1024 * 1024;
 // setTimeout fires at once (after a warning) for delays past 2^31-1 ms.
 const MAX_TIMER_MS = 2 ** 31 - 1;
+// After the shell exits, how long to wait for the pipes to drain.  A child it
+// backgrounded (`server &`) inherits the pipes and keeps them open, so
+// 'close' may never come; the shell's own output is at most a pipe buffer
+// behind, which drains in far less than this.
+const EXIT_GRACE_MS = 150;
 
 export function createNodeIO(): BuiltinIO {
   return {
@@ -54,11 +59,21 @@ export function createNodeIO(): BuiltinIO {
         });
         let stdout = "", stderr = "", note = "";
         let settled = false;
+        let grace: ReturnType<typeof setTimeout> | undefined;
         const finish = (exitCode: number, timedOut = false) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          clearTimeout(grace);
           signal?.removeEventListener("abort", onAbort);
+          // A backgrounded child may still hold the pipes: stop collecting,
+          // keep draining (so its writes don't block or SIGPIPE it) and let
+          // the pipes stop holding the event loop open.
+          for (const s of [proc.stdout, proc.stderr]) {
+            s?.removeAllListeners("data");
+            s?.resume();
+            (s as { unref?: () => void } | null)?.unref?.();
+          }
           resolve({ stdout, stderr: stderr + note, exitCode, timedOut });
         };
         const killTree = () => {
@@ -88,8 +103,17 @@ export function createNodeIO(): BuiltinIO {
           note = `${stderr ? "\n" : ""}${err.message}`;
           finish(127);
         });
-        proc.on("close", (code, sig) => {
-          finish(code ?? (sig ? 128 + (osConstants.signals[sig] ?? 0) : 1));
+        const exitCode = (code: number | null, sig: NodeJS.Signals | null) =>
+          code ?? (sig ? 128 + (osConstants.signals[sig] ?? 0) : 1);
+        // 'close' (process exited and pipes drained) is the normal end.  But
+        // if the shell exits while something it backgrounded still holds
+        // the pipes, 'close' waits for that child — resolve on the shell's
+        // own 'exit' after a short grace period instead, without killing
+        // the background process.
+        proc.on("close", (code, sig) => finish(exitCode(code, sig)));
+        proc.on("exit", (code, sig) => {
+          if (settled) return;
+          grace = setTimeout(() => finish(exitCode(code, sig)), EXIT_GRACE_MS);
         });
         const timer = setTimeout(() => {
           killTree();

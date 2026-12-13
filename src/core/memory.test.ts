@@ -115,14 +115,13 @@ describe("memory file operations", () => {
     expect(content).not.toContain("DARK");
   });
 
-  test("removeMemory — line-based fallback", async () => {
+  test("removeMemory — removes the whole line containing a partial match", async () => {
     await appendMemory("line with keyword foo inside");
     await appendMemory("clean line");
 
     await removeMemory("foo");
-    const content = await readMemory();
-    expect(content).not.toContain("foo");
-    expect(content).toContain("clean line");
+    // The entire entry goes, not just "foo" (no "line with keyword  inside").
+    expect(await readMemory()).toBe("clean line");
   });
 
   test("removeMemory does nothing when memory is empty", async () => {
