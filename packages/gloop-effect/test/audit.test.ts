@@ -271,3 +271,72 @@ describe("jsonToolCallsToToolCalls", () => {
     expect(call!.args).toEqual({ obj: '{"a":1}', list: '["x","y"]' })
   })
 })
+
+// The loop takes a message off the inbox, then (a few steps later) records
+// the turn's fiber.  Right after `send`, the inbox already reads empty but no
+// turn is recorded yet — interrupt/awaitIdle must not be fooled by that gap.
+describe("audit — the gap between dequeue and turn start", () => {
+  const slow = StubProviderLayer([
+    { chunks: ["a", "b", "c", "d", "e"], chunkDelayMillis: 40 },
+  ])
+
+  it("interrupt() right after send() interrupts that message's turn", async () => {
+    const tags = await runTest(
+      Effect.gen(function* () {
+        const agent = yield* Agent.make({ model: "stub" })
+        yield* Effect.sleep("20 millis") // loop parked on the empty inbox
+        const seen = yield* Effect.fork(
+          Stream.runCollect(
+            agent.events.pipe(Stream.takeUntil((e) => e._tag === "TurnEnd")),
+          ),
+        )
+        yield* Effect.sleep("10 millis") // subscription live
+        yield* agent.send("slow")
+        yield* agent.interrupt
+        const r = yield* within(Fiber.join(seen), 1000)
+        return Option.isSome(r) ? [...r.value].map((e) => e._tag) : ["timeout"]
+      }),
+      slow,
+    )
+    expect(tags).toContain("TurnStart")
+    expect(tags).toContain("Interrupted")
+  })
+
+  it("interrupt() on an idle agent does not carry over to a later message", async () => {
+    const r = await runTest(
+      Effect.gen(function* () {
+        const agent = yield* Agent.make({ model: "stub" })
+        yield* Effect.sleep("20 millis")
+        yield* agent.interrupt
+        yield* Effect.sleep("10 millis")
+        return yield* within(Effect.either(agent.sendSync("later")), 1000)
+      }),
+    )
+    expect(Option.isSome(r) && Either.isRight(r.value)).toBe(true)
+  })
+
+  it("awaitIdle() right after send() waits for that message's turn", async () => {
+    const r = await runTest(
+      Effect.gen(function* () {
+        const agent = yield* Agent.make({ model: "stub" })
+        yield* Effect.sleep("20 millis")
+        const ends: string[] = []
+        const sub = yield* Effect.fork(
+          Stream.runForEach(agent.eventsOf("TurnEnd"), (e) =>
+            Effect.sync(() => ends.push(e._tag)),
+          ),
+        )
+        yield* Effect.sleep("10 millis")
+        yield* agent.send("slow")
+        // Directly, with no yield in between: a timeout wrapper would give
+        // the loop a scheduler tick and hide the gap.
+        yield* agent.awaitIdle
+        const turnsEnded = ends.length
+        yield* Fiber.interrupt(sub)
+        return turnsEnded
+      }),
+      slow,
+    )
+    expect(r).toBe(1)
+  })
+})
