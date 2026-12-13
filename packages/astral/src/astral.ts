@@ -2,29 +2,39 @@
  * Astral: one agent, one conversation, rendered as a Hypen app that the
  * agent can rewrite.
  *
- *   gloop-loop AgentLoop  ──events──▶  Store  ──mirrors──▶  Hypen sessions
- *        ▲                                                       │ patches
- *        └──────────── send / emit actions ◀──── any Hypen client (web, native)
+ *   main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen sessions
+ *     │   ▲                                                    │ patches
+ *     │   └────────── send / emit actions ◀──── any Hypen client (web, native)
+ *     └─ ui.render(name, brief, data) ──▶ render agent ──▶ .astral/ui/*.hypen
  */
 
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { HypenApp } from "@hypen-space/core";
 import { RemoteServer } from "@hypen-space/server";
-import { AgentLoop, type AIProvider, type ToolDefinition } from "@hypen-space/gloop-loop";
+import {
+  AgentLoop, createJsonlEventStore, isEphemeralEvent,
+  type AIProvider, type AgentLoopOptions, type ToolDefinition,
+} from "@hypen-space/gloop-loop";
 import { Store, setPath, type AstralState } from "./store.js";
 import { Workspace } from "./workspace.js";
+import { Renderer } from "./renderer.js";
 import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
-import { systemPrompt } from "./prompt.js";
+import { mainPrompt, UI_GUIDE } from "./prompt.js";
 
 export interface AstralOptions {
   projectDir: string;
   provider: AIProvider;
   model: string;
+  /** Provider for the render agent.  Default: the main provider (and the same model). */
+  renderProvider?: AIProvider;
   port?: number;
   hostname?: string;
   title?: string;
   /** Replace the project's shell with the stock one. */
   resetShell?: boolean;
+  /** Continue a conversation: `true` for the most recent, or its id. */
+  resume?: boolean | string;
 }
 
 export interface Astral {
@@ -32,8 +42,10 @@ export interface Astral {
   workspace: Workspace;
   agent: AgentLoop;
   server: RemoteServer;
-  /** The canvas tools given to the agent. */
+  /** The canvas tools given to the agent (`ui.*` in code mode). */
   tools: ToolDefinition[];
+  /** This conversation's id; its log and transcript are in `.astral/conversations/<id>`. */
+  conversation: string;
   port: number;
   /** Send a user message, as the chat box does. */
   send(text: string): void;
@@ -48,35 +60,89 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   const workspace = new Workspace(projectDir, SEED_DIR);
   workspace.init({ resetShell: options.resetShell });
 
+  // ── Conversation ─────────────────────────────────────────────────────
+  // Apps are cached per project (.astral/ui/apps); what a conversation said
+  // and showed is kept per conversation, so it can be picked up again.
+  const conversationsDir = resolve(projectDir, ".astral", "conversations");
+  const latestFile = join(conversationsDir, "latest");
+  let conversation = new Date().toISOString().replace(/[:.]/g, "-");
+  let resuming = false;
+  if (options.resume) {
+    const wanted = options.resume === true
+      ? (existsSync(latestFile) ? readFileSync(latestFile, "utf8").trim() : "")
+      : options.resume;
+    if (wanted && existsSync(join(conversationsDir, wanted, "log.jsonl"))) {
+      conversation = wanted;
+      resuming = true;
+    } else if (options.resume !== true) {
+      throw new Error(`No conversation "${options.resume}" in ${conversationsDir}`);
+    }
+  }
+  const conversationDir = join(conversationsDir, conversation);
+  mkdirSync(conversationDir, { recursive: true });
+  writeFileSync(latestFile, conversation + "\n");
+  const transcriptFile = join(conversationDir, "ui.json");
+
   const store = new Store(options.title ?? "Astral");
+  const saveTranscript = () => {
+    const { messages, pinned } = store.state;
+    writeFileSync(transcriptFile, JSON.stringify({ messages, pinned }, null, 2) + "\n");
+  };
+
   let server!: RemoteServer;
+  const renderer = new Renderer({
+    provider: options.renderProvider ?? options.provider,
+    model: options.model,
+    onStatus: (status) => store.mutate((s) => { s.status = status; }),
+  });
   const host: CanvasHost = {
     store,
     workspace,
+    renderer,
     reload: async () => {
       await server.reload();
       claimScopes();
     },
   };
   syncApps(host);
+  if (resuming && existsSync(transcriptFile)) {
+    try {
+      store.load(JSON.parse(readFileSync(transcriptFile, "utf8")));
+      syncApps(host);
+    } catch {
+      // An unreadable transcript only costs the scrollback; the agent's log is separate.
+    }
+  }
 
   // ── Agent ────────────────────────────────────────────────────────────
-  const agent = new AgentLoop({
+  // Code mode: the agent writes programs against an SDK, so it can fetch
+  // data and hand it to `ui.render` in one run without reading it itself.
+  const agentOptions: AgentLoopOptions = {
     provider: options.provider,
     model: options.model,
-    system: systemPrompt({ projectDir, uiDir: workspace.uiDir }),
+    system: mainPrompt({ projectDir }),
+    codeMode: { guide: UI_GUIDE },
     confirm: async () => true,
-  });
+    store: createJsonlEventStore(join(conversationDir, "log.jsonl"), { filter: (e) => !isEphemeralEvent(e) }),
+  };
+  const agent = resuming ? await AgentLoop.resume(agentOptions) : new AgentLoop(agentOptions);
   const tools = canvasTools(host);
   for (const tool of tools) agent.addTool(tool);
+  const sdkNames = new Map(tools.map((t) => [t.name, t.sdk ?? t.name]));
 
   // The assistant message currently being streamed into, if any.
   let streaming: { id: string; text: string } | null = null;
-  const toolLines = new Map<string, { id: string; label: string }>();
+  // Tool calls in flight.  A call that starts inside another (a ui.* call
+  // made by a code run) is nested: it gets its own line, but a failure is
+  // reported once, by the run that contains it.
+  const toolLines = new Map<string, { id: string; label: string; nested: boolean }>();
 
   agent
     .on("busy", () => store.mutate((s) => { s.busy = true; s.status = "thinking…"; }))
-    .on("idle", () => store.mutate((s) => { s.busy = false; s.status = "ready"; }))
+    .on("idle", () => {
+      store.mutate((s) => { s.busy = false; s.status = "ready"; });
+      saveTranscript();
+    })
     .on("stream_chunk", (e) => {
       if (!streaming) streaming = { id: store.push("assistant", "").id, text: "" };
       streaming.text += e.text;
@@ -85,21 +151,27 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     .on("stream_done", () => { streaming = null; })
     .on("tool_start", (e) => {
       streaming = null;
-      const preview = e.preview.length > 72 ? `${e.preview.slice(0, 72)}…` : e.preview;
-      const label = `${e.name}(${preview})`;
-      toolLines.set(e.id, { id: store.push("tool", `→ ${label}`).id, label });
-      store.mutate((s) => { s.status = `running ${e.name}…`; });
+      const nested = toolLines.size > 0;
+      const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+      const preview = e.preview.replace(/\s+/g, " ");
+      // A code run is shown by its code; a call it makes, by its SDK name.
+      const label = e.name === "RunCode"
+        ? `run  ${short(e.args?.code?.replace(/\s+/g, " ") ?? preview, 84)}`
+        : `${nested ? "  " : ""}${sdkNames.get(e.name) ?? e.name}(${short(preview, 64)})`;
+      toolLines.set(e.id, { id: store.push("tool", `→ ${label}`).id, label, nested });
+      if (nested) store.mutate((s) => { s.status = `running ${e.name}…`; });
     })
     .on("tool_done", (e) => {
       const line = toolLines.get(e.id);
       toolLines.delete(e.id);
       if (line) store.setText(line.id, `${e.ok ? "✓" : "✗"} ${line.label}`);
-      if (!e.ok) store.push("error", e.output.slice(0, 600));
+      if (!e.ok && !line?.nested) store.push("error", e.output.slice(0, 600));
+      if (toolLines.size > 0) store.mutate((s) => { s.status = "thinking…"; });
     })
     .on("llm_error", (e) => { store.push("error", e.error.message); })
     .on("error", (e) => { store.push("error", e.error.message); })
     .on("fatal", (e) => { store.push("error", e.error.message); })
-    .on("interrupted", () => { streaming = null; store.push("tool", "interrupted"); });
+    .on("interrupted", () => { streaming = null; toolLines.clear(); store.push("tool", "interrupted"); });
 
   const send = (text: string) => {
     const trimmed = text.trim();
@@ -187,10 +259,11 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   await server.listen();
 
   return {
-    store, workspace, agent, server, tools, port, send,
+    store, workspace, agent, server, tools, conversation, port, send,
     stop: async () => {
       server.stop();
       await agent.stop();
+      saveTranscript();
     },
   };
 }

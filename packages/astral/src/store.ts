@@ -53,6 +53,19 @@ export class Store {
     return `${prefix}${this.nextId++}`;
   }
 
+  /** Adopt a saved conversation's transcript (on resume). */
+  load(saved: { messages?: Message[]; pinned?: AstralState["pinned"] }): void {
+    const messages = saved.messages ?? [];
+    for (const m of messages) {
+      const n = Number(/^m(\d+)$/.exec(m.id)?.[1] ?? 0);
+      if (n >= this.nextId) this.nextId = n + 1;
+    }
+    this.mutate((s) => {
+      s.messages = structuredClone(messages);
+      s.pinned = structuredClone(saved.pinned ?? []);
+    });
+  }
+
   /** Apply one change to the canonical state and every live session. */
   mutate(fn: (state: AstralState) => void): void {
     fn(this.state);

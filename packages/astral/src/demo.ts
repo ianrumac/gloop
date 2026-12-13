@@ -1,7 +1,8 @@
 /**
  * A canned provider for `astral --demo`: no API key, no model.  It answers
- * "show me a tree of the experiments" the way a real model would — with a
- * RenderApp tool call — so the whole canvas path can be seen and tested.
+ * "show me a tree of the experiments" the way real models would — the main
+ * agent with a code run that calls `ui.render`, the render agent with Hypen
+ * source — so the whole canvas path can be seen and tested.
  */
 
 import type { AIProvider, AIRequestConfig, AIResponse, StreamResult, JsonToolCall } from "@hypen-space/gloop-loop";
@@ -67,38 +68,75 @@ function call(name: string, args: Record<string, string>): JsonToolCall {
   return { id: `demo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, type: "function", function: { name, arguments: JSON.stringify(args) } };
 }
 
+type Reply = { text: string; toolCalls: JsonToolCall[] };
+const say = (text: string): Reply => ({ text, toolCalls: [] });
+const run = (code: string): Reply => ({ text: "", toolCalls: [call("RunCode", { code })] });
+
+export const EXPERIMENT_BRIEF =
+  "Tree of the running experiments: one row per run, drawn with its branch prefix, a status dot, name, latest metric and status. " +
+  "Clicking a row selects it. A Refresh button emits 'refresh' and an Explain button emits 'explain' with the selected id.";
+
+/**
+ * Plays both agents.  Which one is being asked is read off the tools on
+ * offer: the render agent is the one holding `Save`.
+ */
 export class DemoProvider implements AIProvider {
   readonly name = "astral-demo";
   private ticks = 0;
 
-  private respond(config: AIRequestConfig): { text: string; toolCalls: JsonToolCall[] } {
+  private respond(config: AIRequestConfig): Reply {
     const last = config.messages[config.messages.length - 1];
-    if (!last) return { text: "", toolCalls: [] };
-    if (last.role === "tool") {
-      if (last.content.startsWith("Error")) return { text: `That failed: ${last.content}`, toolCalls: [] };
-      if (last.content.startsWith("Updated data")) return { text: "Refreshed.", toolCalls: [] };
-      return { text: "Done — it's live above. Click a row to select it, or pin it to keep it beside the chat.", toolCalls: [] };
+    if (!last) return say("");
+    const isRenderAgent = (config.tools ?? []).some((t) => t.function.name === "Save");
+    return isRenderAgent ? this.renderAgent(last.role, last.content) : this.mainAgent(last.role, last.content);
+  }
+
+  /** The main agent: writes code against the ui SDK, never UI source. */
+  private mainAgent(role: string, content: string): Reply {
+    if (role === "tool") {
+      if (/error/i.test(content.slice(0, 200))) return say(`That failed: ${content.slice(0, 300)}`);
+      if (content.includes("Updated data")) return say("Refreshed.");
+      if (content.includes("Reshaped") || content.includes('"part"') || content.includes("Shell reset")) return say("Done — the chat itself just changed.");
+      return say("Done — it's live above. Click a row to select it, or pin it to keep it beside the chat.");
     }
-    const text = last.content.toLowerCase();
+    const text = content.toLowerCase();
     if (text.startsWith("[ui event]")) {
       if (text.includes('"refresh"')) {
         this.ticks += 1;
-        return { text: "", toolCalls: [call("SetAppData", { name: "ExperimentTree", data: JSON.stringify(experimentData(this.ticks)) })] };
+        return run(`return await ui.setData("ExperimentTree", ${JSON.stringify(experimentData(this.ticks))});`);
       }
-      return { text: "lr=3e-4 is the only branch of the sweep still improving; lr=1e-3 diverged in the first epoch.", toolCalls: [] };
+      return say("lr=3e-4 is the only branch of the sweep still improving; lr=1e-3 diverged in the first epoch.");
+    }
+    if (/reset/.test(text)) return run("return await ui.resetShell();");
+    if (/bubble|chat box|message/.test(text)) {
+      return run(`return await ui.reshape("Message", ${JSON.stringify(content)});`);
     }
     if (/experiment|tree|runs/.test(text)) {
-      return {
-        text: "",
-        toolCalls: [call("RenderApp", {
-          name: "ExperimentTree",
-          source: EXPERIMENT_TREE_SOURCE,
-          data: JSON.stringify(experimentData(this.ticks)),
-          description: "Tree of running experiments with status and latest metric",
-        })],
-      };
+      // A real agent would read these from the project; the demo has them inline.
+      return run(
+        `const data = ${JSON.stringify(experimentData(this.ticks))};\n` +
+        `const cached = (await ui.list()).find((a) => a.name === "ExperimentTree");\n` +
+        `if (cached) { await ui.setData("ExperimentTree", data); return await ui.show("ExperimentTree"); }\n` +
+        `return await ui.render("ExperimentTree", ${JSON.stringify(EXPERIMENT_BRIEF)}, data);`,
+      );
     }
-    return { text: 'This is demo mode (no model attached). Try: "show me a tree of all the experiments we are running".', toolCalls: [] };
+    return say('This is demo mode (no model attached). Try: "show me a tree of all the experiments we are running", then "make my chat bubbles green".');
+  }
+
+  /** The render agent: turns a job into Hypen source and saves it. */
+  private renderAgent(role: string, content: string): Reply {
+    if (role === "tool") {
+      return say(content.startsWith("Saved") ? "Built it as asked." : "I could not produce source that saves.");
+    }
+    if (content.startsWith('Build the app "ExperimentTree"')) {
+      return { text: "", toolCalls: [call("Save", { source: EXPERIMENT_TREE_SOURCE })] };
+    }
+    const shell = /Current source of Message\.hypen:\n([\s\S]*?)\n\nThe other parts/.exec(content);
+    if (shell) {
+      const green = shell[1]!.replace('.backgroundColor("#312e81").borderRadius(14)', '.backgroundColor("#065f46").borderRadius(4)');
+      return { text: "", toolCalls: [call("Save", { source: green })] };
+    }
+    return say("The demo render agent only knows the experiment tree and the message bubbles.");
   }
 
   async complete(config: AIRequestConfig): Promise<AIResponse> {

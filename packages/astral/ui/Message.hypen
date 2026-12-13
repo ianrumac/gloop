@@ -1,0 +1,35 @@
+// One entry of the conversation. Mounted inside the shell's ForEach, so
+// @item is the message: { id, kind: "user" | "assistant" | "tool" | "error" | "app", text, app }.
+// AppHost() mounts the saved app named by @item.app.
+When(@item.kind) {
+  Case("user") {
+    Row {
+      Text("@{item.text}").color("#f3f4f6").fontSize(14).lineHeight(1.5).whiteSpace("pre-wrap")
+    }
+      .alignSelf("flex-end").maxWidth("80%").padding(10).paddingLeft(14).paddingRight(14)
+      .backgroundColor("#312e81").borderRadius(14)
+  }
+  Case("assistant") {
+    Text("@{item.text}").color("#d1d5db").fontSize(14).lineHeight(1.6).whiteSpace("pre-wrap").maxWidth("90%")
+  }
+  Case("tool") {
+    Text("@{item.text}").color("#6b7280").fontSize(12).fontFamily("ui-monospace, monospace")
+  }
+  Case("error") {
+    Text("@{item.text}").color("#f87171").fontSize(13).whiteSpace("pre-wrap")
+  }
+  Case("app") {
+    Column {
+      Row {
+        Text("@{item.app}").fontSize(11).fontWeight(600).color("#a78bfa").letterSpacing(0.5)
+        Spacer()
+        Button { Text("pin →").fontSize(11).color("#9ca3af") }
+          .onClick(@actions.openApp, name: @item.app)
+          .backgroundColor("transparent").border("none").cursor("pointer")
+      }.alignItems("center")
+      AppHost()
+    }
+      .gap(10).padding(14).backgroundColor("#12151d")
+      .border("1px solid #262b38").borderRadius(12)
+  }
+}

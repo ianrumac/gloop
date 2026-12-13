@@ -4,10 +4,13 @@
  * It holds the shell (`App.hypen`, seeded from this package and then owned
  * by the project) and every app the agent has saved:
  *
- *   .astral/ui/App.hypen            the shell — the chat itself
+ *   .astral/ui/App.hypen            the shell: layout of the window
+ *   .astral/ui/Message.hypen        the shell: one conversation entry
+ *   .astral/ui/Composer.hypen       the shell: the input row
  *   .astral/ui/AppHost.hypen        generated: mounts an app by name
- *   .astral/ui/apps/<Name>.hypen    a saved app
- *   .astral/ui/apps/<Name>.json     its data and description
+ *   .astral/ui/apps/<Name>.hypen    a saved app — the project's component cache
+ *   .astral/ui/apps/<Name>.json     its data, description, brief and data shape
+ *   .astral/backup/<Part>.hypen     the shell part as it was before the last edit
  *
  * Hypen resolves component names statically, so "mount whichever app this
  * message names" is a generated `When` with one `Case` per saved app.
@@ -21,11 +24,31 @@ export interface SavedApp {
   name: string;
   description: string;
   data: unknown;
+  /** What the app was asked to show — the request the renderer worked from. */
+  brief?: string;
 }
+
+/** The files that make up the shell, each replaceable on its own. */
+export const SHELL_PARTS = ["App", "Message", "Composer"] as const;
+export type ShellPart = (typeof SHELL_PARTS)[number];
+
+export function isShellPart(name: string): name is ShellPart {
+  return (SHELL_PARTS as readonly string[]).includes(name);
+}
+
+/**
+ * What the shell must keep for the user to be able to talk to the agent,
+ * wherever among its parts it lives.
+ */
+const SHELL_CONTRACT: { needle: RegExp; missing: string }[] = [
+  { needle: /\.bind\(\s*@state\.input\s*\)/, missing: "an input bound with .bind(@state.input)" },
+  { needle: /@actions\.send\b/, missing: "a control that fires @actions.send" },
+  { needle: /@state\.messages\b/, missing: "the conversation (@state.messages)" },
+];
 
 /** Names an app may not take: they would shadow the shell or a built-in. */
 const RESERVED = new Set([
-  "app", "apphost", "column", "row", "box", "container", "center", "stack", "grid", "list", "spacer",
+  "app", "apphost", "message", "composer", "column", "row", "box", "container", "center", "stack", "grid", "list", "spacer",
   "divider", "text", "heading", "paragraph", "image", "icon", "button", "input", "textarea", "checkbox",
   "switch", "select", "slider", "link", "card", "badge", "avatar", "spinner", "progressbar", "chart",
   "line", "area", "bars", "points", "axis", "rule", "marker", "path", "video", "audio", "router", "route",
@@ -53,9 +76,9 @@ export class Workspace {
   /** Create the workspace on first run; never overwrites a project's shell. */
   init(options: { resetShell?: boolean } = {}): void {
     mkdirSync(this.appsDir, { recursive: true });
-    const shell = join(this.uiDir, "App.hypen");
-    if (!existsSync(shell) || options.resetShell) {
-      copyFileSync(join(this.seedDir, "App.hypen"), shell);
+    for (const part of SHELL_PARTS) {
+      const file = this.shellFile(part);
+      if (!existsSync(file) || options.resetShell) copyFileSync(join(this.seedDir, `${part}.hypen`), file);
     }
     this.writeAppHost();
   }
@@ -72,13 +95,13 @@ export class Workspace {
 
   read(name: string): SavedApp | null {
     if (!existsSync(join(this.appsDir, `${name}.hypen`))) return null;
-    let meta: { description?: string; data?: unknown } = {};
+    let meta: { description?: string; data?: unknown; brief?: string } = {};
     try {
       meta = JSON.parse(readFileSync(join(this.appsDir, `${name}.json`), "utf8"));
     } catch {
       // No sidecar, or a hand-edited one that no longer parses: no data.
     }
-    return { name, description: meta.description ?? "", data: meta.data ?? {} };
+    return { name, description: meta.description ?? "", data: meta.data ?? {}, ...(meta.brief ? { brief: meta.brief } : {}) };
   }
 
   source(name: string): string | null {
@@ -95,8 +118,50 @@ export class Workspace {
   saveData(app: SavedApp): void {
     writeFileSync(
       join(this.appsDir, `${app.name}.json`),
-      JSON.stringify({ description: app.description, data: app.data }, null, 2) + "\n",
+      JSON.stringify({ description: app.description, brief: app.brief, shape: shapeOf(app.data), data: app.data }, null, 2) + "\n",
     );
+  }
+
+  // ── Shell ──────────────────────────────────────────────────────────
+
+  private shellFile(part: ShellPart): string {
+    return join(this.uiDir, `${part}.hypen`);
+  }
+
+  readShell(part: ShellPart): string {
+    return readFileSync(this.shellFile(part), "utf8");
+  }
+
+  /**
+   * Why the shell would be unusable with `part` replaced by `source`, or
+   * null.  Checked across all parts: the input may move from the composer
+   * into the layout, but it may not disappear.
+   */
+  shellProblem(part: ShellPart, source: string): string | null {
+    const whole = SHELL_PARTS.map((p) => (p === part ? source : this.readShell(p))).join("\n");
+    const code = whole.replace(/\/\/.*$/gm, "");
+    const missing = SHELL_CONTRACT.filter((rule) => !rule.needle.test(code)).map((rule) => rule.missing);
+    return missing.length > 0 ? `the shell would lose ${missing.join(" and ")}` : null;
+  }
+
+  /** Replace one shell part, keeping the previous version for `revertShell`. */
+  saveShell(part: ShellPart, source: string): void {
+    const backupDir = join(this.uiDir, "..", "backup");
+    mkdirSync(backupDir, { recursive: true });
+    copyFileSync(this.shellFile(part), join(backupDir, `${part}.hypen`));
+    writeFileSync(this.shellFile(part), source.trimEnd() + "\n");
+  }
+
+  /** Put back what `saveShell` last replaced.  False when there is nothing to put back. */
+  revertShell(part: ShellPart): boolean {
+    const backup = join(this.uiDir, "..", "backup", `${part}.hypen`);
+    if (!existsSync(backup)) return false;
+    copyFileSync(backup, this.shellFile(part));
+    return true;
+  }
+
+  resetShell(): void {
+    for (const part of SHELL_PARTS) copyFileSync(join(this.seedDir, `${part}.hypen`), this.shellFile(part));
   }
 
   /** Regenerate the name -> component switch from what is on disk. */
@@ -132,7 +197,7 @@ export class Workspace {
   async checkAll(): Promise<string[]> {
     const problems: string[] = [];
     const files = [
-      join(this.uiDir, "App.hypen"),
+      ...SHELL_PARTS.map((part) => this.shellFile(part)),
       ...this.list().map((a) => join(this.appsDir, `${a.name}.hypen`)),
     ];
     for (const file of files) {
@@ -141,4 +206,34 @@ export class Workspace {
     }
     return problems;
   }
+}
+
+/**
+ * A compact TypeScript-ish description of a JSON value: enough for an agent
+ * to know what an app's data looks like without reading the data.
+ */
+export function shapeOf(value: unknown, depth = 0): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "[]" : `Array<${shapeOf(value[0], depth + 1)}>`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (depth >= 4) return "{…}";
+    const shown = entries.slice(0, 24).map(([k, v]) => `${k}: ${shapeOf(v, depth + 1)}`);
+    if (entries.length > shown.length) shown.push("…");
+    return `{ ${shown.join("; ")} }`;
+  }
+  return typeof value;
+}
+
+/** A small, representative cut of a JSON value: short arrays, short strings. */
+export function sampleOf(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return value.length > 80 ? `${value.slice(0, 80)}…` : value;
+  if (Array.isArray(value)) return value.slice(0, 3).map((v) => sampleOf(v, depth + 1));
+  if (value !== null && typeof value === "object") {
+    if (depth >= 5) return "…";
+    return Object.fromEntries(Object.entries(value).slice(0, 24).map(([k, v]) => [k, sampleOf(v, depth + 1)]));
+  }
+  return value;
 }

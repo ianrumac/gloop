@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startAstral, type Astral } from "../src/astral.js";
+import { ScriptedProvider, tc } from "@hypen-space/gloop-loop/testing";
 import { DemoProvider, EXPERIMENT_TREE_SOURCE } from "../src/demo.js";
 import { Store, setPath } from "../src/store.js";
 import { checkAppName } from "../src/workspace.js";
@@ -35,20 +36,42 @@ afterEach(async () => {
 });
 
 describe("canvas", () => {
-  test("a request for a view becomes a saved, mounted app", async () => {
+  test("a request for a view becomes a cached, mounted app — drawn by the render agent", async () => {
     const a = await boot();
     await say(a, "show me a tree of all the experiments we are running");
 
     const apps = join(dir, ".astral", "ui", "apps");
     expect(readFileSync(join(apps, "ExperimentTree.hypen"), "utf8").trim()).toBe(EXPERIMENT_TREE_SOURCE);
     expect(readFileSync(join(dir, ".astral", "ui", "AppHost.hypen"), "utf8")).toContain('Case("ExperimentTree") { ExperimentTree() }');
+    const meta = JSON.parse(readFileSync(join(apps, "ExperimentTree.json"), "utf8"));
+    expect(meta.brief).toStartWith("Tree of the running experiments");
+    expect(meta.shape).toContain("rows: Array<{ id: string");
 
     const s = a.store.state;
-    expect(s.messages.map((m) => m.kind)).toEqual(["user", "tool", "app", "assistant"]);
-    expect(s.messages[2]!.app).toBe("ExperimentTree");
+    expect(s.messages.filter((m) => m.kind === "app").map((m) => m.app)).toEqual(["ExperimentTree"]);
+    expect(s.messages.at(-1)!.kind).toBe("assistant");
     expect(s.apps.map((x) => x.name)).toEqual(["ExperimentTree"]);
     expect((s.data.ExperimentTree as any).rows).toHaveLength(7);
     expect(s.busy).toBe(false);
+  });
+
+  test("UI source never enters the main conversation", async () => {
+    const a = await boot();
+    await say(a, "show experiments");
+    const history = JSON.stringify(a.agent.snapshot().history);
+    expect(history).toContain("ui.render");
+    expect(history).not.toContain("ForEach");
+    expect(history).not.toContain(".fontSize(");
+  });
+
+  test("asking again reuses the cached app instead of redrawing it", async () => {
+    const a = await boot();
+    await say(a, "show experiments");
+    const file = join(dir, ".astral", "ui", "apps", "ExperimentTree.hypen");
+    writeFileSync(file, readFileSync(file, "utf8") + "// marker\n");
+    await say(a, "show experiments again");
+    expect(readFileSync(file, "utf8")).toEndWith("// marker\n");
+    expect(a.store.state.messages.filter((m) => m.kind === "app")).toHaveLength(2);
   });
 
   test("a ui event reaches the agent and data updates without touching the template", async () => {
@@ -58,36 +81,58 @@ describe("canvas", () => {
     await say(a, '[ui event] {"event":"refresh","app":"ExperimentTree"}');
     expect((a.store.state.data.ExperimentTree as any).summary).toContain("refreshed 1×");
     expect(readFileSync(join(dir, ".astral", "ui", "apps", "ExperimentTree.hypen"), "utf8")).toBe(before);
-    // The data is saved with the app, so it survives a restart.
     const saved = JSON.parse(readFileSync(join(dir, ".astral", "ui", "apps", "ExperimentTree.json"), "utf8"));
     expect(saved.data.summary).toContain("refreshed 1×");
   });
 
-  test("source that does not parse is refused and changes nothing", async () => {
+  test("the agent can restyle its own chat bubbles, and undo it", async () => {
     const a = await boot();
-    const out = await tool(a, "RenderApp").execute({ name: "Broken", source: 'Column { Text("oops" }' });
-    expect(out).toStartWith("Error: the Hypen source does not parse");
+    const file = join(dir, ".astral", "ui", "Message.hypen");
+    const stock = readFileSync(file, "utf8");
+    await say(a, "make my chat bubbles green");
+    expect(readFileSync(file, "utf8")).toContain("#065f46");
+    expect(await tool(a, "RevertShell").execute({ part: "Message" })).toBe("Reverted Message.");
+    expect(readFileSync(file, "utf8")).toBe(stock);
+  });
+
+  test("a render agent that keeps producing broken source fails the job and saves nothing", async () => {
+    dir = mkdtempSync(join(tmpdir(), "astral-"));
+    const broken = new ScriptedProvider(
+      Array.from({ length: 6 }, (_, i) => ({ toolCalls: [tc(`c${i}`, "Save", { source: 'Column { Text("oops" }' })] })),
+    );
+    astral = await startAstral({ projectDir: dir, provider: new DemoProvider(), renderProvider: broken, model: "demo", port: port++ });
+    const out = await tool(astral, "RenderApp").execute({ name: "Broken", brief: "anything", data: "{}" });
+    expect(out).toStartWith("Error: Broken was not built — the source does not parse");
     expect(existsSync(join(dir, ".astral", "ui", "apps", "Broken.hypen"))).toBe(false);
-    expect(a.store.state.messages).toHaveLength(0);
+    expect(astral.store.state.messages).toHaveLength(0);
   });
 
-  test("ReloadUI refuses a broken shell", async () => {
+  test("a shell change that would remove the input is refused", async () => {
     const a = await boot();
-    const shell = join(dir, ".astral", "ui", "App.hypen");
-    const good = readFileSync(shell, "utf8");
-    writeFileSync(shell, "Column { Text(");
-    expect(await tool(a, "ReloadUI").execute({})).toStartWith("Error: not reloaded");
-    writeFileSync(shell, good);
-    expect(await tool(a, "ReloadUI").execute({})).toBe("UI reloaded.");
+    expect(a.workspace.shellProblem("Composer", 'Row { Text("no input here") }')).toContain("lose an input bound");
+    expect(a.workspace.shellProblem("Composer", a.workspace.readShell("Composer"))).toBeNull();
+    // Commented-out code does not count as keeping it.
+    expect(a.workspace.shellProblem("Composer", "// Input().bind(@state.input) @actions.send\nRow { }")).not.toBeNull();
   });
 
-  test("saved apps come back on the next start", async () => {
+  test("apps are cached per project; a conversation resumes with its transcript and history", async () => {
     const a = await boot();
     await say(a, "show experiments");
+    const id = a.conversation;
+    const count = a.store.state.messages.length;
     await a.stop();
+
+    astral = await startAstral({ projectDir: dir, provider: new DemoProvider(), model: "demo", port: port++, resume: true });
+    expect(astral.conversation).toBe(id);
+    expect(astral.store.state.messages).toHaveLength(count);
+    expect(JSON.stringify(astral.agent.snapshot().history)).toContain("show experiments");
+    await astral.stop();
+
+    // A new conversation starts empty but still has the project's apps.
     astral = await startAstral({ projectDir: dir, provider: new DemoProvider(), model: "demo", port: port++ });
+    expect(astral.conversation).not.toBe(id);
+    expect(astral.store.state.messages).toHaveLength(0);
     expect(astral.store.state.apps.map((x) => x.name)).toEqual(["ExperimentTree"]);
-    expect((astral.store.state.data.ExperimentTree as any).title).toBe("Experiments");
   });
 });
 

@@ -19,7 +19,8 @@ if (flag("help")) {
   --port <n>        port to serve on (default: 4321)
   --model <id>      OpenRouter model (default: anthropic/claude-sonnet-4.5)
   --demo            run without a model, with a canned "experiment tree" answer
-  --reset-shell     replace .astral/ui/App.hypen with the stock chat shell`);
+  --resume [id]     continue the most recent conversation in this project, or the one named
+  --reset-shell     restore the stock chat shell (apps are kept)`);
   process.exit(0);
 }
 
@@ -33,15 +34,17 @@ if (!demo && !apiKey) {
 const astral = await startAstral({
   projectDir: value("dir") ?? process.cwd(),
   port: Number(value("port") ?? process.env.PORT ?? 4321),
-  model: value("model") ?? process.env.ASTRAL_MODEL ?? "anthropic/claude-sonnet-4.5",
+  model: value("model") ?? process.env.ASTRAL_MODEL ?? "anthropic/claude-sonnet-5.5",
   provider: demo ? new DemoProvider() : new OpenRouterProvider({ apiKey: apiKey! }),
   resetShell: flag("reset-shell"),
+  resume: flag("resume") ? (value("resume") && !value("resume")!.startsWith("--") ? value("resume")! : true) : false,
 });
 
 console.log(`\n  ✦ Astral${demo ? " (demo)" : ""}`);
 console.log(`    web     http://localhost:${astral.port}`);
 console.log(`    native  ws://localhost:${astral.port}   (open in Hypen Browser)`);
-console.log(`    ui      ${astral.workspace.uiDir}\n`);
+console.log(`    ui      ${astral.workspace.uiDir}`);
+console.log(`    convo   ${astral.conversation}\n`);
 
 const shutdown = async () => { await astral.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);

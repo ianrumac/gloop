@@ -4,8 +4,8 @@ A canvas for the agent instead of a CLI.
 
 Astral starts as a chat box. The chat is a [Hypen](https://github.com/hypen-lang/hypen)
 app, and the agent on the other end (a [gloop-loop](../gloop-loop) `AgentLoop`) can
-change it: ask *"show me a tree of all the experiments we are running"* and it
-writes a Hypen component, saves it, and mounts it inline in the conversation —
+change it: ask *"show me a tree of all the experiments we are running"* and a
+Hypen component is written, cached, and mounted inline in the conversation —
 not an artifact in a side frame, but a live part of the same UI, with its own
 data and buttons that talk back to the agent.
 
@@ -17,47 +17,67 @@ bun run demo                       # no API key: a canned agent that draws an ex
 OPENROUTER_API_KEY=… bun start     # the real thing, in the current project
 ```
 
-![Astral showing an experiment tree inline in the chat and pinned to the stage](docs/demo.png)
+![Astral with an experiment tree inline and pinned, after the agent restyled its own chat bubbles](docs/demo.png)
 
 Then open `http://localhost:4321`. `astral --help` lists the flags
-(`--dir`, `--port`, `--model`, `--reset-shell`).
+(`--dir`, `--port`, `--model`, `--resume`, `--reset-shell`). In the demo, try
+*"show me a tree of all the experiments we are running"*, then *"make my chat
+bubbles green"*.
 
 ## How it works
 
 ```
-gloop-loop AgentLoop ──events──▶ Store ──mirrors──▶ Hypen sessions ──patches──▶ any Hypen client
-       ▲                                                                         (web today,
-       └───────────── send / emit actions ◀──────────────────────────────────────  native next)
+main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen sessions ──patches──▶ any Hypen client
+  │   ▲                                                                            (web today,
+  │   └──────────── send / emit actions ◀────────────────────────────────────────── native next)
+  └─ ui.render(name, brief, data) ──▶ render agent ──▶ .astral/ui/*.hypen
 ```
 
+- **Two agents.** The main agent holds the conversation and never sees UI
+  source. It runs in gloop-loop's code mode and programs against a `ui` object:
+  `ui.render(name, brief, data)` hands a brief to a short-lived **render
+  agent** (same model, fresh context per job) that writes the Hypen, saves it
+  through a validating `Save` tool, and retries on parse errors. The main
+  agent gets back one line and the data's shape.
+- **Data skips the context too.** Because it is code, the agent can fetch data
+  and pass it straight on:
+  `await ui.render("ExperimentTree", "…", JSON.parse((await shell.run("cat runs.json")).stdout))`.
 - **The UI is data, not code.** Everything on screen lives in `<project>/.astral/ui`
-  as `.hypen` files that the engine parses at runtime. Changing the interface —
-  in a release build, mid-conversation — is writing a file and reloading.
-- **Apps.** `RenderApp(name, source, data)` validates the source, saves
-  `.astral/ui/apps/<Name>.hypen` (+ `<Name>.json` for its data), and mounts it
-  inline or on the stage beside the chat. Apps persist across restarts and show
-  up in the launcher row. `SetAppData` refreshes one live without touching its
-  template.
-- **Apps talk back.** `@actions.emit(event: …)` in an app arrives at the agent
-  as a `[ui event] {…}` message; `@actions.set(path: "data.<Name>.x", value: …)`
-  is local state with no round trip.
-- **The shell is editable too.** `.astral/ui/App.hypen` is the whole window.
-  The agent can rewrite it with the ordinary file tools and call `ReloadUI`,
-  which refuses a template that does not parse so the chat cannot be bricked
-  by a typo. `astral --reset-shell` restores the stock one.
+  as `.hypen` files the engine parses at runtime. Changing the interface — in
+  a release build, mid-conversation — is writing a file and reloading.
+- **Apps are added to the shell, not written into it.** An app is its own
+  component in `.astral/ui/apps/<Name>.hypen` (+ `<Name>.json`: data, brief,
+  data shape), mounted by name inline in the conversation or on the stage
+  beside it. That directory is the project's component cache: `ui.list()`
+  tells the agent what exists and what data each expects, so asking again is
+  `ui.setData` + `ui.show`, not a redraw.
+- **The shell is editable too, in parts.** `App.hypen` is the window layout,
+  `Message.hypen` is how each message looks (the chat bubbles), `Composer.hypen`
+  is the input row. `ui.reshape(part, brief)` sends one part to the render
+  agent. A change is refused if it does not parse or if the shell would lose
+  the conversation, the bound input, or the send action; the previous version
+  is kept for `ui.revertShell(part)`, and `ui.resetShell()` / `--reset-shell`
+  restore the stock one.
+- **Apps talk back.** `@actions.emit(event: …)` arrives at the main agent as a
+  `[ui event] {…}` message; `@actions.set(path: "data.<Name>.x", value: …)` is
+  local state with no round trip.
+- **Conversations.** Each run is a conversation in
+  `.astral/conversations/<id>/` (the agent's event log and the transcript,
+  including which apps were shown). `astral --resume` continues the latest.
 - **One conversation, many surfaces.** State is canonical in the Astral
   process and mirrored into every connected Hypen session, so two windows show
   the same thing and a UI reload loses nothing.
 
 | File | What it is |
 | --- | --- |
-| `ui/App.hypen` | the stock shell, copied into a project on first run |
-| `src/astral.ts` | wiring: agent ⇄ store ⇄ Hypen `RemoteServer` |
+| `ui/{App,Message,Composer}.hypen` | the stock shell, copied into a project on first run |
+| `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
+| `src/renderer.ts` | the render agent |
+| `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `reshape`, `revertShell`, `resetShell` |
+| `src/prompt.ts` | both prompts; the Hypen reference lives only in the render agent's |
 | `src/store.ts` | canonical state and session mirroring |
-| `src/workspace.ts` | the `.astral/ui` directory, app persistence, source validation |
-| `src/tools.ts` | `RenderApp`, `SetAppData`, `ShowApp`, `ListApps`, `ReadApp`, `ReloadUI` |
-| `src/prompt.ts` | system prompt, including a one-page Hypen reference |
-| `src/demo.ts` | the model-free demo provider |
+| `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
+| `src/demo.ts` | the model-free demo provider (plays both agents) |
 
 ## Not here yet
 
@@ -69,8 +89,10 @@ gloop-loop AgentLoop ──events──▶ Store ──mirrors──▶ Hypen se
 - **Free-form drawing.** Hypen has layout, controls and charts (`Path` takes
   SVG path data in chart units), but no general canvas primitive, so a
   node-link graph with edges has to be built from chart marks today.
-- **Session persistence.** Apps and their data persist; the conversation does
-  not (gloop-loop's event store is not wired up).
+- **A real model.** Everything here has been exercised with the demo provider
+  only; how well a model writes Hypen from the one-page reference is untested.
+- **Render agent visibility.** Its work shows only as a status line; its own
+  event log is not kept or linked to the main conversation's.
 - **Permissions.** Tool calls are auto-approved and there is no confirm
   dialog. The server binds to localhost and only accepts browser connections
   from its own origin.

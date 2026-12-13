@@ -1,12 +1,12 @@
-// The Astral shell. This file IS the app: the agent can rewrite it with
-// WriteFile and call ReloadUI to turn the chat into whatever the project needs.
+// The Astral shell: the layout of the whole window. Three parts, each a file
+// the render agent can rewrite:
+//   App.hypen       this file — where the conversation, launcher, composer and stage sit
+//   Message.hypen   what one conversation entry looks like (the chat bubbles)
+//   Composer.hypen  the input row
 //
-// State it can bind to:
-//   @state.messages  [{ id, kind: "user" | "assistant" | "tool" | "error" | "app", text, app }]
-//   @state.pinned    [{ id, app }]      apps shown on the stage (right side)
-//   @state.apps      [{ id, name, description }]   every saved app
-//   @state.data.<App>                   each app's data
-//   @state.input / @state.busy / @state.status / @state.title
+// State: @state.messages [{ id, kind, text, app }], @state.pinned [{ id, app }],
+//        @state.apps [{ id, name, description }], @state.data.<App>,
+//        @state.input, @state.busy, @state.status, @state.title
 // Actions: @actions.send, @actions.stop, @actions.openApp(name), @actions.closeApp(name),
 //          @actions.emit(event, ...) -> forwarded to the agent, @actions.set(path, value)
 Row {
@@ -22,38 +22,7 @@ Row {
     Column {
       Column {
         ForEach(items: @state.messages, key: "id") {
-          When(@item.kind) {
-            Case("user") {
-              Row {
-                Text("@{item.text}").color("#f3f4f6").fontSize(14).lineHeight(1.5).whiteSpace("pre-wrap")
-              }
-                .alignSelf("flex-end").maxWidth("80%").padding(10).paddingLeft(14).paddingRight(14)
-                .backgroundColor("#312e81").borderRadius(14)
-            }
-            Case("assistant") {
-              Text("@{item.text}").color("#d1d5db").fontSize(14).lineHeight(1.6).whiteSpace("pre-wrap").maxWidth("90%")
-            }
-            Case("tool") {
-              Text("@{item.text}").color("#6b7280").fontSize(12).fontFamily("ui-monospace, monospace")
-            }
-            Case("error") {
-              Text("@{item.text}").color("#f87171").fontSize(13).whiteSpace("pre-wrap")
-            }
-            Case("app") {
-              Column {
-                Row {
-                  Text("@{item.app}").fontSize(11).fontWeight(600).color("#a78bfa").letterSpacing(0.5)
-                  Spacer()
-                  Button { Text("pin →").fontSize(11).color("#9ca3af") }
-                    .onClick(@actions.openApp, name: @item.app)
-                    .backgroundColor("transparent").border("none").cursor("pointer")
-                }.alignItems("center")
-                AppHost()
-              }
-                .gap(10).padding(14).backgroundColor("#12151d")
-                .border("1px solid #262b38").borderRadius(12)
-            }
-          }
+          Message()
         }
       }.gap(14).padding(18)
     }
@@ -68,21 +37,7 @@ Row {
       }
     }.gap(6).paddingLeft(18).paddingRight(18).flexWrap("wrap")
 
-    Row {
-      Input(placeholder: "Ask, or ask for a view…")
-        .bind(@state.input)
-        .onKey(@actions.send)
-        .flex(1).padding(12).fontSize(14).color("#f3f4f6")
-        .backgroundColor("#12151d").border("1px solid #262b38").borderRadius(10).outline("none")
-      If(@state.busy) {
-        Button { Text("Stop").color("#fca5a5").fontSize(13) }
-          .onClick(@actions.stop)
-          .padding(12).backgroundColor("#1f1315").border("1px solid #7f1d1d").borderRadius(10).cursor("pointer")
-      }
-      Button { Text("Send").color("#ffffff").fontSize(13).fontWeight(600) }
-        .onClick(@actions.send)
-        .padding(12).paddingLeft(18).paddingRight(18).backgroundColor("#6d28d9").border("none").borderRadius(10).cursor("pointer")
-    }.gap(8).padding(18)
+    Composer()
   }
     .flex(1).minWidth(360).height("100vh")
 

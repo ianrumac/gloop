@@ -1,0 +1,17 @@
+// Where the user types. Must keep the input bound to @state.input and a way
+// to fire @actions.send, or the user cannot talk to the agent.
+Row {
+  Input(placeholder: "Ask, or ask for a view…")
+    .bind(@state.input)
+    .onKey(@actions.send)
+    .flex(1).padding(12).fontSize(14).color("#f3f4f6")
+    .backgroundColor("#12151d").border("1px solid #262b38").borderRadius(10).outline("none")
+  If(@state.busy) {
+    Button { Text("Stop").color("#fca5a5").fontSize(13) }
+      .onClick(@actions.stop)
+      .padding(12).backgroundColor("#1f1315").border("1px solid #7f1d1d").borderRadius(10).cursor("pointer")
+  }
+  Button { Text("Send").color("#ffffff").fontSize(13).fontWeight(600) }
+    .onClick(@actions.send)
+    .padding(12).paddingLeft(18).paddingRight(18).backgroundColor("#6d28d9").border("none").borderRadius(10).cursor("pointer")
+}.gap(8).padding(18)
