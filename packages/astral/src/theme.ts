@@ -31,31 +31,42 @@ export interface Theme {
   mono: string;
 }
 
-const SANS = "Inter, system-ui, sans-serif";
-const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
+// Geist ships inside the native window; on the web it is used when
+// installed and otherwise falls through to the system UI face.
+const SANS = "Geist, Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
+const MONO = "'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
 
 export const PRESETS: Record<string, Theme> = {
-  midnight: {
-    name: "midnight", bg: "#0a0c12", panel: "#12151d", border: "#262b38",
-    text: "#e5e7eb", textDim: "#9ca3af", textMuted: "#6b7280",
-    accent: "#a78bfa", accentFill: "#6d28d9", accentText: "#ffffff", accentSoft: "#1e1b4b", accentBorder: "#3730a3",
-    userBubble: "#312e81", userText: "#f3f4f6", danger: "#f87171", radius: 12, font: SANS, mono: MONO,
+  // Warm graphite with a single apricot accent; neutral bubbles.
+  graphite: {
+    name: "graphite", bg: "#0f0f0e", panel: "#181816", border: "#2b2a27",
+    text: "#ecebe6", textDim: "#a8a69d", textMuted: "#6f6d65",
+    accent: "#f0b072", accentFill: "#f0b072", accentText: "#1c1408", accentSoft: "#2a2218", accentBorder: "#4d3a26",
+    userBubble: "#262521", userText: "#f4f3ee", danger: "#ef6b5b", radius: 10, font: SANS, mono: MONO,
   },
+  // Off-white paper, ink text, one deep green accent.
   paper: {
-    name: "paper", bg: "#faf9f6", panel: "#ffffff", border: "#e4e1d9",
-    text: "#1c1917", textDim: "#57534e", textMuted: "#a8a29e",
-    accent: "#b45309", accentFill: "#b45309", accentText: "#ffffff", accentSoft: "#fef3c7", accentBorder: "#fcd34d",
-    userBubble: "#1c1917", userText: "#faf9f6", danger: "#dc2626", radius: 8, font: "Georgia, 'Times New Roman', serif", mono: MONO,
+    name: "paper", bg: "#f7f6f2", panel: "#ffffff", border: "#e3e0d8",
+    text: "#1d1c1a", textDim: "#5f5c55", textMuted: "#9a968c",
+    accent: "#1f6f5c", accentFill: "#1f6f5c", accentText: "#ffffff", accentSoft: "#e4f0ec", accentBorder: "#b9d8cf",
+    userBubble: "#1d1c1a", userText: "#f7f6f2", danger: "#c2412d", radius: 10, font: SANS, mono: MONO,
+  },
+  // Deep blue-black with a cool sky accent.
+  midnight: {
+    name: "midnight", bg: "#0b0e13", panel: "#12161d", border: "#222a35",
+    text: "#e6ebf2", textDim: "#98a4b3", textMuted: "#5f6b7a",
+    accent: "#7cc0f5", accentFill: "#7cc0f5", accentText: "#06121c", accentSoft: "#14222f", accentBorder: "#25405a",
+    userBubble: "#1a2230", userText: "#e6ebf2", danger: "#f0766a", radius: 10, font: SANS, mono: MONO,
   },
   terminal: {
-    name: "terminal", bg: "#000000", panel: "#050805", border: "#14532d",
-    text: "#4ade80", textDim: "#22c55e", textMuted: "#166534",
-    accent: "#86efac", accentFill: "#16a34a", accentText: "#000000", accentSoft: "#052e16", accentBorder: "#15803d",
-    userBubble: "#052e16", userText: "#86efac", danger: "#f87171", radius: 0, font: MONO, mono: MONO,
+    name: "terminal", bg: "#050605", panel: "#0b0d0b", border: "#1c2a1f",
+    text: "#b8e3c0", textDim: "#7fb08a", textMuted: "#4a6b52",
+    accent: "#8ff0a4", accentFill: "#8ff0a4", accentText: "#04120a", accentSoft: "#0f2416", accentBorder: "#1f4a2c",
+    userBubble: "#0f2416", userText: "#c9f2d1", danger: "#f0766a", radius: 2, font: MONO, mono: MONO,
   },
 };
 
-export const DEFAULT_THEME: Theme = PRESETS.midnight!;
+export const DEFAULT_THEME: Theme = PRESETS.graphite!;
 
 export const THEME_TOKENS = Object.keys(DEFAULT_THEME).filter((k) => k !== "name") as (keyof Theme)[];
 

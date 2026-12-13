@@ -61,8 +61,8 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 - **Theme.** The shell and apps bind to tokens in `@state.theme` (colours,
   radius, fonts) rather than literals, so `ui.setTheme("paper")` or
   `ui.setTheme({ accent: "#f59e0b", radius: 4 })` restyles everything at once,
-  live, with no reload and no render agent. Presets: `midnight`, `paper`,
-  `terminal`. The theme is kept per project in `.astral/theme.json`.
+  live, with no reload and no render agent. Presets: `graphite` (default), `paper`,
+  `midnight`, `terminal`. The theme is kept per project in `.astral/theme.json`.
 - **Apps talk back.** `@actions.emit(event: …)` arrives at the main agent as a
   `[ui event] {…}` message; `@actions.set(path: "data.<Name>.x", value: …)` is
   local state with no round trip.

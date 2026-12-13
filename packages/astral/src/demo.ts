@@ -40,7 +40,7 @@ export const EXPERIMENT_TREE_SOURCE = `Column {
   }.gap(8)
 }.gap(12)`;
 
-const COLORS: Record<string, string> = { running: "#60a5fa", done: "#34d399", failed: "#f87171", queued: "#9ca3af" };
+const COLORS: Record<string, string> = { running: "#7fb2e6", done: "#7fc99a", failed: "#e8776a", queued: "#8a887f" };
 
 function row(id: string, branch: string, name: string, status: string, metric: string) {
   return { id, branch, name, status, metric, color: COLORS[status] };

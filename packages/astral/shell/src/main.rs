@@ -64,9 +64,16 @@ fn main() -> ExitCode {
         },
     };
 
+    // Geist (SIL Open Font License, see fonts/OFL.txt) travels in the
+    // binary, so the window looks the same on every machine.
     DesktopApp::new()
         .title("Astral")
         .size(1180, 780)
+        .font(include_bytes!("../fonts/Geist-Regular.ttf").as_slice())
+        .font(include_bytes!("../fonts/Geist-Medium.ttf").as_slice())
+        .font(include_bytes!("../fonts/Geist-SemiBold.ttf").as_slice())
+        .font(include_bytes!("../fonts/Geist-Bold.ttf").as_slice())
+        .default_font("Geist")
         .connect(url, "App")
         .run();
 

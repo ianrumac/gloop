@@ -99,9 +99,9 @@ describe("canvas", () => {
     const a = await boot();
     await say(a, "switch to the paper theme");
     expect(a.store.state.theme.name).toBe("paper");
-    expect(a.store.state.theme.bg).toBe("#faf9f6");
+    expect(a.store.state.theme.bg).toBe("#f7f6f2");
     expect(await tool(a, "SetTheme").execute({ theme: '{"accent":"#f59e0b","radius":4}' })).toBe("Theme set to paper*.");
-    expect(a.store.state.theme).toMatchObject({ accent: "#f59e0b", radius: 4, bg: "#faf9f6" });
+    expect(a.store.state.theme).toMatchObject({ accent: "#f59e0b", radius: 4, bg: "#f7f6f2" });
     expect(await tool(a, "SetTheme").execute({ theme: '{"acent":"#fff"}' })).toStartWith('Error: unknown token "acent"');
     expect(await tool(a, "SetTheme").execute({ theme: "neon" })).toStartWith('Error: no preset "neon"');
     // No literal colours left in the stock shell: everything follows the theme.
