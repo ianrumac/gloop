@@ -95,6 +95,24 @@ describe("canvas", () => {
     expect(readFileSync(file, "utf8")).toBe(stock);
   });
 
+  test("the theme restyles shell and apps through tokens, and is kept for the project", async () => {
+    const a = await boot();
+    await say(a, "switch to the paper theme");
+    expect(a.store.state.theme.name).toBe("paper");
+    expect(a.store.state.theme.bg).toBe("#faf9f6");
+    expect(await tool(a, "SetTheme").execute({ theme: '{"accent":"#f59e0b","radius":4}' })).toBe("Theme set to paper*.");
+    expect(a.store.state.theme).toMatchObject({ accent: "#f59e0b", radius: 4, bg: "#faf9f6" });
+    expect(await tool(a, "SetTheme").execute({ theme: '{"acent":"#fff"}' })).toStartWith('Error: unknown token "acent"');
+    expect(await tool(a, "SetTheme").execute({ theme: "neon" })).toStartWith('Error: no preset "neon"');
+    // No literal colours left in the stock shell: everything follows the theme.
+    for (const part of ["App", "Message", "Composer"] as const) {
+      expect(a.workspace.readShell(part)).not.toMatch(/#[0-9a-f]{6}/i);
+    }
+    await a.stop();
+    astral = await startAstral({ projectDir: dir, provider: new DemoProvider(), model: "demo", port: port++ });
+    expect(astral.store.state.theme).toMatchObject({ accent: "#f59e0b", radius: 4, name: "paper*" });
+  });
+
   test("a render agent that keeps producing broken source fails the job and saves nothing", async () => {
     dir = mkdtempSync(join(tmpdir(), "astral-"));
     const broken = new ScriptedProvider(

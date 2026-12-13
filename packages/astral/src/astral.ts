@@ -20,6 +20,7 @@ import { Store, setPath, type AstralState } from "./store.js";
 import { Workspace } from "./workspace.js";
 import { Renderer } from "./renderer.js";
 import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
+import { DEFAULT_THEME, resolveTheme } from "./theme.js";
 import { mainPrompt, UI_GUIDE } from "./prompt.js";
 
 export interface AstralOptions {
@@ -89,6 +90,19 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     writeFileSync(transcriptFile, JSON.stringify({ messages, pinned }, null, 2) + "\n");
   };
 
+  // The theme belongs to the project, like its apps.
+  const themeFile = resolve(projectDir, ".astral", "theme.json");
+  if (existsSync(themeFile)) {
+    try {
+      const saved = JSON.parse(readFileSync(themeFile, "utf8"));
+      const { name, ...tokens } = saved;
+      const resolved = resolveTheme(DEFAULT_THEME, tokens);
+      if ("theme" in resolved) store.mutate((s) => { s.theme = { ...resolved.theme, name: typeof name === "string" ? name : "custom" }; });
+    } catch {
+      // A theme file that no longer reads falls back to the default.
+    }
+  }
+
   let server!: RemoteServer;
   const renderer = new Renderer({
     provider: options.renderProvider ?? options.provider,
@@ -99,6 +113,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     store,
     workspace,
     renderer,
+    saveTheme: (theme) => writeFileSync(themeFile, JSON.stringify(theme, null, 2) + "\n"),
     reload: async () => {
       await server.reload();
       claimScopes();

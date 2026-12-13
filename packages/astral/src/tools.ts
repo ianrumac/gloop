@@ -9,12 +9,15 @@ import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
+import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
 import { checkAppName, isShellPart, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
 
 export interface CanvasHost {
   store: Store;
   workspace: Workspace;
   renderer: Renderer;
+  /** Persist the theme for the project. */
+  saveTheme(theme: Theme): void;
   /** Re-discover templates and reconnect every surface. */
   reload(): Promise<void>;
 }
@@ -163,6 +166,42 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         ctx?.setData?.(apps);
         if (apps.length === 0) return "No apps cached yet.";
         return apps.map((a) => `${a.name} — ${a.description}\n  data: ${a.shape}`).join("\n");
+      },
+    },
+    {
+      name: "SetTheme",
+      sdk: "ui.setTheme",
+      description:
+        `Restyle everything at once — the chat and every app follow the theme. Pass a preset name (${Object.keys(PRESETS).map((p) => `"${p}"`).join(", ")}) ` +
+        `or an object with the tokens to change: ${THEME_TOKENS.join(", ")}. Colours are CSS values, radius is px. Takes effect immediately and is kept for the project.`,
+      arguments: [{ name: "theme", description: 'A preset name, or tokens to change, e.g. { accent: "#f59e0b", radius: 4 }' }],
+      returns: "Record<string, string | number>",
+      execute: async (args, ctx) => {
+        const raw = (args.theme ?? "").trim();
+        let request: unknown = raw;
+        if (raw.startsWith("{")) {
+          try { request = JSON.parse(raw); } catch { return "Error: theme is not valid JSON."; }
+        } else if (raw.startsWith('"')) {
+          try { request = JSON.parse(raw); } catch { /* a bare name with a stray quote: resolved (and refused) as written */ }
+        }
+        const resolved = resolveTheme(store.state.theme, request);
+        if ("error" in resolved) return `Error: ${resolved.error}`;
+        store.mutate((s) => { s.theme = { ...resolved.theme }; });
+        host.saveTheme(resolved.theme);
+        ctx?.setData?.(resolved.theme);
+        return `Theme set to ${resolved.theme.name}.`;
+      },
+    },
+    {
+      name: "GetTheme",
+      sdk: "ui.theme",
+      description: "The current theme tokens.",
+      arguments: [],
+      returns: "Record<string, string | number>",
+      retryable: true,
+      execute: async (_args, ctx) => {
+        ctx?.setData?.({ ...store.state.theme });
+        return JSON.stringify(store.state.theme, null, 2);
       },
     },
     {

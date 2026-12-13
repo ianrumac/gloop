@@ -25,6 +25,7 @@ export const UI_GUIDE = `The ui object draws on the user's screen.
 - Apps are cached per project. Before building, check ui.list(): if an app already fits, refresh it with ui.setData(name, data) and ui.show(name) instead of rebuilding. Call ui.render again with the same name only to change what the app looks like.
 - An app can talk back: describe a button in the brief ("a Refresh button that emits 'refresh'") and its click arrives to you as a message "[ui event] {...}".
 - ui.reshape(part, brief) changes the chat itself: "Message" is how each message looks (the bubbles), "Composer" is the input row, "App" is the layout of the whole window. Use it when the user asks for the interface, not the content, to change. ui.revertShell(part) undoes the last change to a part; ui.resetShell() restores the original.
+- ui.setTheme(theme) restyles everything at once — colours, corner radius, fonts — for the chat and all apps, instantly and without redrawing anything. Use it for "make it light", "use our brand colours", "bigger corners". Use ui.reshape only when structure or layout must change, not just the look.
 - Never invent data to fill a view.`;
 
 export const HYPEN_REFERENCE = `# Hypen in one page
@@ -67,7 +68,15 @@ ${HYPEN_REFERENCE}
 
 # Style
 
-The window is dark (#0a0c12; panels #12151d, borders #262b38). Text #e5e7eb, secondary #9ca3af, muted #6b7280, accent #a78bfa / #6d28d9. Keep it quiet and dense: 12–14px text, small radii, no decoration that carries no information.`;
+Never write literal colours, radii or font names for the interface: bind to the theme, which the user can change at any time. Tokens, all under @state.theme:
+- bg (window), panel (cards, inputs), border
+- text, textDim (secondary), textMuted (hints, tool lines)
+- accent (accent-coloured text and icons), accentFill + accentText (primary button background and its text), accentSoft + accentBorder (chips, selected rows, secondary buttons)
+- userBubble + userText, danger
+- radius (number, px), font, mono
+Use them as .color(@state.theme.text), .backgroundColor(@state.theme.panel), .border("1px solid @{state.theme.border}"), .borderRadius(@state.theme.radius), and inside expressions as state.theme.accentSoft.
+A literal colour is right only when the colour is information (a status dot: green done, red failed) — and then prefer to carry it in the data.
+Keep it quiet and dense: 12–14px text, no decoration that carries no information.`;
 }
 
 export function appJob(job: { name: string; brief: string; shape: string; sample: string; existing: string | null }): string {

@@ -9,34 +9,34 @@ import type { AIProvider, AIRequestConfig, AIResponse, StreamResult, JsonToolCal
 
 export const EXPERIMENT_TREE_SOURCE = `Column {
   Row {
-    Text("@{state.data.ExperimentTree.title}").fontSize(16).fontWeight(600).color("#e5e7eb")
+    Text("@{state.data.ExperimentTree.title}").fontSize(16).fontWeight(600).color(@state.theme.text)
     Spacer()
-    Text("@{state.data.ExperimentTree.summary}").fontSize(12).color("#9ca3af")
+    Text("@{state.data.ExperimentTree.summary}").fontSize(12).color(@state.theme.textDim)
   }.alignItems("center")
   Column {
     ForEach(items: @state.data.ExperimentTree.rows, key: "id") {
       Row {
-        Text("@{item.branch}").color("#3f4657").fontFamily("ui-monospace, monospace").fontSize(13).whiteSpace("pre")
+        Text("@{item.branch}").color(@state.theme.textMuted).fontFamily(@state.theme.mono).fontSize(13).whiteSpace("pre")
         Text("●").fontSize(10).color("@{item.color}")
-        Text("@{item.name}").fontSize(13).color("#e5e7eb")
+        Text("@{item.name}").fontSize(13).color(@state.theme.text)
         Spacer()
-        Text("@{item.metric}").fontSize(12).color("#9ca3af").fontFamily("ui-monospace, monospace")
+        Text("@{item.metric}").fontSize(12).color(@state.theme.textDim).fontFamily(@state.theme.mono)
         Text("@{item.status}").fontSize(11).color("@{item.color}").width(64).textAlign("right")
       }
         .gap(8).alignItems("center").padding(5).paddingLeft(8).paddingRight(8).borderRadius(6).cursor("pointer")
-        .backgroundColor("@{item.id == state.data.ExperimentTree.selected ? '#1e1b4b' : 'transparent'}")
+        .backgroundColor("@{item.id == state.data.ExperimentTree.selected ? state.theme.accentSoft : 'transparent'}")
         .onClick(@actions.set, path: "data.ExperimentTree.selected", value: @item.id)
     }
   }.gap(2)
   Row {
-    Button { Text("Refresh").fontSize(12).color("#c4b5fd") }
+    Button { Text("Refresh").fontSize(12).color(@state.theme.accent) }
       .onClick(@actions.emit, event: "refresh", app: "ExperimentTree")
-      .padding(6).paddingLeft(12).paddingRight(12).backgroundColor("#1e1b4b")
-      .border("1px solid #3730a3").borderRadius(8).cursor("pointer")
-    Button { Text("Explain selected").fontSize(12).color("#c4b5fd") }
+      .padding(6).paddingLeft(12).paddingRight(12).backgroundColor(@state.theme.accentSoft)
+      .border("1px solid @{state.theme.accentBorder}").borderRadius(8).cursor("pointer")
+    Button { Text("Explain selected").fontSize(12).color(@state.theme.accent) }
       .onClick(@actions.emit, event: "explain", app: "ExperimentTree", id: @state.data.ExperimentTree.selected)
-      .padding(6).paddingLeft(12).paddingRight(12).backgroundColor("#1e1b4b")
-      .border("1px solid #3730a3").borderRadius(8).cursor("pointer")
+      .padding(6).paddingLeft(12).paddingRight(12).backgroundColor(@state.theme.accentSoft)
+      .border("1px solid @{state.theme.accentBorder}").borderRadius(8).cursor("pointer")
   }.gap(8)
 }.gap(12)`;
 
@@ -96,6 +96,7 @@ export class DemoProvider implements AIProvider {
     if (role === "tool") {
       if (/error/i.test(content.slice(0, 200))) return say(`That failed: ${content.slice(0, 300)}`);
       if (content.includes("Updated data")) return say("Refreshed.");
+      if (content.includes("Theme set") || content.includes('"accentFill"')) return say("Theme changed — the shell and every app follow it.");
       if (content.includes("Reshaped") || content.includes('"part"') || content.includes("Shell reset")) return say("Done — the chat itself just changed.");
       return say("Done — it's live above. Click a row to select it, or pin it to keep it beside the chat.");
     }
@@ -108,6 +109,11 @@ export class DemoProvider implements AIProvider {
       return say("lr=3e-4 is the only branch of the sweep still improving; lr=1e-3 diverged in the first epoch.");
     }
     if (/reset/.test(text)) return run("return await ui.resetShell();");
+    const preset = /\b(paper|light|terminal|midnight|dark)\b/.exec(text)?.[1];
+    if (preset) {
+      const name = preset === "light" ? "paper" : preset === "dark" ? "midnight" : preset;
+      return run(`return await ui.setTheme(${JSON.stringify(name)});`);
+    }
     if (/bubble|chat box|message/.test(text)) {
       return run(`return await ui.reshape("Message", ${JSON.stringify(content)});`);
     }
@@ -133,7 +139,7 @@ export class DemoProvider implements AIProvider {
     }
     const shell = /Current source of Message\.hypen:\n([\s\S]*?)\n\nThe other parts/.exec(content);
     if (shell) {
-      const green = shell[1]!.replace('.backgroundColor("#312e81").borderRadius(14)', '.backgroundColor("#065f46").borderRadius(4)');
+      const green = shell[1]!.replace(".backgroundColor(@state.theme.userBubble).borderRadius(@state.theme.radius)", '.backgroundColor("#065f46").borderRadius(4)');
       return { text: "", toolCalls: [call("Save", { source: green })] };
     }
     return say("The demo render agent only knows the experiment tree and the message bubbles.");

@@ -58,6 +58,11 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
   the conversation, the bound input, or the send action; the previous version
   is kept for `ui.revertShell(part)`, and `ui.resetShell()` / `--reset-shell`
   restore the stock one.
+- **Theme.** The shell and apps bind to tokens in `@state.theme` (colours,
+  radius, fonts) rather than literals, so `ui.setTheme("paper")` or
+  `ui.setTheme({ accent: "#f59e0b", radius: 4 })` restyles everything at once,
+  live, with no reload and no render agent. Presets: `midnight`, `paper`,
+  `terminal`. The theme is kept per project in `.astral/theme.json`.
 - **Apps talk back.** `@actions.emit(event: …)` arrives at the main agent as a
   `[ui event] {…}` message; `@actions.set(path: "data.<Name>.x", value: …)` is
   local state with no round trip.
@@ -73,8 +78,9 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `ui/{App,Message,Composer}.hypen` | the stock shell, copied into a project on first run |
 | `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
 | `src/renderer.ts` | the render agent |
-| `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `reshape`, `revertShell`, `resetShell` |
+| `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `setTheme`, `reshape`, `revertShell`, `resetShell` |
 | `src/prompt.ts` | both prompts; the Hypen reference lives only in the render agent's |
+| `src/theme.ts` | theme tokens, presets, validation |
 | `src/store.ts` | canonical state and session mirroring |
 | `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
 | `src/demo.ts` | the model-free demo provider (plays both agents) |

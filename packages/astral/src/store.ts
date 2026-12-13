@@ -9,6 +9,8 @@
  * reconnects after a UI reload) is hydrated from the canonical copy.
  */
 
+import { DEFAULT_THEME, type Theme } from "./theme.js";
+
 export type MessageKind = "user" | "assistant" | "tool" | "error" | "app";
 
 export interface Message {
@@ -31,10 +33,12 @@ export interface AstralState {
   apps: { id: string; name: string; description: string }[];
   /** Per-app data: `data.<AppName>`. */
   data: Record<string, unknown>;
+  /** Style tokens the shell and apps bind to. */
+  theme: Theme;
 }
 
 export function initialState(title: string): AstralState {
-  return { title, status: "ready", busy: false, input: "", messages: [], pinned: [], apps: [], data: {} };
+  return { title, status: "ready", busy: false, input: "", messages: [], pinned: [], apps: [], data: {}, theme: { ...DEFAULT_THEME } };
 }
 
 /** Keys that belong to one surface, not to the conversation. */

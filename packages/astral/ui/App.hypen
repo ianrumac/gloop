@@ -6,18 +6,19 @@
 //
 // State: @state.messages [{ id, kind, text, app }], @state.pinned [{ id, app }],
 //        @state.apps [{ id, name, description }], @state.data.<App>,
-//        @state.input, @state.busy, @state.status, @state.title
+//        @state.input, @state.busy, @state.status, @state.title,
+//        @state.theme.<token> — colours, radius and fonts; use these, not literals
 // Actions: @actions.send, @actions.stop, @actions.openApp(name), @actions.closeApp(name),
 //          @actions.emit(event, ...) -> forwarded to the agent, @actions.set(path, value)
 Row {
   Column {
     Row {
-      Text("✦").fontSize(18).color("#a78bfa")
-      Text("@{state.title}").fontSize(15).fontWeight(600).color("#e5e7eb")
+      Text("✦").fontSize(18).color(@state.theme.accent)
+      Text("@{state.title}").fontSize(15).fontWeight(600).color(@state.theme.text)
       Spacer()
-      Text("@{state.status}").fontSize(12).color("#6b7280")
+      Text("@{state.status}").fontSize(12).color(@state.theme.textMuted)
     }
-      .gap(8).alignItems("center").padding(14).borderBottom("1px solid #1f2430")
+      .gap(8).alignItems("center").padding(14).borderBottom("1px solid @{state.theme.border}")
 
     Column {
       Column {
@@ -30,10 +31,10 @@ Row {
 
     Row {
       ForEach(items: @state.apps, key: "id") {
-        Button { Text("@{item.name}").fontSize(12).color("#c4b5fd") }
+        Button { Text("@{item.name}").fontSize(12).color(@state.theme.accent) }
           .onClick(@actions.openApp, name: @item.name)
-          .padding(4).paddingLeft(10).paddingRight(10).backgroundColor("#1e1b4b")
-          .border("1px solid #3730a3").borderRadius(999).cursor("pointer")
+          .padding(4).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.accentSoft)
+          .border("1px solid @{state.theme.accentBorder}").borderRadius(999).cursor("pointer")
       }
     }.gap(6).paddingLeft(18).paddingRight(18).flexWrap("wrap")
 
@@ -44,15 +45,15 @@ Row {
   ForEach(items: @state.pinned, key: "id") {
     Column {
       Row {
-        Text("@{item.app}").fontSize(13).fontWeight(600).color("#e5e7eb")
+        Text("@{item.app}").fontSize(13).fontWeight(600).color(@state.theme.text)
         Spacer()
-        Button { Text("✕").color("#9ca3af").fontSize(12) }
+        Button { Text("✕").color(@state.theme.textDim).fontSize(12) }
           .onClick(@actions.closeApp, name: @item.app)
           .backgroundColor("transparent").border("none").cursor("pointer")
-      }.alignItems("center").padding(14).borderBottom("1px solid #1f2430")
+      }.alignItems("center").padding(14).borderBottom("1px solid @{state.theme.border}")
       Column { AppHost() }.padding(18).overflow("auto").flex(1).minHeight(0)
     }
-      .flex(1).minWidth(380).height("100vh").borderLeft("1px solid #1f2430").backgroundColor("#0d1017")
+      .flex(1).minWidth(380).height("100vh").borderLeft("1px solid @{state.theme.border}").backgroundColor(@state.theme.panel)
   }
 }
-  .width("100vw").height("100vh").backgroundColor("#0a0c12").fontFamily("Inter, system-ui, sans-serif")
+  .width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)

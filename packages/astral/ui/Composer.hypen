@@ -4,14 +4,14 @@ Row {
   Input(placeholder: "Ask, or ask for a view…")
     .bind(@state.input)
     .onKey(@actions.send)
-    .flex(1).padding(12).fontSize(14).color("#f3f4f6")
-    .backgroundColor("#12151d").border("1px solid #262b38").borderRadius(10).outline("none")
+    .flex(1).padding(12).fontSize(14).color(@state.theme.text)
+    .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).outline("none")
   If(@state.busy) {
-    Button { Text("Stop").color("#fca5a5").fontSize(13) }
+    Button { Text("Stop").color(@state.theme.danger).fontSize(13) }
       .onClick(@actions.stop)
-      .padding(12).backgroundColor("#1f1315").border("1px solid #7f1d1d").borderRadius(10).cursor("pointer")
+      .padding(12).backgroundColor(@state.theme.panel).border("1px solid @{state.theme.danger}").borderRadius(@state.theme.radius).cursor("pointer")
   }
-  Button { Text("Send").color("#ffffff").fontSize(13).fontWeight(600) }
+  Button { Text("Send").color(@state.theme.accentText).fontSize(13).fontWeight(600) }
     .onClick(@actions.send)
-    .padding(12).paddingLeft(18).paddingRight(18).backgroundColor("#6d28d9").border("none").borderRadius(10).cursor("pointer")
+    .padding(12).paddingLeft(18).paddingRight(18).backgroundColor(@state.theme.accentFill).border("none").borderRadius(@state.theme.radius).cursor("pointer")
 }.gap(8).padding(18)

@@ -4,32 +4,32 @@
 When(@item.kind) {
   Case("user") {
     Row {
-      Text("@{item.text}").color("#f3f4f6").fontSize(14).lineHeight(1.5).whiteSpace("pre-wrap")
+      Text("@{item.text}").color(@state.theme.userText).fontSize(14).lineHeight(1.5).whiteSpace("pre-wrap")
     }
       .alignSelf("flex-end").maxWidth("80%").padding(10).paddingLeft(14).paddingRight(14)
-      .backgroundColor("#312e81").borderRadius(14)
+      .backgroundColor(@state.theme.userBubble).borderRadius(@state.theme.radius)
   }
   Case("assistant") {
-    Text("@{item.text}").color("#d1d5db").fontSize(14).lineHeight(1.6).whiteSpace("pre-wrap").maxWidth("90%")
+    Text("@{item.text}").color(@state.theme.text).fontSize(14).lineHeight(1.6).whiteSpace("pre-wrap").maxWidth("90%")
   }
   Case("tool") {
-    Text("@{item.text}").color("#6b7280").fontSize(12).fontFamily("ui-monospace, monospace")
+    Text("@{item.text}").color(@state.theme.textMuted).fontSize(12).fontFamily(@state.theme.mono)
   }
   Case("error") {
-    Text("@{item.text}").color("#f87171").fontSize(13).whiteSpace("pre-wrap")
+    Text("@{item.text}").color(@state.theme.danger).fontSize(13).whiteSpace("pre-wrap")
   }
   Case("app") {
     Column {
       Row {
-        Text("@{item.app}").fontSize(11).fontWeight(600).color("#a78bfa").letterSpacing(0.5)
+        Text("@{item.app}").fontSize(11).fontWeight(600).color(@state.theme.accent).letterSpacing(0.5)
         Spacer()
-        Button { Text("pin →").fontSize(11).color("#9ca3af") }
+        Button { Text("pin →").fontSize(11).color(@state.theme.textDim) }
           .onClick(@actions.openApp, name: @item.app)
           .backgroundColor("transparent").border("none").cursor("pointer")
       }.alignItems("center")
       AppHost()
     }
-      .gap(10).padding(14).backgroundColor("#12151d")
-      .border("1px solid #262b38").borderRadius(12)
+      .gap(10).padding(14).backgroundColor(@state.theme.panel)
+      .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
   }
 }
