@@ -106,9 +106,21 @@ export function projectGraph(events: Iterable<LogEvent>): AgentGraph {
   nodes.sort((a, b) => (byId.get(a.queuedEventId)?.seq ?? 0) - (byId.get(b.queuedEventId)?.seq ?? 0));
 
   // The attempt of (agent, turn) that was live when event `seq` happened.
-  const nodeAt = (agent: string, turn: string, seq: number): TurnNode | undefined =>
-    nodes.filter((n) => n.agent === agent && n.turn === turn && n.startSeq !== undefined && n.startSeq <= seq && (n.endSeq === undefined || seq <= n.endSeq))[0]
-    ?? nodes.filter((n) => n.agent === agent && n.turn === turn).at(-1);
+  // Attempts are indexed by (agent, turn) once, so each lookup only scans
+  // that turn's attempts rather than every node (was O(nodes) per edge).
+  const attemptsByTurn = new Map<string, TurnNode[]>();
+  for (const n of nodes) {
+    const k = `${n.agent}\u0000${n.turn}`;
+    const list = attemptsByTurn.get(k);
+    if (list) list.push(n);
+    else attemptsByTurn.set(k, [n]);
+  }
+  const nodeAt = (agent: string, turn: string, seq: number): TurnNode | undefined => {
+    const list = attemptsByTurn.get(`${agent}\u0000${turn}`);
+    if (!list) return undefined;
+    return list.find((n) => n.startSeq !== undefined && n.startSeq <= seq && (n.endSeq === undefined || seq <= n.endSeq))
+      ?? list.at(-1);
+  };
 
   const edges: MessageEdge[] = [];
   const hasIncoming = new Set<string>();

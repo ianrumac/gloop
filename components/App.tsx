@@ -81,6 +81,13 @@ const isAutoCompaction = (name: string, preview: string) =>
 let _id = 0;
 const uid = () => `ui_${++_id}`;
 
+/**
+ * Streaming text is re-rendered (markdown + layout of the whole buffer) at
+ * most this often, not once per chunk — per-chunk renders make a long
+ * response quadratic and starve input handling.
+ */
+const STREAM_RENDER_MS = 50;
+
 export default function App({ model, rebootReason, resumed, agent, contextWindow, notices }: Props) {
   const { stdout } = useStdout();
   const cols = stdout?.columns ?? 80;
@@ -106,6 +113,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
 
   // Refs — used as mutation-safe accumulators, never read from JSX.
   const streamBufRef = useRef("");
+  const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveToolsRef = useRef<LiveTool[]>([]);
   const didResume = useRef(false);
 
@@ -114,6 +122,17 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
   // ============================================================================
 
   useEffect(() => {
+    const cancelStreamRender = () => {
+      if (streamTimerRef.current) clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
+    };
+    /** Drop the streaming text (it was committed or abandoned). */
+    const clearStreaming = () => {
+      cancelStreamRender();
+      streamBufRef.current = "";
+      setStreaming("");
+    };
+
     const listener = (event: AgentEvent) => {
       switch (event.type) {
         case "busy":
@@ -130,8 +149,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
 
         case "turn_start":
           // Reset per-turn accumulators.
-          streamBufRef.current = "";
-          setStreaming("");
+          clearStreaming();
           break;
 
         case "turn_end":
@@ -156,13 +174,17 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
 
         case "stream_chunk":
           streamBufRef.current += event.text;
-          setStreaming(streamBufRef.current);
+          if (!streamTimerRef.current) {
+            streamTimerRef.current = setTimeout(() => {
+              streamTimerRef.current = null;
+              setStreaming(streamBufRef.current);
+            }, STREAM_RENDER_MS);
+          }
           break;
 
         case "stream_done": {
           const final = streamBufRef.current.trim();
-          streamBufRef.current = "";
-          setStreaming("");
+          clearStreaming();
           if (final) {
             setCommitted((c) => [...c, { kind: "assistant", id: uid(), content: final }]);
           }
@@ -254,16 +276,14 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           break;
 
         case "interrupted":
-          streamBufRef.current = "";
-          setStreaming("");
+          clearStreaming();
           setCommitted((c) => [...c, { kind: "assistant", id: uid(), content: "[Interrupted]" }]);
           break;
 
         case "error":
           // RebootError / fatal errors are handled via wireRebootHandler in
           // bin/index.ts — they never fire as `error` events.
-          streamBufRef.current = "";
-          setStreaming("");
+          clearStreaming();
           setCommitted((c) => [
             ...c,
             { kind: "assistant", id: uid(), content: formatError(event.error) },
@@ -290,6 +310,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
 
     return () => {
       agent.offEvent(listener);
+      cancelStreamRender();
     };
   }, [agent]);
 

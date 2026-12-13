@@ -36,8 +36,9 @@ export default function InputPrompt({ onSubmit, onEscape, isActive = true }: Pro
 
     // Append printable input (handles paste — all chars arrive as `input` string)
     if (input) {
-      // Replace newlines from paste with spaces
-      const cleaned = input.replace(/\r?\n/g, " ");
+      // Replace newlines from paste with spaces (terminals send a bare CR
+      // between pasted lines in raw mode).
+      const cleaned = input.replace(/\r\n?|\n/g, " ");
       setValue((v) => v + cleaned);
     }
   }, { isActive });

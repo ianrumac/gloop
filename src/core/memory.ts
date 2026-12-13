@@ -59,12 +59,16 @@ export async function removeMemory(content: string): Promise<void> {
   if (!existing) return;
 
   const needle = content.toLowerCase().trim();
+  if (!needle) return;
 
-  // Try exact substring removal first
-  const idx = existing.toLowerCase().indexOf(needle);
-  if (idx !== -1) {
-    const before = existing.substring(0, idx);
-    const after = existing.substring(idx + content.trim().length);
+  // Try exact substring removal first (case-insensitive).  Match on the
+  // original text: lowercasing can change string length ("İ" → "i̇"), so
+  // indexes into a lowercased copy may not line up with the original.
+  const escaped = content.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(escaped, "iu").exec(existing);
+  if (match) {
+    const before = existing.substring(0, match.index);
+    const after = existing.substring(match.index + match[0].length);
     const cleaned = (before + after).replace(/\n{3,}/g, "\n\n").trim();
     await Bun.write(getMemoryPath(), cleaned);
     return;

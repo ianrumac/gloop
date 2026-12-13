@@ -16,7 +16,7 @@ function shouldExclude(name: string, isDir: boolean): boolean {
   return EXCLUDE_PATTERNS.some(p => p.test(name));
 }
 
-async function copyDirFiltered(src: string, dest: string): Promise<number> {
+export async function copyDirFiltered(src: string, dest: string): Promise<number> {
   await mkdir(dest, { recursive: true });
   let count = 0;
 
@@ -30,8 +30,8 @@ async function copyDirFiltered(src: string, dest: string): Promise<number> {
     if (entry.isDirectory()) {
       count += await copyDirFiltered(srcPath, destPath);
     } else if (entry.isFile()) {
-      const content = await Bun.file(srcPath).text();
-      await Bun.write(destPath, content);
+      // Copy bytes, not text: the tree holds binaries (images).
+      await Bun.write(destPath, Bun.file(srcPath));
       count++;
     }
   }

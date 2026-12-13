@@ -28,13 +28,19 @@ export interface Placed {
 export function layout(g: AgentGraph): Map<string, Placed> {
   const layer = new Map<string, number>();
   const incoming = new Map<string, string[]>();
-  for (const e of g.edges) if (e.from) incoming.set(e.to, [...(incoming.get(e.to) ?? []), e.from]);
+  for (const e of g.edges) {
+    if (!e.from) continue;
+    const list = incoming.get(e.to);
+    if (list) list.push(e.from);
+    else incoming.set(e.to, [e.from]);
+  }
   for (const n of g.nodes) layer.set(n.key, 0);
   // Relax up to |nodes| times — guards against accidental cycles.
   for (let i = 0; i < g.nodes.length; i++) {
     let changed = false;
     for (const n of g.nodes) {
-      const l = Math.max(0, ...(incoming.get(n.key) ?? []).map((f) => (layer.get(f) ?? 0) + 1));
+      let l = 0;
+      for (const f of incoming.get(n.key) ?? []) l = Math.max(l, (layer.get(f) ?? 0) + 1);
       if (l > (layer.get(n.key) ?? 0)) { layer.set(n.key, l); changed = true; }
     }
     if (!changed) break;
@@ -42,7 +48,9 @@ export function layout(g: AgentGraph): Map<string, Placed> {
   const columns = new Map<number, TurnNode[]>();
   for (const n of g.nodes) {
     const l = layer.get(n.key)!;
-    columns.set(l, [...(columns.get(l) ?? []), n]);
+    const col = columns.get(l);
+    if (col) col.push(n);
+    else columns.set(l, [n]);
   }
   const pos = new Map<string, Placed>();
   for (const [l, col] of columns) {
