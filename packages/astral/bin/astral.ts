@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 import { OpenRouterProvider } from "@hypen-space/gloop-loop";
 import { startAstral } from "../src/astral.js";
-import { DemoProvider } from "../src/demo.js";
+import { DemoProvider, DemoVoiceApi, SilentAudio } from "../src/demo.js";
+import { OpenRouterVoice } from "../src/voice-api.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(`--${name}`);
@@ -36,6 +37,8 @@ const astral = await startAstral({
   port: Number(value("port") ?? process.env.PORT ?? 4321),
   model: value("model") ?? process.env.ASTRAL_MODEL ?? "anthropic/claude-sonnet-5.5",
   provider: demo ? new DemoProvider() : new OpenRouterProvider({ apiKey: apiKey! }),
+  voiceApi: demo ? new DemoVoiceApi() : new OpenRouterVoice({ apiKey: apiKey! }),
+  ...(demo ? { audio: new SilentAudio() } : {}),
   resetShell: flag("reset-shell"),
   resume: flag("resume") ? (value("resume") && !value("resume")!.startsWith("--") ? value("resume")! : true) : false,
 });

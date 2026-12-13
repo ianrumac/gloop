@@ -22,6 +22,9 @@ import { SEED_SHELL } from "./seed.js";
 import { Renderer } from "./renderer.js";
 import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
+import { Voice, type VoiceSettings } from "./voice.js";
+import type { VoiceApi } from "./voice-api.js";
+import { CommandAudio, type AudioIO } from "./audio.js";
 import { mainPrompt, UI_GUIDE } from "./prompt.js";
 
 export interface AstralOptions {
@@ -35,6 +38,10 @@ export interface AstralOptions {
   title?: string;
   /** Replace the project's shell with the stock one. */
   resetShell?: boolean;
+  /** Speech models.  Without it the voice controls report that voice is not set up. */
+  voiceApi?: VoiceApi;
+  /** Microphone and speaker.  Default: the system's command-line recorder and player. */
+  audio?: AudioIO;
   /** Continue a conversation: `true` for the most recent, or its id. */
   resume?: boolean | string;
 }
@@ -46,6 +53,7 @@ export interface Astral {
   server: RemoteServer;
   /** The canvas tools given to the agent (`ui.*` in code mode). */
   tools: ToolDefinition[];
+  voice: Voice | null;
   /** This conversation's id; its log and transcript are in `.astral/conversations/<id>`. */
   conversation: string;
   port: number;
@@ -145,8 +153,12 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   for (const tool of tools) agent.addTool(tool);
   const sdkNames = new Map(tools.map((t) => [t.name, t.sdk ?? t.name]));
 
+  // Set once the voice controller exists (it needs `send`, defined below).
+  let voiceRef: Voice | null = null;
   // The assistant message currently being streamed into, if any.
   let streaming: { id: string; text: string } | null = null;
+  // The last thing the agent said in the current turn — what gets read aloud.
+  let lastReply = "";
   // Tool calls in flight.  A call that starts inside another (a ui.* call
   // made by a code run) is nested: it gets its own line, but a failure is
   // reported once, by the run that contains it.
@@ -157,9 +169,16 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     .on("idle", () => {
       store.mutate((s) => { s.busy = false; s.status = "ready"; });
       saveTranscript();
+      const reply = lastReply;
+      lastReply = "";
+      void voiceRef?.onReply(reply);
     })
     .on("stream_chunk", (e) => {
-      if (!streaming) streaming = { id: store.push("assistant", "").id, text: "" };
+      if (!streaming) {
+        streaming = { id: store.push("assistant", "").id, text: "" };
+        lastReply = "";
+      }
+      lastReply += e.text;
       streaming.text += e.text;
       store.setText(streaming.id, streaming.text);
     })
@@ -196,6 +215,29 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     agent.start();
   };
 
+  // ── Voice ────────────────────────────────────────────────────────────
+  const voiceFile = resolve(projectDir, ".astral", "voice.json");
+  let voiceSettings: Partial<VoiceSettings> = {};
+  try {
+    if (existsSync(voiceFile)) voiceSettings = JSON.parse(readFileSync(voiceFile, "utf8"));
+  } catch {
+    // Unreadable settings fall back to the defaults.
+  }
+  const voice = options.voiceApi
+    ? new Voice({
+        store,
+        api: options.voiceApi,
+        audio: options.audio ?? new CommandAudio(),
+        settings: voiceSettings,
+        send,
+        saveSettings: (settings) => writeFileSync(voiceFile, JSON.stringify(settings, null, 2) + "\n"),
+      })
+    : null;
+  // The catalogue is a network call; the panel works on the shortlist until it lands.
+  voiceRef = voice;
+  void voice?.loadCatalog();
+  const noVoice = () => { store.push("error", "Voice is not set up for this session."); };
+
   // ── UI module ────────────────────────────────────────────────────────
   // Handlers change the conversation through the store, so every surface
   // sees it; only `input` is written on the session's own state.
@@ -209,7 +251,17 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       state.input = "";
       send(text);
     })
-    .onAction("stop", () => { agent.interrupt(); })
+    .onAction("stop", () => { agent.interrupt(); voice?.stopSpeaking(); })
+    .onAction("dictate", () => (voice ? voice.toggle("dictate") : noVoice()))
+    .onAction("talk", () => (voice ? voice.toggle("talk") : noVoice()))
+    .onAction("voicePanel", () => (voice ? voice.togglePanel() : noVoice()))
+    .onAction("voiceSpeak", () => { voice?.toggleSpeak(); })
+    .onAction("voiceStop", () => { voice?.stopSpeaking(); })
+    .onAction<{ id?: string }>("voiceMenu", ({ action }) => { voice?.toggleSelector(String(action.payload?.id ?? "")); })
+    .onAction<{ value?: string; input?: string }>("voiceFilter", ({ action }) => {
+      voice?.filter(String(action.payload?.value ?? action.payload?.input ?? ""));
+    })
+    .onAction<{ id?: string }>("voicePick", ({ action }) => { voice?.pick(String(action.payload?.id ?? "")); })
     .onAction<{ name?: string }>("openApp", ({ action }) => {
       const name = action.payload?.name;
       if (name && workspace.read(name)) showApp(store, name, "stage");
@@ -274,8 +326,9 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   await server.listen();
 
   return {
-    store, workspace, agent, server, tools, conversation, port, send,
+    store, workspace, agent, server, tools, voice, conversation, port, send,
     stop: async () => {
+      voice?.dispose();
       server.stop();
       await agent.stop();
       saveTranscript();

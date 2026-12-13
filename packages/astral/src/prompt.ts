@@ -99,7 +99,8 @@ export function shellJob(job: { part: string; brief: string; current: string; ot
 Brief: ${job.brief}
 
 Shell state: @state.messages [{ id, kind: "user" | "assistant" | "tool" | "error" | "app", text, app }], @state.pinned [{ id, app }], @state.apps [{ id, name, description }], @state.data.<App>, @state.input, @state.busy, @state.status, @state.title.
-Shell components: Message() renders the surrounding @item of @state.messages; Composer() is the input row; AppHost() mounts the saved app named by the surrounding @item.app.
+Voice state: @state.voice { open, recording: "" | "dictate" | "talk", speaking, status, speak, selectors [{ id, label, value, open }], options [{ id, name, detail, selected }], query }; actions @actions.dictate, @actions.talk, @actions.voicePanel, @actions.voiceSpeak, @actions.voiceStop, @actions.voiceMenu(id), @actions.voiceFilter, @actions.voicePick(id).
+Shell components: Message() renders the surrounding @item of @state.messages; Composer() is the input row; Voice() is the voice status and settings panel; AppHost() mounts the saved app named by the surrounding @item.app.
 Across its parts the shell must keep the conversation (@state.messages), an input with .bind(@state.input), and a control that fires @actions.send — Save refuses a change that loses one.
 
 Current source of ${job.part}.hypen:

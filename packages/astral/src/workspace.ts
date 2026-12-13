@@ -7,6 +7,7 @@
  *   .astral/ui/App.hypen            the shell: layout of the window
  *   .astral/ui/Message.hypen        the shell: one conversation entry
  *   .astral/ui/Composer.hypen       the shell: the input row
+ *   .astral/ui/Voice.hypen          the shell: voice status and settings
  *   .astral/ui/AppHost.hypen        generated: mounts an app by name
  *   .astral/ui/apps/<Name>.hypen    a saved app — the project's component cache
  *   .astral/ui/apps/<Name>.json     its data, description, brief and data shape
@@ -29,7 +30,7 @@ export interface SavedApp {
 }
 
 /** The files that make up the shell, each replaceable on its own. */
-export const SHELL_PARTS = ["App", "Message", "Composer"] as const;
+export const SHELL_PARTS = ["App", "Message", "Composer", "Voice"] as const;
 export type ShellPart = (typeof SHELL_PARTS)[number];
 
 export function isShellPart(name: string): name is ShellPart {
@@ -48,7 +49,7 @@ const SHELL_CONTRACT: { needle: RegExp; missing: string }[] = [
 
 /** Names an app may not take: they would shadow the shell or a built-in. */
 const RESERVED = new Set([
-  "app", "apphost", "message", "composer", "column", "row", "box", "container", "center", "stack", "grid", "list", "spacer",
+  "app", "apphost", "message", "composer", "voice", "column", "row", "box", "container", "center", "stack", "grid", "list", "spacer",
   "divider", "text", "heading", "paragraph", "image", "icon", "button", "input", "textarea", "checkbox",
   "switch", "select", "slider", "link", "card", "badge", "avatar", "spinner", "progressbar", "chart",
   "line", "area", "bars", "points", "axis", "rule", "marker", "path", "video", "audio", "router", "route",

@@ -53,7 +53,7 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
   `ui.setData` + `ui.show`, not a redraw.
 - **The shell is editable too, in parts.** `App.hypen` is the window layout,
   `Message.hypen` is how each message looks (the chat bubbles), `Composer.hypen`
-  is the input row. `ui.reshape(part, brief)` sends one part to the render
+  is the input row, `Voice.hypen` the voice panel. `ui.reshape(part, brief)` sends one part to the render
   agent. A change is refused if it does not parse or if the shell would lose
   the conversation, the bound input, or the send action; the previous version
   is kept for `ui.revertShell(part)`, and `ui.resetShell()` / `--reset-shell`
@@ -75,17 +75,55 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 
 | File | What it is |
 | --- | --- |
-| `ui/{App,Message,Composer}.hypen` | the stock shell, copied into a project on first run |
+| `ui/{App,Message,Composer,Voice}.hypen` | the stock shell, copied into a project on first run |
 | `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
 | `src/renderer.ts` | the render agent |
 | `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `setTheme`, `reshape`, `revertShell`, `resetShell` |
 | `src/prompt.ts` | both prompts; the Hypen reference lives only in the render agent's |
 | `src/theme.ts` | theme tokens, presets, validation |
+| `src/voice.ts` | dictation, talk, read-aloud, and the model dropdowns |
+| `src/voice-api.ts` | OpenRouter speech-to-text, text-to-speech, speech-to-speech and catalogue |
+| `src/audio.ts` | microphone and speaker through system commands |
 | `src/store.ts` | canonical state and session mirroring |
 | `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
 | `src/seed.ts` | the stock shell embedded as text, so a compiled server carries it |
 | `shell/` | the native window (Rust) |
 | `src/demo.ts` | the model-free demo provider (plays both agents) |
+
+## Voice
+
+Speech models come from OpenRouter; microphone and speaker are the machine's
+own (the server runs locally, so audio is done there for every client).
+
+- **Dictate** (`Cmd/Ctrl+D` in the native window, or the button): record,
+  transcribe, and the text lands in the composer. Press again to finish.
+- **Talk** (`Cmd/Ctrl+Shift+D`, or the button): a spoken turn. Two modes:
+  - *Agent, spoken* — speech to text → the agent, with all its tools and apps
+    → its reply read aloud. This is the default.
+  - *Speech-to-speech model* — the audio goes straight to an audio-in /
+    audio-out model (`openai/gpt-audio`, `gpt-audio-mini`) and its audio is
+    played back. More natural, but it is a separate model: it does not see the
+    conversation and cannot use tools or draw apps.
+- **Read replies aloud** speaks every reply; `Esc` stops speech.
+- The **▴** button opens the voice panel: dropdowns (with a filter) for the
+  speech-to-text model, the text-to-speech model and voice, the talk mode,
+  and the speech-to-speech model and voice. The lists are fetched live from
+  OpenRouter's catalogue, with a built-in shortlist offline. Choices are kept
+  per project in `.astral/voice.json`.
+
+![The voice panel in the native window with a model dropdown open](docs/voice.png)
+
+Recording and playback use a command-line tool found on the PATH: `rec`
+(sox), `pw-record`, `parecord`, `arecord` or `ffmpeg` to record; `afplay`,
+`ffplay`, `mpv`, `play` and others to play. `ASTRAL_RECORD_CMD` /
+`ASTRAL_PLAY_CMD` override the choice. macOS can play out of the box but
+needs sox or ffmpeg to record.
+
+Untested against real hardware and real speech models: the request and
+response shapes follow OpenRouter's documentation and are covered by tests
+with a fake transport, and the UI flows run in demo mode, but no audio has
+been recorded, transcribed or played end to end. The speech-to-speech reply
+is assumed to be 24 kHz PCM, which OpenRouter does not document.
 
 ## Native app
 

@@ -5,6 +5,8 @@
  * source — so the whole canvas path can be seen and tested.
  */
 
+import type { AudioIO, Recording } from "./audio.js";
+import { FALLBACK_CATALOG, type SpokenReply, type VoiceApi, type VoiceCatalog } from "./voice-api.js";
 import type { AIProvider, AIRequestConfig, AIResponse, StreamResult, JsonToolCall } from "@hypen-space/gloop-loop";
 
 export const EXPERIMENT_TREE_SOURCE = `Column {
@@ -170,4 +172,30 @@ export class DemoProvider implements AIProvider {
       cancel: async () => {},
     };
   }
+}
+
+/** Demo speech models: a fixed transcript, no sound. */
+export class DemoVoiceApi implements VoiceApi {
+  async catalog(): Promise<VoiceCatalog> {
+    return FALLBACK_CATALOG;
+  }
+  async transcribe(): Promise<string> {
+    return "show me a tree of all the experiments we are running";
+  }
+  async speak(): Promise<Uint8Array> {
+    return new Uint8Array();
+  }
+  async converse(): Promise<SpokenReply> {
+    return { pcm: new Uint8Array(), transcript: "This is the demo voice — no speech model is attached, so there is nothing to hear." };
+  }
+}
+
+/** A microphone that hears nothing and a speaker that says nothing. */
+export class SilentAudio implements AudioIO {
+  recordProblem(): string | null { return null; }
+  playProblem(): string | null { return null; }
+  record(): Recording {
+    return { stop: async () => new Uint8Array(), cancel: () => {} };
+  }
+  async play(): Promise<void> {}
 }

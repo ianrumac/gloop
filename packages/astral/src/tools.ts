@@ -209,7 +209,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
       sdk: "ui.reshape",
       description:
         `Change the chat interface itself. part is one of ${SHELL_PARTS.map((p) => `"${p}"`).join(", ")}: ` +
-        '"Message" is how each message looks, "Composer" the input row, "App" the layout of the whole window.',
+        '"Message" is how each message looks, "Composer" the input row, "Voice" the voice status and settings panel, "App" the layout of the whole window.',
       arguments: [
         { name: "part", description: SHELL_PARTS.join(" | ") },
         { name: "brief", description: "What should change" },

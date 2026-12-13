@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_THEME, type Theme } from "./theme.js";
+import { initialVoiceState, type VoiceState } from "./voice.js";
 
 export type MessageKind = "user" | "assistant" | "tool" | "error" | "app";
 
@@ -35,10 +36,12 @@ export interface AstralState {
   data: Record<string, unknown>;
   /** Style tokens the shell and apps bind to. */
   theme: Theme;
+  /** Voice: what is recording or playing, and the model choices. */
+  voice: VoiceState;
 }
 
 export function initialState(title: string): AstralState {
-  return { title, status: "ready", busy: false, input: "", messages: [], pinned: [], apps: [], data: {}, theme: { ...DEFAULT_THEME } };
+  return { title, status: "ready", busy: false, input: "", messages: [], pinned: [], apps: [], data: {}, theme: { ...DEFAULT_THEME }, voice: initialVoiceState() };
 }
 
 /** Keys that belong to one surface, not to the conversation. */
@@ -95,6 +98,18 @@ export class Store {
     for (const key of Object.keys(copy)) {
       if (LOCAL_KEYS.has(key as keyof AstralState)) continue;
       (session as unknown as Record<string, unknown>)[key] = copy[key];
+    }
+  }
+
+  /**
+   * Add text to what is in the composer, on every surface.  The draft is
+   * otherwise each surface's own, so this is the one place it is written
+   * from outside (dictation).
+   */
+  appendInput(text: string): void {
+    for (const session of this.live) {
+      const draft = session.input.trimEnd();
+      session.input = draft ? `${draft} ${text}` : text;
     }
   }
 

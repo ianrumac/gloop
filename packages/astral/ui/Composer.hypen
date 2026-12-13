@@ -1,11 +1,25 @@
 // Where the user types. Must keep the input bound to @state.input and a way
 // to fire @actions.send, or the user cannot talk to the agent.
+// Voice: @actions.dictate (speech into the input), @actions.talk (spoken turn),
+// @actions.voicePanel (settings); @state.voice.recording is "", "dictate" or "talk".
 Row {
   Input(placeholder: "Ask, or ask for a view…")
     .bind(@state.input)
     .onKey(@actions.send)
     .flex(1).padding(12).fontSize(14).color(@state.theme.text)
     .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).outline("none")
+  Button { Text("@{state.voice.recording == 'dictate' ? 'Done' : 'Dictate'}").fontSize(13).color("@{state.voice.recording == 'dictate' ? state.theme.accentText : state.theme.textDim}") }
+    .onClick(@actions.dictate)
+    .padding(12).backgroundColor("@{state.voice.recording == 'dictate' ? state.theme.accentFill : state.theme.panel}")
+    .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
+  Button { Text("@{state.voice.recording == 'talk' ? 'Send' : 'Talk'}").fontSize(13).color("@{state.voice.recording == 'talk' ? state.theme.accentText : state.theme.textDim}") }
+    .onClick(@actions.talk)
+    .padding(12).backgroundColor("@{state.voice.recording == 'talk' ? state.theme.accentFill : state.theme.panel}")
+    .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
+  Button { Text("@{state.voice.open ? '▾' : '▴'}").fontSize(11).color(@state.theme.textDim) }
+    .onClick(@actions.voicePanel)
+    .padding(12).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.panel)
+    .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
   If(@state.busy) {
     Button { Text("Stop").color(@state.theme.danger).fontSize(13) }
       .onClick(@actions.stop)

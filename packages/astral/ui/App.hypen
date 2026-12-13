@@ -2,7 +2,8 @@
 // the render agent can rewrite:
 //   App.hypen       this file — where the conversation, launcher, composer and stage sit
 //   Message.hypen   what one conversation entry looks like (the chat bubbles)
-//   Composer.hypen  the input row
+//   Composer.hypen  the input row, with the dictate / talk buttons
+//   Voice.hypen     voice status and the model settings panel
 //
 // State: @state.messages [{ id, kind, text, app }], @state.pinned [{ id, app }],
 //        @state.apps [{ id, name, description }], @state.data.<App>,
@@ -38,6 +39,7 @@ Row {
       }
     }.gap(6).paddingLeft(18).paddingRight(18).flexWrap("wrap")
 
+    Voice()
     Composer()
   }
     .flex(1).minWidth(360).height("100vh")

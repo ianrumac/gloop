@@ -5,5 +5,6 @@
 import App from "../ui/App.hypen" with { type: "text" };
 import Message from "../ui/Message.hypen" with { type: "text" };
 import Composer from "../ui/Composer.hypen" with { type: "text" };
+import Voice from "../ui/Voice.hypen" with { type: "text" };
 
-export const SEED_SHELL: Record<"App" | "Message" | "Composer", string> = { App, Message, Composer };
+export const SEED_SHELL: Record<"App" | "Message" | "Composer" | "Voice", string> = { App, Message, Composer, Voice };

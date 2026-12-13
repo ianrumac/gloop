@@ -1,0 +1,82 @@
+// Voice: status while listening or speaking, and the settings panel with
+// the model dropdowns. State is @state.voice:
+//   open, recording ("" | "dictate" | "talk"), speaking, status, speak,
+//   selectors [{ id, label, value, open }]   one dropdown each
+//   options   [{ id, name, detail, selected }] choices of the open dropdown
+//   query                                     filter typed into it
+// Actions: @actions.voicePanel, voiceSpeak, voiceStop, voiceMenu(id), voiceFilter, voicePick(id)
+Column {
+  Row {
+    Text("@{state.voice.status}").fontSize(12).color(@state.theme.accent)
+    Spacer()
+    If(@state.voice.speaking) {
+      Button { Text("Stop speaking").fontSize(12).color(@state.theme.textDim) }
+        .onClick(@actions.voiceStop)
+        .padding(2).paddingLeft(8).paddingRight(8).backgroundColor("transparent")
+        .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+    }
+  }.alignItems("center").paddingLeft(18).paddingRight(18)
+
+  If(@state.voice.open) {
+    Column {
+      Row {
+        Text("Voice").fontSize(13).fontWeight(600).color(@state.theme.text)
+        Spacer()
+        Text("Read replies aloud").fontSize(12).color(@state.theme.textDim)
+        Button { Text("@{state.voice.speak ? 'On' : 'Off'}").fontSize(12).fontWeight(600).color("@{state.voice.speak ? state.theme.accentText : state.theme.textDim}") }
+          .onClick(@actions.voiceSpeak)
+          .padding(3).paddingLeft(12).paddingRight(12)
+          .backgroundColor("@{state.voice.speak ? state.theme.accentFill : 'transparent'}")
+          .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+      }.gap(10).alignItems("center")
+
+      Grid(@state.voice.selectors, key: "id") {
+        Column {
+          Text("@{item.label}").fontSize(11).color(@state.theme.textMuted).letterSpacing(0.4)
+          Button {
+            Row {
+              Text("@{item.value}").fontSize(13).color(@state.theme.text)
+              Spacer()
+              Text("@{item.open ? '▴' : '▾'}").fontSize(11).color(@state.theme.textDim)
+            }.alignItems("center").gap(8).width("100%")
+          }
+            .onClick(@actions.voiceMenu, id: @item.id)
+            .width("100%").padding(9).paddingLeft(12).paddingRight(12).backgroundColor(@state.theme.bg)
+            .border("1px solid @{item.open ? state.theme.accentBorder : state.theme.border}")
+            .borderRadius(@state.theme.radius).cursor("pointer").textAlign("left")
+
+          If(@item.open) {
+            Column {
+              Input(placeholder: "Filter…")
+                .bind(@state.voice.query)
+                .onInput(@actions.voiceFilter)
+                .width("100%").padding(8).paddingLeft(10).paddingRight(10).fontSize(12).color(@state.theme.text)
+                .backgroundColor(@state.theme.panel).border("none")
+                .borderBottom("1px solid @{state.theme.border}").outline("none")
+              Column {
+                ForEach(items: @state.voice.options, key: "id") {
+                  Button {
+                    Row {
+                      Text("@{item.name}").fontSize(13).color("@{item.selected ? state.theme.accent : state.theme.text}")
+                      Spacer()
+                      Text("@{item.detail}").fontSize(11).color(@state.theme.textMuted)
+                    }.alignItems("center").gap(12).width("100%")
+                  }
+                    .onClick(@actions.voicePick, id: @item.id)
+                    .width("100%").padding(7).paddingLeft(10).paddingRight(10)
+                    .backgroundColor("@{item.selected ? state.theme.accentSoft : 'transparent'}")
+                    .border("none").borderRadius(6).cursor("pointer").textAlign("left")
+                }
+              }.gap(1).padding(4).maxHeight(200).overflow("auto")
+            }
+              .backgroundColor(@state.theme.bg).border("1px solid @{state.theme.border}")
+              .borderRadius(@state.theme.radius).overflow("hidden")
+          }
+        }.gap(5)
+      }.gridColumns(2).gap(12)
+    }
+      .gap(12).padding(14).marginLeft(18).marginRight(18)
+      .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}")
+      .borderRadius(@state.theme.radius).maxHeight("60vh").overflow("auto")
+  }
+}.gap(8)

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use hypen_renderer_desktop::DesktopApp;
+use hypen_renderer_desktop::{DesktopApp, Shortcut};
 
 const HELP: &str = "astral — a canvas for the agent
 
@@ -74,6 +74,15 @@ fn main() -> ExitCode {
         .font(include_bytes!("../fonts/Geist-SemiBold.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-Bold.ttf").as_slice())
         .default_font("Geist")
+        // Cmd/Ctrl+D dictates into the composer, Cmd/Ctrl+Shift+D talks
+        // (a spoken turn). Both toggle: press again to finish.
+        .shortcut(Shortcut::cmd("d"), "dictate", None)
+        .shortcut(
+            Shortcut { key: "d".into(), cmd_or_ctrl: true, shift: true, alt: false },
+            "talk",
+            None,
+        )
+        .shortcut(Shortcut::plain("Escape"), "voiceStop", None)
         .connect(url, "App")
         .run();
 
