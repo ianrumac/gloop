@@ -2,6 +2,11 @@
 
 All notable changes to `@hypen-space/gloop-effect` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.2.2]
+
+### Changed
+- Built against `@hypen-space/gloop-loop` 0.6.0. No API changes; code mode and background jobs are features of gloop-loop's own `AgentLoop` and are not available through this package's interpreter.
+
 ## [0.2.1]
 
 ### Fixed
