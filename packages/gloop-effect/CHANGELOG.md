@@ -9,7 +9,7 @@ All notable changes to `@hypen-space/gloop-effect` are documented here. Format f
 - `ConversationHandle` gains `streamContinue` — a streaming request from the current history without appending a new user message.
 
 ### Added
-- `jsonToolCallsToToolCalls` preserves the provider call `id` on each `ToolCall`, and malformed (non-JSON) argument strings now bind to the tool's first declared argument, matching gloop-loop's fallback.
+- `jsonToolCallsToToolCalls` preserves the provider call `id` on each `ToolCall`. Malformed (non-JSON) argument strings are never executed: the call fails with a "not valid JSON" tool error, matching gloop-loop.
 - `LoopConfig.maxIterations` / `AgentMakeOptions.maxIterations` — opt-in cap on LLM calls per turn; exceeding it fails the turn with a `FatalAgentError` (phase `"interpreter"`) instead of spinning forever. Disabled by default.
 - `LoopConfig.llmIdleTimeoutMs` / `AgentMakeOptions.llmIdleTimeoutMs` — idle timeout for a single LLM stream (default 120 s, 0 disables); a provider that stops producing chunks now fails the turn with an `AIProviderError` instead of hanging the whole request.
 

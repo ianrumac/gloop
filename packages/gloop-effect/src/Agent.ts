@@ -245,6 +245,20 @@ export const make = (
     const toolIdCounter = yield* Ref.make(0)
     const requestCounter = yield* Ref.make(0)
 
+    // Per-message completion for `sendSync`.  The loop settles a message's
+    // waiter when its turn ends; when the loop exits (fatal error, `stop`,
+    // scope close) every remaining waiter fails and `closed` flips so a late
+    // `sendSync` fails fast instead of waiting on a loop that is gone.
+    const turnWaiters = yield* Ref.make<{
+      readonly closed: boolean
+      readonly waiters: ReadonlyMap<
+        MessageId,
+        ReadonlyArray<Deferred.Deferred<void, AgentError>>
+      >
+    }>({ closed: false, waiters: new Map() })
+    // Completed once the loop fiber has exited.
+    const loopDone = yield* Deferred.make<void>()
+
     // --- Helpers ---------------------------------------------------------
 
     const publish = (event: AgentEvent) =>
@@ -458,6 +472,50 @@ export const make = (
       Effect.catchAllCause(() => Effect.succeed(0)),
     )
 
+    const settleWaiter = (id: MessageId, error: AgentError | undefined) =>
+      Effect.gen(function* () {
+        const d = yield* Ref.modify(turnWaiters, (st) => {
+          const ds = st.waiters.get(id)
+          if (!ds || ds.length === 0) return [undefined, st] as const
+          const [first, ...rest] = ds
+          const next = new Map(st.waiters)
+          if (rest.length > 0) next.set(id, rest)
+          else next.delete(id)
+          return [first, { ...st, waiters: next }] as const
+        })
+        if (d) {
+          yield* error ? Deferred.fail(d, error) : Deferred.succeed(d, undefined)
+        }
+      })
+
+    const removeWaiter = (
+      id: MessageId,
+      d: Deferred.Deferred<void, AgentError>,
+    ) =>
+      Ref.update(turnWaiters, (st) => {
+        const ds = st.waiters.get(id)
+        if (!ds || !ds.includes(d)) return st
+        const rest = ds.filter((x) => x !== d)
+        const next = new Map(st.waiters)
+        if (rest.length > 0) next.set(id, rest)
+        else next.delete(id)
+        return { ...st, waiters: next }
+      })
+
+    const closeLoop = Effect.gen(function* () {
+      const { waiters } = yield* Ref.getAndSet(turnWaiters, {
+        closed: true,
+        waiters: new Map(),
+      })
+      const stopped = new AgentInterruptedError({
+        message: "Agent stopped before the message was processed",
+      })
+      for (const ds of waiters.values()) {
+        for (const d of ds) yield* Deferred.fail(d, stopped)
+      }
+      yield* Deferred.succeed(loopDone, undefined)
+    })
+
     const runLoop: Effect.Effect<void, never, AIProvider> = Effect.gen(
       function* () {
         yield* publish({ _tag: "Idle" })
@@ -503,6 +561,18 @@ export const make = (
           }
 
           yield* publish({ _tag: "TurnEnd" })
+          yield* settleWaiter(
+            msg.id,
+            Exit.isSuccess(exit)
+              ? undefined
+              : Cause.isInterruptedOnly(exit.cause)
+                ? new AgentInterruptedError({ message: "Turn interrupted" })
+                : (firstFailure(exit.cause) ??
+                  new FatalAgentError({
+                    message: "Unknown turn error",
+                    cause: Cause.pretty(exit.cause),
+                  })),
+          )
 
           const size = yield* clampedSize
           if (size === 0 && (yield* Ref.get(running))) {
@@ -514,7 +584,9 @@ export const make = (
 
     // --- Fork the loop ---------------------------------------------------
 
-    const loopFiber = yield* Effect.forkScoped(runLoop)
+    const loopFiber = yield* Effect.forkScoped(
+      runLoop.pipe(Effect.ensuring(closeLoop)),
+    )
 
     // Tear everything down when the outer scope closes.
     yield* Effect.addFinalizer(() =>
@@ -542,34 +614,29 @@ export const make = (
       Effect.fn("Agent.sendSync")(function* () {
         const msg = yield* normalize(raw)
         yield* Effect.annotateCurrentSpan("messageId", msg.id)
-        // Subscribe *before* offering so we can't race past TurnStart.
-        const subscription = yield* PubSub.subscribe(pubsub)
-        yield* Queue.offer(inbox, msg)
-        yield* publish({
-          _tag: "QueueChanged",
-          pending: yield* clampedSize,
+        // Register the waiter *before* offering so the turn can't finish
+        // ahead of it.
+        const done = yield* Deferred.make<void, AgentError>()
+        const registered = yield* Ref.modify(turnWaiters, (st) => {
+          if (st.closed) return [false, st] as const
+          const next = new Map(st.waiters)
+          next.set(msg.id, [...(st.waiters.get(msg.id) ?? []), done])
+          return [true, { ...st, waiters: next }] as const
         })
-
-        let ours = false
-        let err: AgentError | undefined
-
-        while (true) {
-          const event = yield* Queue.take(subscription)
-          if (event._tag === "TurnStart" && event.message.id === msg.id) {
-            ours = true
-            continue
-          }
-          if (!ours) continue
-          if (event._tag === "Error" || event._tag === "Fatal") {
-            err = event.error
-          } else if (event._tag === "Interrupted") {
-            err = new AgentInterruptedError({ message: "Turn interrupted" })
-          } else if (event._tag === "TurnEnd") {
-            if (err) return yield* Effect.fail(err)
-            return
-          }
+        if (!registered) {
+          return yield* Effect.fail(
+            new AgentInterruptedError({ message: "Agent is stopped" }),
+          )
         }
-      })().pipe(Effect.scoped)
+        return yield* Effect.gen(function* () {
+          yield* Queue.offer(inbox, msg)
+          yield* publish({
+            _tag: "QueueChanged",
+            pending: yield* clampedSize,
+          })
+          yield* Deferred.await(done)
+        }).pipe(Effect.ensuring(removeWaiter(msg.id, done)))
+      })()
 
     const events: Stream.Stream<AgentEvent> = Stream.fromPubSub(pubsub)
 
@@ -605,10 +672,24 @@ export const make = (
 
     const awaitIdle: Agent["awaitIdle"] = Effect.fn("Agent.awaitIdle")(
       function* () {
-        const size = yield* Queue.size(inbox)
-        const active = yield* Ref.get(currentTurn)
-        if (size === 0 && Option.isNone(active)) return
-        yield* eventsOf("Idle").pipe(Stream.take(1), Stream.runDrain)
+        // Subscribe before checking so an Idle published in between is seen.
+        const subscription = yield* PubSub.subscribe(pubsub)
+        const nextIdle = Effect.gen(function* () {
+          while ((yield* Queue.take(subscription))._tag !== "Idle") {
+            // keep waiting
+          }
+        })
+        while (true) {
+          // A stopped loop (stop / fatal error) never publishes Idle again.
+          if (yield* Deferred.isDone(loopDone)) return
+          // Raw Queue.size goes negative while the loop is parked on take().
+          const size = yield* clampedSize
+          const active = yield* Ref.get(currentTurn)
+          if (size === 0 && Option.isNone(active)) return
+          // Re-check after every Idle: the subscription may have caught a
+          // stale one (e.g. the loop's initial Idle).
+          yield* Effect.raceFirst(nextIdle, Deferred.await(loopDone))
+        }
       },
     )().pipe(Effect.scoped)
 

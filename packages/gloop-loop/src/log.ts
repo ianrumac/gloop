@@ -116,6 +116,9 @@ export class EventLog {
   private seq = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private loaded = false;
+  /** Events waiting to reach subscribers (see `append`). */
+  private readonly deliveryQueue: Array<{ event: LogEvent; subs: LogSubscriber[] }> = [];
+  private delivering = false;
 
   constructor(options: EventLogOptions = {}) {
     this.store = options.store;
@@ -175,16 +178,35 @@ export class EventLog {
         .catch((err) => this.onStoreError(err, plain));
     }
 
-    // Notify.  Snapshot the set so subscribing / unsubscribing mid-emit is
-    // safe, and never let a broken subscriber kill the loop.
-    for (const sub of [...this.subscribers]) {
-      try {
-        sub(event as LogEvent);
-      } catch {
-        /* isolated */
-      }
-    }
+    // Notify.  The subscriber set is snapshotted at append time ("every
+    // event appended from now on"), and a subscriber removed before its turn
+    // is skipped.  An event appended FROM a subscriber is queued and
+    // delivered once the current event has reached everyone, so every
+    // subscriber sees events in seq order.  A broken subscriber never kills
+    // the loop.
+    this.deliveryQueue.push({ event: event as LogEvent, subs: [...this.subscribers] });
+    if (!this.delivering) this.drain();
     return event;
+  }
+
+  private drain(): void {
+    this.delivering = true;
+    try {
+      for (let i = 0; i < this.deliveryQueue.length; i++) {
+        const { event, subs } = this.deliveryQueue[i]!;
+        for (const sub of subs) {
+          if (!this.subscribers.has(sub)) continue;
+          try {
+            sub(event);
+          } catch {
+            /* isolated */
+          }
+        }
+      }
+    } finally {
+      this.deliveryQueue.length = 0;
+      this.delivering = false;
+    }
   }
 
   /** Subscribe to every event appended from now on.  Returns an unsubscribe fn. */

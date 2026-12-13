@@ -32,7 +32,12 @@ import type { ConversationHandle } from "./Conversation.js"
 import { AIProvider, consumeStream, type StreamResponse } from "./AIProvider.js"
 import type { ToolRegistry } from "./Tool.js"
 import { jsonToolCallsToToolCalls, legacyBashConfirm } from "./Tool.js"
-import { AIProviderError, FatalAgentError, type AgentError } from "./Errors.js"
+import {
+  AIProviderError,
+  FatalAgentError,
+  ToolExecutionError,
+  type AgentError,
+} from "./Errors.js"
 
 // ============================================================================
 // Hooks — the side-effect surface the interpreter depends on
@@ -411,6 +416,18 @@ const dispatchCall: (
     BUILTIN_TOOLS.has(call.name) ? "builtin" : "registry",
   )
 
+  // Arguments that were not valid JSON are never executed — guessing could
+  // e.g. run half a JSON object as a shell command.
+  if (call.parseError !== undefined) {
+    const output =
+      `The arguments for ${call.name} were not valid JSON (${call.parseError}), so the tool was not run. ` +
+      `Re-issue the call with complete, valid JSON arguments.`
+    yield* hooks.toolStart(call.name, "(malformed arguments)")
+    yield* hooks.toolDone(call.name, false, output)
+    yield* Effect.annotateCurrentSpan("success", false)
+    return { name: call.name, output, success: false }
+  }
+
   // Special forms handled inline — they don't live in the registry.
   const builtin = Match.value(call.name).pipe(
     Match.when("AskUser", () =>
@@ -487,6 +504,7 @@ const dispatchCall: (
   // Registry lookup
   const maybeTool = yield* world.registry.get(call.name)
   if (Option.isNone(maybeTool)) {
+    yield* hooks.toolStart(call.name, "(unknown tool)")
     yield* hooks.toolDone(call.name, false, `Unknown tool: ${call.name}`)
     yield* Effect.annotateCurrentSpan("success", false)
     return {
@@ -504,6 +522,7 @@ const dispatchCall: (
   if (Option.isSome(reason)) {
     const ok = yield* hooks.confirm(reason.value)
     if (!ok) {
+      yield* hooks.toolStart(call.name, "(denied)")
       yield* hooks.toolDone(call.name, false, "denied by user")
       yield* Effect.annotateCurrentSpan("success", false)
       yield* Effect.annotateCurrentSpan("denied", true)
@@ -523,7 +542,21 @@ const dispatchCall: (
 
   // Convert any tool error into a ToolResult(success: false). Tool errors
   // are *not* turn-fatal — the model can recover.
-  const outcome = yield* Effect.either(tool.execute(call.args))
+  // A defect (a throw inside the tool's Effect) is folded in too — it must
+  // not escalate into an "Unknown turn error" that stops the whole agent.
+  const outcome = yield* Effect.either(
+    tool.execute(call.args).pipe(
+      Effect.catchAllDefect((defect) =>
+        Effect.fail(
+          new ToolExecutionError({
+            name: call.name,
+            message: defect instanceof Error ? defect.message : String(defect),
+            cause: defect,
+          }),
+        ),
+      ),
+    ),
+  )
 
   if (Either.isRight(outcome)) {
     yield* hooks.toolDone(call.name, true, "ok")

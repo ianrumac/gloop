@@ -43,8 +43,9 @@ export interface WithRetryOptions {
   onRetry?: (info: RetryAttemptInfo) => void;
   /** Abort signal — an abort during backoff rejects with `AbortError`. */
   signal?: AbortSignal;
-  /** Sleep implementation (tests inject a fake). */
-  sleep?: (ms: number) => Promise<void>;
+  /** Sleep implementation (tests inject a fake).  Receives the abort signal
+   *  so it can cancel its timer when the wait is abandoned. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export function defaultRetryIf(error: unknown): boolean {
@@ -57,7 +58,17 @@ export function backoffDelay(policy: RetryPolicy, attempt: number): number {
   return Math.min(cap, base * 2 ** (attempt - 1));
 }
 
-const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const realSleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    // Clear the timer on abort so an interrupted backoff does not keep the
+    // process alive for up to maxBackoffMs.  raceAbort does the rejecting.
+    const onAbort = () => clearTimeout(timer);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 
 /**
  * Run `fn` up to `policy.attempts` times.  `fn` receives the 1-based attempt
@@ -83,7 +94,7 @@ export async function withRetry<T>(
       if (options.signal?.aborted) throw new AbortError();
       const delayMs = backoffDelay(policy, attempt);
       options.onRetry?.({ attempt, maxAttempts: attempts, delayMs, error: err });
-      await raceAbort(options.signal, sleep(delayMs));
+      await raceAbort(options.signal, sleep(delayMs, options.signal));
     }
   }
 }

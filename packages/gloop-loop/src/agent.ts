@@ -546,13 +546,11 @@ export class AgentLoop implements HookTarget {
     const requeue = options.requeue ?? true;
     const messages = requeue ? messagesToRequeue(state) : [];
     // Keep the message id counter ahead of anything already in the log so
-    // new ids never collide with replayed ones.
-    for (const m of messages) {
-      const n = /^msg_(\d+)$/.exec(m.id ?? "");
-      if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
-    }
-    for (const t of state.turns) {
-      const n = /^msg_(\d+)$/.exec(t.id);
+    // new ids never collide with replayed ones — including the cut-off turn
+    // and queued messages that are NOT re-queued (`requeue: false`).
+    const known = [...state.turns.map((t) => t.id), ...messagesToRequeue(state).map((m) => m.id ?? "")];
+    for (const id of known) {
+      const n = /^msg_(\d+)$/.exec(id);
       if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
     }
 
@@ -968,6 +966,9 @@ export class AgentLoop implements HookTarget {
         // Mark the turn in flight the moment the message leaves the inbox so
         // `awaitIdle()` cannot slip through between dequeue and turn_start.
         this.turnPending = true;
+        // …and give it its abort controller now, so an `interrupt()` that
+        // lands before the loop resumes still cancels this turn.
+        this.currentAbort = new AbortController();
         this.emit({ type: "queue_changed", pending: this.inbox.length }, undefined, false);
       }
       return msg;
@@ -985,10 +986,11 @@ export class AgentLoop implements HookTarget {
       const msg = await this.takeFromInbox();
       if (!msg || !this.running) break;
 
-      // Fresh abort controller per turn — `interrupt()` only kills the turn,
-      // not the whole loop.
-      this.currentAbort = new AbortController();
-      this.world.signal = this.currentAbort.signal;
+      // Fresh abort controller per turn (created at dequeue) — `interrupt()`
+      // only kills the turn, not the whole loop.
+      this.currentAbort ??= new AbortController();
+      const signal = this.currentAbort.signal;
+      this.world.signal = signal;
       this.toolIdStack = [];
       this.turnStatus = "ok";
 
@@ -1017,6 +1019,7 @@ export class AgentLoop implements HookTarget {
             const previous = this.world.span;
             this.world.span = span;
             try {
+              if (signal.aborted) throw new AbortError();
               if (msg.role === "system") {
                 // System messages update the conversation's system prompt and
                 // do NOT call the LLM.  They still go through the normal

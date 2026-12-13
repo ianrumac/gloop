@@ -184,3 +184,31 @@ describe("truncateOutput", () => {
     expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 });
+
+describe("withRetry backoff timer", () => {
+  test("an abort during backoff clears the sleep timer", async () => {
+    const { withRetry } = await import("../src/retry.js");
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    const live = new Set<unknown>();
+    (globalThis as any).setTimeout = (fn: any, ms: number, ...a: any[]) => {
+      const t = realSet(() => { live.delete(t); fn(...a); }, ms);
+      if (ms >= 60_000) live.add(t);
+      return t;
+    };
+    (globalThis as any).clearTimeout = (t: any) => { live.delete(t); realClear(t); };
+    try {
+      const ac = new AbortController();
+      const p = withRetry(
+        { attempts: 2, backoffMs: 60_000, maxBackoffMs: 60_000 },
+        async () => { throw new Error("boom"); },
+        { signal: ac.signal, onRetry: () => queueMicrotask(() => ac.abort()) },
+      );
+      await expect(p).rejects.toThrow();
+      expect(live.size).toBe(0);
+    } finally {
+      globalThis.setTimeout = realSet;
+      globalThis.clearTimeout = realClear;
+    }
+  });
+});
