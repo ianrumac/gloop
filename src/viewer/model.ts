@@ -126,6 +126,7 @@ export function summarize(e: LogEvent): string {
     case "error": case "fatal": return e.error.message;
     case "hook_error": return `${e.hook} on ${e.eventType}: ${e.error.message}`;
     case "restored": return `${e.turns} turns, ${e.requeued} requeued, ${e.history.length} messages`;
+    case "messages_dropped": return `${e.ids.length} queued message(s) dropped (${e.reason})`;
     default: return "";
   }
 }

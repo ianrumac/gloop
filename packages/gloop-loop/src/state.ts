@@ -183,6 +183,11 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
     case "message_queued":
       return { ...s, inbox: pushed(s.inbox, e.message, own) };
 
+    case "messages_dropped": {
+      const dropped = new Set(e.ids);
+      return { ...s, inbox: s.inbox.filter((m) => !dropped.has(m.id ?? "")) };
+    }
+
     case "turn_start": {
       const id = e.message.id ?? e.turn ?? `seq_${e.seq}`;
       return {

@@ -48,6 +48,7 @@ import {
   run as runCore,
   mkWorld,
   AbortError,
+  raceAbort,
   type Effects,
   type LoopConfig,
   type World,
@@ -782,7 +783,7 @@ export class AgentLoop implements HookTarget {
       return;
     }
     this.running = false;
-    this.inbox.length = 0;
+    this.dropInbox("stop");
     for (const [, reject] of this.pendingSends) reject(new AbortError());
     this.pendingSends.clear();
     this.interrupt();
@@ -953,6 +954,19 @@ export class AgentLoop implements HookTarget {
     return event as LogEvent;
   }
 
+  /**
+   * Discard everything still queued and record it (`messages_dropped`), so
+   * the folded inbox matches the live one and a resume does not re-run it.
+   */
+  private dropInbox(reason: "stop" | "fatal"): void {
+    if (this.inbox.length === 0) return;
+    const ids = this.inbox.map((m) => m.id ?? "");
+    this.inbox.length = 0;
+    for (const id of ids) this.queuedEventIds.delete(id);
+    this.emit({ type: "messages_dropped", ids, reason }, undefined, false);
+    this.emit({ type: "queue_changed", pending: 0 }, undefined, false);
+  }
+
   private wakeInbox(): void {
     const wakers = this.inboxWakers;
     this.inboxWakers = [];
@@ -1048,7 +1062,7 @@ export class AgentLoop implements HookTarget {
             // Fatal error: stop the loop, clear the inbox, emit `fatal`.
             // The host listens for `fatal` and tears down.
             this.running = false;
-            this.inbox.length = 0;
+            this.dropInbox("fatal");
             // Queued `sendSync` callers will never get a turn — fail them now.
             for (const [, reject] of this.pendingSends) reject(error);
             this.pendingSends.clear();
@@ -1077,6 +1091,18 @@ export class AgentLoop implements HookTarget {
     }
     // The loop is gone (stop / fatal) — nothing more will become idle.
     for (const done of [...this.idleWaiters]) done();
+  }
+
+  /**
+   * `promise`, or `onInterrupt` as soon as the current turn is interrupted —
+   * a host callback that never settles must not pin the turn open.
+   */
+  private untilInterrupted<T>(promise: Promise<T>, onInterrupt: T): Promise<T> {
+    const signal = this.world.signal;
+    return raceAbort(signal, promise).catch((err) => {
+      if (err instanceof AbortError && signal?.aborted) return onInterrupt;
+      throw err;
+    });
   }
 
   private nextToolId(): string {
@@ -1134,7 +1160,9 @@ export class AgentLoop implements HookTarget {
         const id = `confirm_${++this.requestCounter}`;
         if (opts.confirm) {
           const req = this.emit({ type: "confirm_request", id, command });
-          return opts.confirm(command).then((ok) => {
+          // An interrupt answers "no" (as in the default flow) instead of
+          // waiting on the host's callback; a late answer is ignored.
+          return this.untilInterrupted(opts.confirm(command), false).then((ok) => {
             this.emit({ type: "confirm_response", id, ok }, req.eventId);
             return ok;
           });
@@ -1152,7 +1180,7 @@ export class AgentLoop implements HookTarget {
         const id = `ask_${++this.requestCounter}`;
         if (opts.ask) {
           const req = this.emit({ type: "ask_request", id, question });
-          return opts.ask(question).then((answer) => {
+          return this.untilInterrupted(opts.ask(question), "").then((answer) => {
             this.emit({ type: "ask_response", id, answer }, req.eventId);
             return answer;
           });

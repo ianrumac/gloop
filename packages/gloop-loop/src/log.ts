@@ -112,6 +112,8 @@ export class EventLog {
   private readonly onStoreError: (error: unknown, event: LogEvent) => void;
   private readonly _events: LogEvent[] = [];
   private readonly byId = new Map<string, LogEvent>();
+  /** `eventId` → its direct effects (see `children`), in log order. */
+  private readonly childIndex = new Map<string, LogEvent[]>();
   private readonly subscribers = new Set<LogSubscriber>();
   private seq = 0;
   private writeChain: Promise<void> = Promise.resolve();
@@ -145,6 +147,7 @@ export class EventLog {
       if (this.byId.has(event.eventId)) continue;
       this.byId.set(event.eventId, event);
       this._events.push(event);
+      this.indexChild(event);
       if (event.seq > this.seq) this.seq = event.seq;
     }
     return this.events();
@@ -165,6 +168,7 @@ export class EventLog {
     const event = { ...payload, ...envelope } as E & EventEnvelope;
     this._events.push(event as LogEvent);
     this.byId.set(event.eventId, event as LogEvent);
+    this.indexChild(event as LogEvent);
 
     // Queue the persistent write BEFORE notifying, so a subscriber that
     // calls `flush()` (e.g. sendSync settling on turn_end) waits for this
@@ -273,28 +277,41 @@ export class EventLog {
    * fan-out to several agents shows up here as several children.
    */
   children(eventId: string): LogEvent[] {
-    return this._events.filter(
-      (e) =>
-        e.parent === eventId ||
-        (e.type === "message_queued" && e.message.cause?.eventId === eventId),
-    );
+    return [...(this.childIndex.get(eventId) ?? [])];
   }
 
   /** Every event (transitively) caused by `eventId`, in log order. */
   descendants(eventId: string): LogEvent[] {
     const out: LogEvent[] = [];
     const seen = new Set<string>([eventId]);
-    const frontier = [eventId];
-    while (frontier.length) {
-      const id = frontier.shift()!;
-      for (const child of this.children(id)) {
+    const stack = [eventId];
+    while (stack.length) {
+      const kids = this.childIndex.get(stack.pop()!);
+      if (!kids) continue;
+      for (const child of kids) {
         if (seen.has(child.eventId)) continue;
         seen.add(child.eventId);
         out.push(child);
-        frontier.push(child.eventId);
+        stack.push(child.eventId);
       }
     }
     return out.sort((a, b) => a.seq - b.seq);
+  }
+
+  /**
+   * Record `event` under the events it is a direct effect of: its `parent`
+   * and, for a `message_queued`, its `message.cause` (once if they agree).
+   * Keeps `children` / `descendants` proportional to the answer, not the log.
+   */
+  private indexChild(event: LogEvent): void {
+    const add = (id: string): void => {
+      const list = this.childIndex.get(id);
+      if (list) list.push(event);
+      else this.childIndex.set(id, [event]);
+    };
+    if (event.parent !== undefined) add(event.parent);
+    const cause = event.type === "message_queued" ? event.message.cause?.eventId : undefined;
+    if (cause !== undefined && cause !== event.parent) add(cause);
   }
 
   get size(): number {

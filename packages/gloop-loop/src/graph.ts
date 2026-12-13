@@ -68,7 +68,9 @@ export function projectGraph(events: Iterable<LogEvent>): AgentGraph {
     byId.set(e.eventId, e);
     if (e.type === "message_queued") {
       const k = `${e.agent}:${e.message.id ?? `seq_${e.seq}`}`;
-      queued.set(k, [...(queued.get(k) ?? []), e]);
+      const list = queued.get(k);
+      if (list) list.push(e);
+      else queued.set(k, [e]);
     }
   }
 
@@ -96,9 +98,15 @@ export function projectGraph(events: Iterable<LogEvent>): AgentGraph {
     });
   };
 
-  const agents = [...new Set(all.map((e) => e.agent))];
-  for (const agent of agents) {
-    const st = projectState(all, agent);
+  // Bucket by agent once: folding the whole log per agent was O(agents·n).
+  const byAgent = new Map<string, LogEvent[]>();
+  for (const e of all) {
+    const list = byAgent.get(e.agent);
+    if (list) list.push(e);
+    else byAgent.set(e.agent, [e]);
+  }
+  for (const [agent, events] of byAgent) {
+    const st = projectState(events, agent);
     for (const t of st.turns) push(agent, t.id, t.message, t.status, t);
     if (st.currentTurn) push(agent, st.currentTurn.id, st.currentTurn.message, "running", st.currentTurn);
     for (const m of st.inbox) push(agent, m.id ?? "", m, "queued");

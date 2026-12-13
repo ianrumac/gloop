@@ -169,6 +169,7 @@ export type {
   BusyEvent,
   IdleEvent,
   QueueChangedEvent,
+  MessagesDroppedEvent,
   UserMessageEvent,
   AssistantMessageEvent,
   ToolMessageEvent,
