@@ -13,12 +13,18 @@ export interface VoiceModel {
   name: string;
   /** Voices a TTS / speech model offers; empty when the model has a default. */
   voices: string[];
+  /** A conversation model that answers in audio itself (true speech-to-speech). */
+  speaks?: boolean;
 }
 
 export interface VoiceCatalog {
   stt: VoiceModel[];
   tts: VoiceModel[];
-  /** Chat models that take audio in and give audio out. */
+  /**
+   * Models voice mode can talk to: chat models that take audio in and can
+   * call tools.  Those with `speaks` answer in audio; the rest answer in
+   * text, which a text-to-speech model then says.
+   */
   s2s: VoiceModel[];
 }
 
@@ -35,7 +41,7 @@ export type SpeechMessage =
   | { role: "system" | "user" | "assistant"; content: string }
   | { role: "user"; content: ({ type: "text"; text: string } | { type: "input_audio"; input_audio: { data: string; format: string } })[] }
   | { role: "assistant"; content: string | null; tool_calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
-  | { role: "tool"; tool_call_id: string; content: string };
+  | { role: "tool"; tool_call_id: string; name?: string; content: string };
 
 export interface SpeechTool {
   name: string;
@@ -56,7 +62,7 @@ export interface VoiceApi {
   /** One turn of a speech-to-speech model: messages in, spoken reply (or tool calls) out. */
   converse(
     messages: SpeechMessage[],
-    options: { model: string; voice: string; tools?: SpeechTool[] },
+    options: { model: string; voice: string; tools?: SpeechTool[]; audioOut?: boolean },
     signal?: AbortSignal,
   ): Promise<SpokenReply>;
 }
@@ -71,12 +77,13 @@ export const FALLBACK_CATALOG: VoiceCatalog = {
   ],
   tts: [
     { id: "elevenlabs/eleven-v4-turbo", name: "ElevenLabs v4 Turbo", voices: ["george", "sarah", "adam", "alice", "bella", "brian", "jessica", "lily"] },
-    { id: "hexgrad/kokoro-82m", name: "Kokoro 82M", voices: ["af_heart", "am_adam", "bf_emma"] },
+    { id: "hexgrad/kokoro-82m", name: "Kokoro 82M", voices: ["af_heart", "af_bella", "am_adam", "bf_emma"] },
     { id: "x-ai/grok-voice-tts-1.0", name: "Grok Voice TTS", voices: ["eve", "ara", "rex", "sal", "leo"] },
   ],
   s2s: [
-    { id: "openai/gpt-audio-mini", name: "GPT Audio mini", voices: ["alloy", "echo", "fable", "onyx", "nova", "shimmer"] },
-    { id: "openai/gpt-audio", name: "GPT Audio", voices: ["alloy", "echo", "fable", "onyx", "nova", "shimmer"] },
+    { id: "google/gemini-2.5-flash-lite", name: "Gemini 2.5 Flash Lite", voices: [] },
+    { id: "qwen/qwen3.8-omni-flash", name: "Qwen 3.8 Omni Flash", voices: [] },
+    { id: "openai/gpt-audio-mini", name: "GPT Audio mini", voices: ["alloy", "echo", "fable", "onyx", "nova", "shimmer"], speaks: true },
   ],
 };
 
@@ -84,6 +91,12 @@ const S2S_VOICES = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"];
 
 function base64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+}
+
+/** Prompt price of a model in a listing, for ordering cheapest first. */
+function price(list: any[], id: string): number {
+  const p = Number(list.find((m) => m.id === id)?.pricing?.prompt);
+  return Number.isFinite(p) && p >= 0 ? p : Number.MAX_VALUE;
 }
 
 export interface OpenRouterVoiceOptions {
@@ -127,18 +140,24 @@ export class OpenRouterVoice implements VoiceApi {
       name: String(m.name ?? m.id),
       voices: Array.isArray(m.supported_voices) && m.supported_voices.length > 0 ? m.supported_voices.map(String) : fallbackVoices,
     });
-    const [stt, tts, audio] = await Promise.all([
+    const [stt, tts, hears] = await Promise.all([
       list("output_modalities=transcription"),
       list("output_modalities=speech"),
-      list("output_modalities=audio"),
+      list("input_modalities=audio"),
     ]);
     return {
       stt: stt.map((m) => model(m)),
       tts: tts.map((m) => model(m)),
-      // Audio out alone is not a conversation (music models): require audio in too.
-      s2s: audio
-        .filter((m) => (m.architecture?.input_modalities ?? []).includes("audio"))
-        .map((m) => model(m, S2S_VOICES)),
+      // Voice mode needs a model that hears audio and can call the hand-off
+      // tool.  Routers, batch endpoints and aliases are not real choices.
+      s2s: hears
+        .filter((m) => (m.supported_parameters ?? []).includes("tools"))
+        .filter((m) => !/^~|:batch$|^openrouter\/|router/.test(String(m.id)))
+        .map((m) => {
+          const speaks = (m.architecture?.output_modalities ?? []).includes("audio");
+          return { ...model(m, speaks ? S2S_VOICES : []), speaks };
+        })
+        .sort((a, b) => price(hears, a.id) - price(hears, b.id)),
     };
   }
 
@@ -166,7 +185,7 @@ export class OpenRouterVoice implements VoiceApi {
 
   async converse(
     messages: SpeechMessage[],
-    options: { model: string; voice: string; tools?: SpeechTool[] },
+    options: { model: string; voice: string; tools?: SpeechTool[]; audioOut?: boolean },
     signal?: AbortSignal,
   ): Promise<SpokenReply> {
     const res = await this.fetch(`${this.base}/chat/completions`, {
@@ -175,9 +194,9 @@ export class OpenRouterVoice implements VoiceApi {
       body: JSON.stringify({
         model: options.model,
         messages,
-        modalities: ["text", "audio"],
-        // Audio output is only served streamed, and only as pcm16.
-        audio: { voice: options.voice, format: "pcm16" },
+        // Audio output is only served streamed, and only as pcm16.  A model
+        // that answers in text is asked for nothing special.
+        ...(options.audioOut === false ? {} : { modalities: ["text", "audio"], audio: { voice: options.voice, format: "pcm16" } }),
         stream: true,
         ...(options.tools?.length
           ? { tools: options.tools.map((t) => ({ type: "function", function: t })) }

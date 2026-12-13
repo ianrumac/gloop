@@ -7,9 +7,9 @@ a conversation, a composer — but the whole interface is a
 [Hypen](https://github.com/hypen-lang/hypen) app that the agent on the other
 end (a [gloop-loop](../gloop-loop) `AgentLoop`) can change. Ask *"show me a
 tree of all the experiments we are running"* and a Hypen component is written,
-cached, and mounted inline in the conversation — not an artifact in a side
-frame, but a live part of the same UI, with its own data and buttons that talk
-back to the agent.
+cached, and opened in the canvas beside the conversation — a live part of the
+same UI, with its own data and buttons that talk back to the agent. The
+conversation can be hidden, leaving the apps and a composer.
 
 ```bash
 bun install
@@ -19,7 +19,7 @@ bun run demo                       # no API key: a canned agent that draws an ex
 OPENROUTER_API_KEY=… bun start     # the real thing, in the current project
 ```
 
-![Astral: sidebar with threads, a conversation with collapsed tool steps and an inline app, and voice mode](docs/demo.png)
+![Astral: sidebar with threads, the conversation, and an app open in the canvas](docs/demo.png)
 
 Then open `http://localhost:4321`, or build the native window (below).
 `astral --help` lists the flags (`--dir`, `--port`, `--model`, `--resume`,
@@ -34,6 +34,10 @@ Then open `http://localhost:4321`, or build the native window (below).
 - A **thread** is one conversation with its own agent and history, in
   `.astral/conversations/<id>/`. Threads keep running when another is on
   screen. `Cmd/Ctrl+N` starts one.
+- **The canvas** holds apps as tabs beside the conversation. `Hide chat` in
+  the top bar gives the canvas the whole window (the composer moves under it);
+  the sidebar hides too. Apps are not part of the chat unless the agent
+  places one inline on purpose (`ui.show(name, "inline")`).
 - In the conversation, a run of tool calls is one collapsed line
   ("3 steps") that expands to the calls; replies render markdown as
   paragraphs, headings, lists and code; a question the agent asks is answered
@@ -87,7 +91,7 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 
 | File | What it is |
 | --- | --- |
-| `ui/{App,Sidebar,Message,Composer,Voice}.hypen` | the stock shell, copied into a project on first run |
+| `ui/{App,Sidebar,Chat,Message,Composer,Canvas,Voice}.hypen` | the stock shell, copied into a project on first run |
 | `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
 | `src/renderer.ts` | the render agent |
 | `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `setTheme`, `reshape`, `revertShell`, `resetShell` |
@@ -113,23 +117,24 @@ Speech models come from OpenRouter.
 - **Dictate** (`Cmd/Ctrl+D`, or the button in the composer): the microphone
   as a keyboard. Record, press again, and the text lands in the composer for
   you to edit and send.
-- **Voice mode** (`Cmd/Ctrl+Shift+D`, or the button): a conversation with a
-  speech-to-speech model (`openai/gpt-audio-mini` by default). Your audio goes
-  to it as audio and its answer comes back as audio — there is no
-  transcription step — and it listens again when it has finished speaking.
-  The speech model is not the agent: it cannot read files or draw. It has one
-  tool, `ask_agent`, which hands a request to the thread's agent; the agent's
-  work and reply appear in the thread as usual, and the speech model tells you
-  the gist. Small talk it answers itself.
+- **Voice mode** (`Cmd/Ctrl+Shift+D`, or the button): a spoken conversation.
+  Your audio goes to a model that hears audio directly — there is no
+  transcription step — and its answer is spoken; then it listens again. That
+  model is not the agent: it has one tool, `ask_agent`, which hands a request
+  to the thread's agent, and it then tells you the gist. Small talk it answers
+  itself. The default pair is inexpensive: `google/gemini-2.5-flash-lite`
+  listening and `hexgrad/kokoro-82m` speaking. Any audio-hearing model with
+  tool calls can be chosen (listed cheapest first); one that also answers in
+  audio (`openai/gpt-audio-mini`, `gpt-audio`) is played directly.
 - **Read replies aloud** speaks replies to typed messages with a text-to-speech
   model; `Esc` stops speech.
 - The sliders button at the bottom of the sidebar opens the voice settings: dropdowns (with a filter) for the
-  voice-mode model and its voice, the dictation model, and the read-aloud
-  model and voice. The lists are fetched live from
+  voice-mode model, the voice model and voice, and the dictation model. The
+  lists are fetched live from
   OpenRouter's catalogue, with a built-in shortlist offline. Choices are kept
   per project in `.astral/voice.json`.
 
-![Voice mode in the native window](docs/voice.png)
+![The chat hidden: the canvas and a composer](docs/voice.png)
 
 The **microphone** is the window's own. The native app records through
 Hypen's `mic.record` (built into the binary, no extra tools) and streams the
@@ -146,12 +151,12 @@ on the server's machine: `rec` (sox), `pw-record`, `parecord`, `arecord` or
 (built into macOS), `ffplay`, `mpv`, `play` and others, or `ASTRAL_PLAY_CMD`.
 
 Checked against real models through OpenRouter, with synthesized speech
-standing in for a microphone: dictation transcribes correctly; a voice-mode
-turn the speech model answers itself takes about two seconds; a turn handed to
-the agent (which drew an app) took 15–40 seconds, most of it the agent; and a
-follow-up question used the previous turn's context. The speech model's
-summary of the agent's answer is a paraphrase and can be loose. Not yet
-exercised: a physical microphone and speaker, and the end-of-speech detection.
+standing in for a microphone, on both routes (Gemini + Kokoro, and GPT Audio
+mini): dictation transcribes correctly; a turn the voice model answers itself
+takes about two seconds; a turn handed to the agent took 8–40 seconds, most of
+it the agent; follow-up questions used the earlier turns. The spoken summary
+of the agent's answer is a paraphrase and can be loose. Not yet exercised: a
+physical microphone and speaker, and the end-of-speech detection.
 
 ## Native app
 
@@ -180,7 +185,9 @@ Both files can then be copied anywhere together. The window is only a
 renderer: the interface is still `.hypen` source parsed at runtime, so it
 changes without rebuilding either binary.
 
-Checked under Xvfb with software Vulkan: typing and Enter to send, apps
+The window has no title bar of its own on macOS: the content runs to the top
+and the window buttons float over the sidebar (untried — there is no Mac
+here). Checked on Linux under Xvfb with software Vulkan: typing and Enter to send, apps
 mounting after a live reload, clicks inside apps, pin to stage, `ui.reshape`
 and `ui.setTheme`. Known gaps:
 

@@ -1,81 +1,65 @@
 // The Astral shell: the layout of the whole window. Each part is a file the
 // render agent can rewrite:
-//   App.hypen       this file — sidebar, conversation, composer, stage
+//   App.hypen       this file — sidebar, top bar, conversation, canvas
 //   Sidebar.hypen   project switcher, threads, apps
+//   Chat.hypen      the conversation pane: messages, welcome screen, composer
 //   Message.hypen   what one conversation entry looks like
 //   Composer.hypen  the input card (and the voice-mode bar)
+//   Canvas.hypen    apps open beside the conversation, as tabs
 //   Voice.hypen     voice status and the model settings panel
 //
 // State: @state.messages (see Message.hypen), @state.empty, @state.busy, @state.status,
-//        @state.title, @state.pinned [{ id, app }], @state.apps [{ id, name, description }],
-//        @state.data.<App>, @state.threads [{ id, title, when, active, busy }],
-//        @state.project { name, path }, @state.projects, @state.nav, @state.suggestions [{ id, text }],
+//        @state.title, @state.apps [{ id, name, description }], @state.data.<App>,
+//        @state.view { chat, chatHidden, chatWide, sidebar, sidebarHidden, canvas, split, tabs, shown, canvasEmpty, inset, barInset },
+//        @state.threads, @state.project, @state.projects, @state.nav, @state.suggestions [{ id, text }],
 //        @state.input, @state.voice, @state.theme.<token> — use theme tokens, not literal colours
-// Actions: send, stop, suggest(text), newThread, openThread(id), deleteThread(id), toggleSteps(id),
-//          projectsMenu, openProject(path), openApp(name), closeApp(name),
+// Actions: send, stop, suggest(text), newThread, openThread(id), toggleSteps(id),
+//          toggleChat, toggleSidebar, openApp(name), closeApp(name), projectsMenu, openProject(path),
 //          emit(event, ...) -> forwarded to the agent, set(path, value)
+// Hover and press feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+// — a translucent grey that reads on any theme. Do not set backgroundColor on the same node.
 Row {
-  Sidebar()
+  If(@state.view.sidebar) { Sidebar() }
 
   Column {
     Row {
-      Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text)
+      Button { Icon(@resources.panel, size: 16) }
+        .onClick(@actions.toggleSidebar)
+        .padding(7).border("none").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text).marginLeft(6)
       Spacer()
       If(@state.busy) {
         Row {
           Spinner().width(12).height(12)
           Text("@{state.status}").fontSize(12).color(@state.theme.textDim)
-        }.gap(8).alignItems("center")
+        }.gap(8).alignItems("center").marginRight(8).enter(fade)
       }
+      Button {
+        Row {
+          Icon(@resources.chat, size: 15)
+          Text("@{state.view.chat ? 'Hide chat' : 'Show chat'}").fontSize(12).color(@state.theme.textDim)
+        }.gap(6).alignItems("center")
+      }
+        .onClick(@actions.toggleChat)
+        .padding(6).paddingLeft(9).paddingRight(10).border("none").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
     }
-      .alignItems("center").height(48).paddingLeft(24).paddingRight(24)
+      .alignItems("center").height(48).paddingLeft(12).paddingRight(12).marginLeft(@state.view.barInset)
       .borderBottom("1px solid @{state.theme.border}")
 
-    Column {
-      Column {
-        If(@state.empty) {
-          Column {
-            Icon(@resources.sparkle, size: 28)
-            Text("What are we working on?").fontSize(22).fontWeight(600).color(@state.theme.text)
-            Text("@{state.project.path}").fontSize(12).color(@state.theme.textMuted).fontFamily(@state.theme.mono)
-            Column {
-              ForEach(items: @state.suggestions, key: "id") {
-                Button { Text("@{item.text}").fontSize(13).color(@state.theme.textDim) }
-                  .onClick(@actions.suggest, text: @item.text)
-                  .padding(10).paddingLeft(14).paddingRight(14).backgroundColor(@state.theme.panel)
-                  .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
-                  .cursor("pointer").textAlign("left")
-              }
-            }.gap(8).marginTop(14)
-          }.gap(10).alignItems("flex-start").paddingTop(72).paddingBottom(48)
-        }
-        ForEach(items: @state.messages, key: "id") {
-          Message()
-        }
-      }.gap(18).width("100%").maxWidth(780).alignSelf("center").padding(24)
-    }
-      .flex(1).overflow("auto").flexDirection("column-reverse").minHeight(0)
-
-    Column {
-      Voice()
-      Composer()
-    }.gap(8).width("100%").maxWidth(780).alignSelf("center").padding(24).paddingTop(0)
+    Row {
+      // The conversation: full width on its own, a narrow column beside an open canvas.
+      If(@state.view.chatWide) {
+        Column { Chat() }.flex(1).minWidth(0).minHeight(0).alignSelf("stretch")
+      }
+      If(@state.view.split) {
+        Column { Chat() }
+          .width(460).minHeight(0).alignSelf("stretch").borderRight("1px solid @{state.theme.border}")
+      }
+      If(@state.view.canvas) { Canvas() }
+    }.flex(1).minHeight(0).alignItems("stretch")
   }
-    .flex(1).minWidth(380).height("100vh").backgroundColor(@state.theme.bg)
-
-  ForEach(items: @state.pinned, key: "id") {
-    Column {
-      Row {
-        Icon(@resources.app, size: 15)
-        Text("@{item.app}").fontSize(13).fontWeight(600).color(@state.theme.text)
-        Spacer()
-        Button { Icon(@resources.close, size: 14) }
-          .onClick(@actions.closeApp, name: @item.app)
-          .padding(6).backgroundColor("transparent").border("none").borderRadius(6).cursor("pointer")
-      }.gap(8).alignItems("center").height(48).paddingLeft(18).paddingRight(12).borderBottom("1px solid @{state.theme.border}")
-      Column { AppHost() }.padding(18).overflow("auto").flex(1).minHeight(0)
-    }
-      .flex(1).minWidth(380).height("100vh").borderLeft("1px solid @{state.theme.border}").backgroundColor(@state.theme.panel)
-  }
+    .flex(1).minWidth(0).height("100vh").backgroundColor(@state.theme.bg)
 }
   .width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)

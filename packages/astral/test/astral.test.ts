@@ -126,7 +126,7 @@ describe("canvas", () => {
     expect(meta.brief).toStartWith("Tree of the running experiments");
     expect(meta.shape).toContain("rows: Array<{ id: string");
 
-    expect(kinds(a)).toEqual(["user", "steps", "app", "assistant"]);
+    expect(kinds(a)).toEqual(["user", "steps", "ref", "assistant"]);
     const steps = a.store.state.messages[1]!;
     expect(steps).toMatchObject({ state: "ok", text: "3 steps", open: false });
     expect(steps.steps.map((s) => [s.nested, s.label.split("(")[0]])).toEqual([[false, expect.any(String)], [true, "ui.list"], [true, "ui.render"]]);
@@ -150,7 +150,43 @@ describe("canvas", () => {
     writeFileSync(file, readFileSync(file, "utf8") + "// marker\n");
     await say(a, "show experiments again");
     expect(readFileSync(file, "utf8")).toEndWith("// marker\n");
-    expect(kinds(a).filter((k) => k === "app")).toHaveLength(2);
+    // Already open in the canvas: focused, not announced a second time.
+    expect(kinds(a).filter((k) => k === "ref")).toHaveLength(1);
+    expect(a.store.state.view.tabs).toEqual([{ id: "tab-ExperimentTree", app: "ExperimentTree", active: true }]);
+  });
+
+  test("apps open in the canvas, not in the chat; the chat and sidebar can be hidden", async () => {
+    const a = await boot();
+    const act = (name: string, payload: unknown = {}) =>
+      (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state: a.store.state, context: undefined });
+    expect(a.store.state.view).toMatchObject({ chat: true, canvas: false, split: false, canvasEmpty: true });
+    await say(a, "show experiments");
+    expect(a.store.state.view).toMatchObject({ canvas: true, split: true, canvasEmpty: false });
+    expect(a.store.state.view.shown).toEqual([{ id: "shown-ExperimentTree", app: "ExperimentTree" }]);
+    expect(kinds(a)).not.toContain("app"); // nothing embedded in the conversation
+
+    act("toggleChat");
+    expect(a.store.state.view).toMatchObject({ chat: false, chatHidden: true, canvas: true, split: false });
+    await say(a, "hello"); // still usable with the chat hidden
+    expect(a.store.state.messages.at(-1)!.kind).toBe("assistant");
+
+    act("closeApp", { name: "ExperimentTree" });
+    // With the chat hidden the canvas stays, showing its empty state.
+    expect(a.store.state.view).toMatchObject({ canvas: true, canvasEmpty: true, tabs: [] });
+    act("toggleChat");
+    expect(a.store.state.view).toMatchObject({ chat: true, canvas: false });
+
+    act("openApp", { name: "ExperimentTree" }); // opened by hand: no line in the chat
+    expect(kinds(a).filter((k) => k === "ref")).toHaveLength(1);
+    act("toggleSidebar");
+    expect(a.store.state.view).toMatchObject({ sidebar: false, sidebarHidden: true });
+  });
+
+  test("an app can still be placed inline when it belongs in the answer", async () => {
+    const a = await boot();
+    await say(a, "show experiments");
+    expect(await tool(a, "ShowApp").execute({ name: "ExperimentTree", placement: "inline" })).toBe("Showing ExperimentTree.");
+    expect(a.store.state.messages.at(-1)).toMatchObject({ kind: "app", app: "ExperimentTree" });
   });
 
   test("a ui event reaches the agent without appearing as a user message", async () => {
@@ -180,7 +216,7 @@ describe("canvas", () => {
     expect(a.store.state.theme).toMatchObject({ name: "paper", bg: "#f7f6f2" });
     expect(await tool(a, "SetTheme").execute({ theme: '{"accent":"#f59e0b","radius":4}' })).toBe("Theme set to paper*.");
     expect(await tool(a, "SetTheme").execute({ theme: '{"acent":"#fff"}' })).toStartWith('Error: unknown token "acent"');
-    for (const part of ["App", "Sidebar", "Message", "Composer", "Voice"] as const) {
+    for (const part of ["App", "Sidebar", "Chat", "Message", "Composer", "Canvas", "Voice"] as const) {
       expect(a.workspace.readShell(part)).not.toMatch(/#[0-9a-f]{6}/i);
     }
     await a.stop();
@@ -222,7 +258,7 @@ describe("threads and projects", () => {
     expect(JSON.stringify(await a.threads.active.history())).not.toContain("show experiments");
 
     a.threads.open(first.id);
-    expect(kinds(a)).toEqual(["user", "steps", "app", "assistant"]);
+    expect(kinds(a)).toEqual(["user", "steps", "ref", "assistant"]);
     expect(a.store.state.title).toBe("show experiments");
   });
 
@@ -244,7 +280,7 @@ describe("threads and projects", () => {
     a.threads.startNew();
     await first.idle();
     expect(a.store.state.messages).toHaveLength(0);
-    expect(first.messages.map((m) => m.kind)).toEqual(["user", "steps", "app", "assistant"]);
+    expect(first.messages.map((m) => m.kind)).toEqual(["user", "steps", "ref", "assistant"]);
   });
 
   test("threads and their history come back on resume; apps belong to the project", async () => {
@@ -255,7 +291,7 @@ describe("threads and projects", () => {
 
     const resumed = await boot({ resume: true });
     expect(resumed.threads.active.id).toBe(id);
-    expect(kinds(resumed)).toEqual(["user", "steps", "app", "assistant"]);
+    expect(kinds(resumed)).toEqual(["user", "steps", "ref", "assistant"]);
     expect(JSON.stringify(await resumed.threads.active.history())).toContain("show experiments");
     await resumed.stop();
 

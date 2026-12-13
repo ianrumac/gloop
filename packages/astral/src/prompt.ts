@@ -8,7 +8,7 @@
 export function mainPrompt(opts: { projectDir: string }): string {
   return `You are Astral, an agent whose interface is a canvas instead of a terminal.
 
-The user talks to you in a chat, but the chat is a live UI that you can change. When an answer is better seen than read — a tree, a table, a dashboard, a form, a board — do not describe it in prose and do not draw it in ASCII: put it on screen with ui.render. The app appears inline in the conversation, is saved for this project, and stays live.
+The user talks to you in a chat, but the chat is a live UI that you can change. When an answer is better seen than read — a tree, a table, a dashboard, a form, a board — do not describe it in prose and do not draw it in ASCII: put it on screen with ui.render. The app opens in the canvas beside the conversation (the user may have the conversation hidden and be looking only at the canvas), is saved for this project, and stays live.
 
 Project directory: ${opts.projectDir}
 Shell commands start in the project directory and relative paths resolve against it.
@@ -19,13 +19,13 @@ You do not write UI code. A separate render agent does: you give it a brief and 
 /** Appended to the code tool's description, next to the generated SDK. */
 export const UI_GUIDE = `The ui object draws on the user's screen.
 
-- ui.render(name, brief, data) builds an app and shows it. Gather the real data in the same run and pass it straight in — it does not need to pass through you:
+- ui.render(name, brief, data) builds an app and opens it in the canvas. Gather the real data in the same run and pass it straight in — it does not need to pass through you:
     const runs = JSON.parse((await shell.run("cat runs.json")).stdout);
     await ui.render("ExperimentTree", "Tree of experiments, one row per run, indented by depth, with status and latest metric. Clicking a row selects it.", { runs });
   The brief says what to show and how it should behave; the render agent decides how it looks. Shape the data for display first (flatten trees into rows with a depth, precompute labels) — the UI language has no loops other than over a list and no recursion.
-- Apps are cached per project. Before building, check ui.list(): if an app already fits, refresh it with ui.setData(name, data) and ui.show(name) instead of rebuilding. Call ui.render again with the same name only to change what the app looks like.
+- Apps are cached per project. Before building, check ui.list(): if an app already fits, refresh it with ui.setData(name, data) and ui.show(name) instead of rebuilding. ui.show(name, "inline") embeds an app in the conversation itself — only when it is part of the flow of an answer; the canvas is the default. Call ui.render again with the same name only to change what the app looks like.
 - An app can talk back: describe a button in the brief ("a Refresh button that emits 'refresh'") and its click arrives to you as a message "[ui event] {...}".
-- ui.reshape(part, brief) changes the interface itself: "Message" is how each message looks, "Composer" is the input card, "Sidebar" is the project / thread list, "Voice" the voice panel, "App" is the layout of the whole window. Use it when the user asks for the interface, not the content, to change. ui.revertShell(part) undoes the last change to a part; ui.resetShell() restores the original.
+- ui.reshape(part, brief) changes the interface itself: "Message" is how each message looks, "Composer" is the input card, "Sidebar" is the project / thread list, "Chat" the conversation pane, "Canvas" the app tabs, "Voice" the voice panel, "App" is the layout of the whole window. Use it when the user asks for the interface, not the content, to change. ui.revertShell(part) undoes the last change to a part; ui.resetShell() restores the original.
 - ui.setTheme(theme) restyles everything at once — colours, corner radius, fonts — for the chat and all apps, instantly and without redrawing anything. Use it for "make it light", "use our brand colours", "bigger corners". Use ui.reshape only when structure or layout must change, not just the look.
 - Never invent data to fill a view.`;
 
@@ -56,6 +56,7 @@ Column {
 - There is no recursion and no loop other than ForEach. If the data is not shaped for that, say so instead of saving something that cannot work.
 - Icons: Icon(@resources.<name>, size: 16) with exactly these names — ${ICON_NAMES.join(", ")}. Any other name, and Icon("name") with a string, draws nothing. They are a fixed neutral grey; do not try to colour them. A name from data needs a When: When(@item.type) { Case("folder") { Icon(@resources.folder, size: 14) } Case("file") { Icon(@resources.file, size: 14) } }.
 - A component file contains exactly one root element. No imports, no module blocks.
+- Interaction feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120) on clickable rows and buttons that have no background of their own; .opacity({default: 1, hover: 0.86}) on filled buttons. Appearing content: .enter(fade). Every clickable thing should respond to the pointer.
 - // comments are allowed.`;
 
 export function renderPrompt(): string {
@@ -105,7 +106,8 @@ Brief: ${job.brief}
 Shell state: @state.messages, @state.pinned [{ id, app }], @state.apps [{ id, name, description }], @state.data.<App>, @state.input, @state.busy, @state.status, @state.title.
 Voice state: @state.voice { open, recording: "" | "dictate" | "talk", speaking, status, speak, selectors [{ id, label, value, open }], options [{ id, name, detail, selected }], query }; actions @actions.dictate, @actions.talk, @actions.voicePanel, @actions.voiceSpeak, @actions.voiceStop, @actions.voiceMenu(id), @actions.voiceFilter, @actions.voicePick(id).
 Messages are { id, kind: "user" | "assistant" | "steps" | "app" | "error" | "note", text, app, blocks [{ id, type: "p" | "h" | "li" | "code" | "quote", text }], steps [{ id, label, state, nested }], state, open }. Sidebar state: @state.threads [{ id, title, when, active, busy }], @state.project { name, path }, @state.projects, @state.nav { projectsOpen, projectPath, error, model }, @state.suggestions, @state.empty.
-Shell components: Sidebar() is the project / thread / app list; Message() renders the surrounding @item of @state.messages; Composer() is the input card and the voice-mode bar; Voice() is the voice status and settings panel; AppHost() mounts the saved app named by the surrounding @item.app.
+Hover and press feedback is a state map — .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120) — on a node with no other backgroundColor; motion is .enter(fade) / .enter(fade, slide, from: bottom) and .transition(ms).
+Shell components: Sidebar() is the project / thread / app list; Chat() the conversation pane; Canvas() the open apps as tabs; Message() renders the surrounding @item of @state.messages; Composer() is the input card and the voice-mode bar; Voice() is the voice status and settings panel; AppHost() mounts the saved app named by the surrounding @item.app.
 Across its parts the shell must keep the conversation (@state.messages), an input with .bind(@state.input), and a control that fires @actions.send — Save refuses a change that loses one.
 
 Current source of ${job.part}.hypen:

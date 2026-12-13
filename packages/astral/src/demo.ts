@@ -100,7 +100,7 @@ export class DemoProvider implements AIProvider {
       if (content.includes("Updated data")) return say("Refreshed.");
       if (content.includes("Theme set") || content.includes('"accentFill"')) return say("Theme changed — the shell and every app follow it.");
       if (content.includes("Reshaped") || content.includes('"part"') || content.includes("Shell reset")) return say("Done — the chat itself just changed.");
-      return say("Done — it's live above. Click a row to select it, or pin it to keep it beside the chat.");
+      return say("Done — it's open in the canvas. Click a row to select it; hide the chat if you want the whole window for it.");
     }
     const text = content.toLowerCase();
     if (text.startsWith("[ui event]")) {
@@ -131,7 +131,7 @@ export class DemoProvider implements AIProvider {
     return say(
       "This is **demo mode** — no model is attached, so I only know a few tricks:\n\n" +
       "## Things to try\n" +
-      "- `show me a tree of all the experiments we are running` draws an app inline\n" +
+      "- `show me a tree of all the experiments we are running` draws an app in the canvas\n" +
       "- `switch to the paper theme` restyles everything\n" +
       "- `make my chat bubbles green` rewrites part of this interface\n\n" +
       "Start with a key to talk to a real agent:\n" +

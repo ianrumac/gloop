@@ -68,6 +68,10 @@ fn main() -> ExitCode {
     // binary, so the window looks the same on every machine.
     DesktopApp::new()
         .title("Astral")
+        // macOS: no title bar of its own — the content runs to the top edge
+        // and the window buttons float over the sidebar, which leaves room
+        // for them (ASTRAL_TITLEBAR_INSET below). No-op elsewhere.
+        .unified_titlebar(true)
         .size(1280, 820)
         .font(include_bytes!("../fonts/Geist-Regular.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-Medium.ttf").as_slice())
@@ -137,6 +141,13 @@ fn start_server(args: &[String]) -> Result<(String, Server), String> {
     // `Child` for as long as this process does, so the server also stops if
     // the window is killed and `Server::drop` never runs.
     command.env("ASTRAL_EXIT_WITH_PARENT", "1").stdin(Stdio::piped());
+    // Tell the interface how much room the floating window buttons need.
+    if cfg!(target_os = "macos") {
+        command.env(
+            "ASTRAL_TITLEBAR_INSET",
+            (hypen_renderer_desktop::WINDOW_CONTROLS_BAR_HEIGHT as u32).to_string(),
+        );
+    }
 
     let child = command
         .spawn()

@@ -22,7 +22,10 @@ export interface Pin { id: string; app: string }
 /** The two lists a thread owns; the store's state has the same two fields. */
 export interface TranscriptData {
   messages: Message[];
+  /** Apps open in the canvas, as tabs. */
   pinned: Pin[];
+  /** Which of them is showing. */
+  activeApp: string;
 }
 
 export interface ThreadMeta {
@@ -66,6 +69,7 @@ export function projectIO(projectDir: string): BuiltinIO {
 export class Thread implements TranscriptData {
   messages: Message[] = [];
   pinned: Pin[] = [];
+  activeApp = "";
   busy = false;
   status = "ready";
   title = NEW_TITLE;
@@ -113,6 +117,7 @@ export class Thread implements TranscriptData {
         }
       }
       this.pinned = saved.pinned ?? [];
+      this.activeApp = saved.activeApp ?? this.pinned.at(-1)?.app ?? "";
       this.title = saved.title ?? NEW_TITLE;
       this.updatedAt = saved.updatedAt ?? this.updatedAt;
       for (const m of this.messages) {
@@ -128,7 +133,7 @@ export class Thread implements TranscriptData {
     if (this.messages.length === 0 && this.title === NEW_TITLE) return; // nothing worth a file yet
     writeFileSync(
       this.transcriptFile,
-      JSON.stringify({ title: this.title, updatedAt: this.updatedAt, messages: this.messages, pinned: this.pinned }, null, 2) + "\n",
+      JSON.stringify({ title: this.title, updatedAt: this.updatedAt, messages: this.messages, pinned: this.pinned, activeApp: this.activeApp }, null, 2) + "\n",
     );
   }
 
@@ -244,7 +249,7 @@ export class Thread implements TranscriptData {
         this.waiters = [];
         if (waiters.length > 0) {
           // Someone asked on the user's behalf and will relay the answer themselves.
-          const shown = this.messages.filter((m) => m.kind === "app").at(-1)?.app;
+          const shown = this.messages.filter((m) => m.kind === "app" || m.kind === "ref").at(-1)?.app;
           for (const resolve of waiters) resolve(reply || (shown ? `Put ${shown} on screen.` : "Done."));
         } else {
           this.host.replied(this, reply);
@@ -416,6 +421,7 @@ export class Threads {
     this.host.view((d) => {
       d.messages = structuredClone(thread.messages);
       d.pinned = structuredClone(thread.pinned);
+      d.activeApp = thread.activeApp;
     });
     this.host.changed(thread);
   }

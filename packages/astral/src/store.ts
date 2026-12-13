@@ -24,8 +24,28 @@ export interface AstralState {
   messages: Message[];
   /** True while the active thread has no messages (the welcome screen shows). */
   empty: boolean;
-  /** Apps mounted on the stage, beside the chat. */
+  /** Apps open in the canvas of the active thread, and the one showing. */
   pinned: { id: string; app: string }[];
+  activeApp: string;
+  /** What the window is showing: which panes, and the canvas tabs. */
+  view: {
+    chat: boolean; chatHidden: boolean;
+    sidebar: boolean; sidebarHidden: boolean;
+    /** The canvas has something to show (or the chat is hidden, so it must). */
+    canvas: boolean;
+    /** The chat sits beside an open canvas, so it is narrow. */
+    split: boolean;
+    /** The chat is showing and has the width to itself. */
+    chatWide: boolean;
+    tabs: { id: string; app: string; active: boolean }[];
+    /** The active app, as a list of one for the template to mount. */
+    shown: { id: string; app: string }[];
+    /** Nothing is open in the canvas. */
+    canvasEmpty: boolean;
+    /** Space kept free for the window's own buttons (macOS): above the sidebar, or left of the top bar when it is hidden. */
+    inset: number;
+    barInset: number;
+  };
   /** Every saved app, for the launcher. */
   apps: { id: string; name: string; description: string }[];
   /** Per-app data: `data.<AppName>`. */
@@ -53,7 +73,8 @@ export interface Transcript {
 
 export function initialState(title: string): AstralState {
   return {
-    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], apps: [], data: {},
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], activeApp: "", apps: [], data: {},
+    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, split: false, chatWide: true, tabs: [], shown: [], canvasEmpty: true, inset: 0, barInset: 0 },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],
     nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },

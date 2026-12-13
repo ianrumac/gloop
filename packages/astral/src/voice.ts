@@ -24,7 +24,7 @@ import {
 } from "./voice-api.js";
 import type { Store } from "./store.js";
 
-export type SelectorId = "stt" | "tts" | "ttsVoice" | "s2s" | "s2sVoice";
+export type SelectorId = "s2s" | "tts" | "ttsVoice" | "stt";
 
 export interface VoiceSettings {
   speak: boolean;
@@ -63,18 +63,19 @@ export interface VoiceState extends VoiceSettings {
 export const DEFAULT_VOICE: VoiceSettings = {
   speak: false,
   stt: "openai/gpt-4o-mini-transcribe",
-  tts: "elevenlabs/eleven-v4-turbo",
-  ttsVoice: "george",
-  s2s: "openai/gpt-audio-mini",
+  // Inexpensive by default: a small model that hears audio directly, and a
+  // small voice.  Anything in the catalogue can be picked instead.
+  tts: "hexgrad/kokoro-82m",
+  ttsVoice: "af_heart",
+  s2s: "google/gemini-2.5-flash-lite",
   s2sVoice: "alloy",
 };
 
 const SELECTOR_LABELS: Record<SelectorId, string> = {
-  s2s: "Voice mode model",
-  s2sVoice: "Voice mode voice",
+  s2s: "Voice mode model (hears you)",
+  tts: "Voice model (speaks)",
+  ttsVoice: "Voice",
   stt: "Dictation model",
-  tts: "Read-aloud model",
-  ttsVoice: "Read-aloud voice",
 };
 
 /** The one thing the speech model can do besides talk. */
@@ -125,6 +126,12 @@ export function speakable(text: string, max = 1200): string {
   if (plain.length <= max) return plain;
   const cut = plain.slice(0, max);
   return cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, max - 200)).trim();
+}
+
+/** The first `count` sentences of a text. */
+export function firstSentences(text: string, count: number): string {
+  const parts = text.match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [text];
+  return parts.slice(0, count).join(" ").replace(/\s+/g, " ").trim() || text.slice(0, 200);
 }
 
 export interface VoiceOptions {
@@ -203,13 +210,12 @@ export class Voice {
       case "tts": return models(this.catalog.tts);
       case "s2s": return models(this.catalog.s2s);
       case "ttsVoice": return voices(this.catalog.tts, this.v.tts);
-      case "s2sVoice": return voices(this.catalog.s2s, this.v.s2s);
     }
   }
 
   private display(id: SelectorId): string {
     const value = this.v[id];
-    if (id === "ttsVoice" || id === "s2sVoice") return value || "default";
+    if (id === "ttsVoice") return value || "default";
     const list = id === "stt" ? this.catalog.stt : id === "tts" ? this.catalog.tts : this.catalog.s2s;
     return list.find((m) => m.id === value)?.name ?? value;
   }
@@ -256,11 +262,9 @@ export class Voice {
     if (!id || !this.choices(id).some((c) => c.id === value)) return;
     const patch: Partial<VoiceState> = { [id]: value };
     // A voice belongs to its model: changing the model picks one it has.
-    if (id === "tts" || id === "s2s") {
-      const list = id === "tts" ? this.catalog.tts : this.catalog.s2s;
-      const voices = list.find((m) => m.id === value)?.voices ?? [];
-      const key = id === "tts" ? "ttsVoice" : "s2sVoice";
-      if (!voices.includes(this.v[key])) patch[key] = voices[0] ?? "";
+    if (id === "tts") {
+      const voices = this.catalog.tts.find((m) => m.id === value)?.voices ?? [];
+      if (!voices.includes(this.v.ttsVoice)) patch.ttsVoice = voices[0] ?? "";
     }
     this.set(patch);
     this.refreshSelectors();
@@ -395,17 +399,28 @@ export class Voice {
   private async converse(wav: Uint8Array): Promise<void> {
     if (wav.length === 0) return this.setPhase("idle");
     const turn = (this.turn = new AbortController());
-    const options = { model: this.v.s2s, voice: this.v.s2sVoice || "alloy", tools: [ASK_AGENT] };
+    // A model that answers in audio is played as is; one that answers in
+    // text is given a voice by the text-to-speech model.
+    const native = this.catalog.s2s.find((m) => m.id === this.v.s2s)?.speaks === true;
+    const options = { model: this.v.s2s, voice: this.v.s2sVoice || "alloy", tools: [ASK_AGENT], audioOut: native };
+    const say = async (reply: { pcm: Uint8Array; transcript: string }) => {
+      if (native) return this.playAudio(pcm16ToWav(reply.pcm, S2S_SAMPLE_RATE), "wav", reply.pcm.length === 0);
+      const words = speakable(reply.transcript);
+      if (!words) return;
+      const mp3 = await this.o.api.speak(words, this.v.tts, this.v.ttsVoice || undefined, turn.signal);
+      return this.playAudio(mp3, "mp3", mp3.length === 0);
+    };
     const context = this.o.context?.().trim();
     const system: SpeechMessage = { role: "system", content: context ? `${VOICE_PROMPT}\n\nOn screen now:\n${context}` : VOICE_PROMPT };
     const spoken: SpeechMessage = { role: "user", content: [audioPart(wav)] };
     const exchange: SpeechMessage[] = [];
     let handedOff = false;
+    let agentSaid = "";
 
     let reply = await this.o.api.converse([system, ...this.history, spoken], options, turn.signal);
     for (let round = 0; reply.toolCalls.length > 0 && round < MAX_HANDOFFS; round++) {
       // Anything it said first ("let me check") is heard before the wait.
-      if (reply.pcm.length > 0) await this.playAudio(pcm16ToWav(reply.pcm, S2S_SAMPLE_RATE), "wav", false);
+      if (reply.pcm.length > 0 || reply.transcript) await say(reply);
       this.setPhase("thinking");
       this.set({ phaseLabel: "Working…" });
       exchange.push({
@@ -426,12 +441,29 @@ export class Voice {
             handedOff = true;
             // Shown in the thread as the user's message; the agent's work and reply follow it there.
             result = speakable(await this.o.ask(request), 2000) || "Done.";
+            agentSaid = result;
           }
         }
         if (turn.signal.aborted) return;
-        exchange.push({ role: "tool", tool_call_id: call.id, content: result });
+        exchange.push({ role: "tool", tool_call_id: call.id, name: call.name, content: result });
       }
-      reply = await this.o.api.converse([system, ...this.history, spoken, ...exchange], options, turn.signal);
+      try {
+        reply = await this.o.api.converse([system, ...this.history, spoken, ...exchange], options, turn.signal);
+      } catch (err) {
+        if (turn.signal.aborted || !agentSaid) throw err;
+        reply = { pcm: new Uint8Array(), transcript: "", toolCalls: [] };
+      }
+      // Some models return nothing after a tool result: the agent's own
+      // opening words are a better answer than silence.
+      if (!reply.transcript && reply.pcm.length === 0 && reply.toolCalls.length === 0 && agentSaid) {
+        reply = { pcm: new Uint8Array(), transcript: firstSentences(agentSaid, 2), toolCalls: [] };
+        if (native) {
+          const mp3 = await this.o.api.speak(reply.transcript, this.v.tts, this.v.ttsVoice || undefined, turn.signal);
+          await this.playAudio(mp3, "mp3", mp3.length === 0);
+          this.remember(spoken, exchange, reply.transcript);
+          return this.nextTurn();
+        }
+      }
     }
     if (turn.signal.aborted) return;
 
@@ -442,7 +474,7 @@ export class Voice {
       if (reply.transcript) this.o.store.push("assistant", reply.transcript);
     }
     this.remember(spoken, exchange, reply.transcript);
-    await this.playAudio(pcm16ToWav(reply.pcm, S2S_SAMPLE_RATE), "wav", reply.pcm.length === 0);
+    await say(reply);
     await this.nextTurn();
   }
 

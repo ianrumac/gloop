@@ -35,10 +35,12 @@ describe("OpenRouter voice client", () => {
     }
     if (u.includes("output_modalities=transcription")) return Response.json({ data: [{ id: "a/stt", name: "STT" }] });
     if (u.includes("output_modalities=speech")) return Response.json({ data: [{ id: "a/tts", name: "TTS", supported_voices: ["v1", "v2"] }] });
-    if (u.includes("output_modalities=audio")) {
+    if (u.includes("input_modalities=audio")) {
       return Response.json({ data: [
-        { id: "a/talk", name: "Talk", architecture: { input_modalities: ["text", "audio"] } },
-        { id: "a/music", name: "Music", architecture: { input_modalities: ["text"] } },
+        { id: "a/talk", name: "Talk", pricing: { prompt: "0.000002" }, supported_parameters: ["tools"], architecture: { output_modalities: ["text", "audio"] } },
+        { id: "a/cheap-hears", name: "Hears", pricing: { prompt: "0.0000001" }, supported_parameters: ["tools"], architecture: { output_modalities: ["text"] } },
+        { id: "a/no-tools", name: "NoTools", pricing: { prompt: "0" }, supported_parameters: [], architecture: { output_modalities: ["text"] } },
+        { id: "a/talk:batch", name: "Batch", pricing: { prompt: "0" }, supported_parameters: ["tools"], architecture: { output_modalities: ["text"] } },
       ] });
     }
     return new Response("nope", { status: 404 });
@@ -81,11 +83,18 @@ describe("OpenRouter voice client", () => {
     expect(reply.toolCalls).toEqual([{ id: "call_1", name: "ask_agent", arguments: '{"request":"list files"}' }]);
   });
 
-  test("the catalogue keeps only audio-in models as speech-to-speech", async () => {
+  test("voice-mode models are audio-hearing chat models with tools, cheapest first", async () => {
     const catalog = await api.catalog();
     expect(catalog.stt.map((m) => m.id)).toEqual(["a/stt"]);
     expect(catalog.tts[0]).toEqual({ id: "a/tts", name: "TTS", voices: ["v1", "v2"] });
-    expect(catalog.s2s.map((m) => m.id)).toEqual(["a/talk"]);
+    expect(catalog.s2s.map((m) => [m.id, m.speaks])).toEqual([["a/cheap-hears", false], ["a/talk", true]]);
+  });
+
+  test("a model that answers in text is not asked for audio", async () => {
+    await api.converse([{ role: "user", content: "hi" }], { model: "a/cheap-hears", voice: "x", audioOut: false });
+    const body = calls.at(-1)!.body;
+    expect(body.modalities).toBeUndefined();
+    expect(body.audio).toBeUndefined();
   });
 
   test("an API error carries the provider's message", async () => {
@@ -288,9 +297,11 @@ describe("voice controller", () => {
     await voice.toggleMode();
     expect(store.state.voice).toMatchObject({ mode: true, typing: false, phase: "listening" });
     await voice.tap(); // finished speaking
-    expect(log).toContain("s2s:openai/gpt-audio-mini:alloy");
-    expect(log).not.toContain("stt:openai/gpt-4o-mini-transcribe"); // no transcription step
-    expect(log).toContain("play:wav");
+    expect(log).toContain("s2s:google/gemini-2.5-flash-lite:alloy");
+    expect(log).not.toContain("stt:openai/gpt-4o-mini-transcribe"); // the model hears the audio itself
+    // This model answers in text, so the voice model says it.
+    expect(log).toContain("tts:hexgrad/kokoro-82m:af_heart:Sure.");
+    expect(log).toContain("play:mp3");
     expect(sent).toEqual([]); // it answered itself
     const first = conversations[0]!;
     expect(first[0]).toMatchObject({ role: "system" });
@@ -314,9 +325,9 @@ describe("voice controller", () => {
     // The agent's answer went back to the speech model as the tool result, markdown stripped.
     const second = conversations[1]!;
     expect(second.at(-2)).toMatchObject({ role: "assistant", tool_calls: [{ id: "c1" }] });
-    expect(second.at(-1)).toEqual({ role: "tool", tool_call_id: "c1", content: "Three files changed." });
+    expect(second.at(-1)).toEqual({ role: "tool", tool_call_id: "c1", name: "ask_agent", content: "Three files changed." });
     // "Let me check" was heard before the wait, the answer after.
-    expect(log.filter((l) => l === "play:wav")).toHaveLength(2);
+    expect(log.filter((l) => l === "play:mp3")).toHaveLength(2);
     // The thread already shows the request and the agent's reply; nothing is duplicated.
     expect(store.state.messages).toEqual([]);
     await voice.toggleMode();
@@ -331,6 +342,29 @@ describe("voice controller", () => {
     expect(users).toHaveLength(5);
     expect(users.filter((m) => Array.isArray(m.content))).toHaveLength(4); // 3 kept + the one being said
     expect(users[0]!.content).toBe("(an earlier spoken turn)");
+    await voice.toggleMode();
+  });
+
+  test("a model that speaks for itself is played as audio, with no voice model involved", async () => {
+    const { voice, log } = setup();
+    voice.toggleSelector("s2s");
+    voice.pick("openai/gpt-audio-mini");
+    await voice.toggleMode();
+    await voice.tap();
+    expect(log).toContain("play:wav");
+    expect(log.some((l) => l.startsWith("tts:"))).toBe(false);
+    await voice.toggleMode();
+  });
+
+  test("silence from the voice model after a hand-off falls back to the agent's own words", async () => {
+    const { voice, script, log } = setup();
+    script.push(
+      { pcm: new Uint8Array(), transcript: "", toolCalls: [{ id: "c1", name: "ask_agent", arguments: '{"request":"what changed?"}' }] },
+      { pcm: new Uint8Array(), transcript: "", toolCalls: [] },
+    );
+    await voice.toggleMode();
+    await voice.tap();
+    expect(log).toContain("tts:hexgrad/kokoro-82m:af_heart:Three files changed.");
     await voice.toggleMode();
   });
 
@@ -358,17 +392,17 @@ describe("voice controller", () => {
     voice.toggleSelector("tts");
     expect(store.state.voice.selectors.find((s) => s.id === "tts")!.open).toBe(true);
     expect(store.state.voice.options.map((o) => o.id)).toEqual(FALLBACK_CATALOG.tts.map((m) => m.id));
-    expect(store.state.voice.options.find((o) => o.selected)!.id).toBe("elevenlabs/eleven-v4-turbo");
-    voice.filter("kokoro");
-    expect(store.state.voice.options.map((o) => o.id)).toEqual(["hexgrad/kokoro-82m"]);
-    voice.pick("hexgrad/kokoro-82m");
-    expect(store.state.voice.tts).toBe("hexgrad/kokoro-82m");
-    expect(store.state.voice.ttsVoice).toBe("af_heart"); // "george" is not a Kokoro voice
+    expect(store.state.voice.options.find((o) => o.selected)!.id).toBe("hexgrad/kokoro-82m");
+    voice.filter("eleven");
+    expect(store.state.voice.options.map((o) => o.id)).toEqual(["elevenlabs/eleven-v4-turbo"]);
+    voice.pick("elevenlabs/eleven-v4-turbo");
+    expect(store.state.voice.tts).toBe("elevenlabs/eleven-v4-turbo");
+    expect(store.state.voice.ttsVoice).toBe("george"); // "af_heart" is not an ElevenLabs voice
     expect(store.state.voice.selectors.every((s) => !s.open)).toBe(true);
-    expect(saved().tts).toBe("hexgrad/kokoro-82m");
+    expect(saved().tts).toBe("elevenlabs/eleven-v4-turbo");
     voice.toggleSelector("tts");
     voice.pick("not/a-model");
-    expect(store.state.voice.tts).toBe("hexgrad/kokoro-82m");
+    expect(store.state.voice.tts).toBe("elevenlabs/eleven-v4-turbo");
   });
 
   test("a failed transcription is reported, not swallowed", async () => {

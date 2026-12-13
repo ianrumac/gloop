@@ -1,0 +1,65 @@
+// The canvas: apps open beside (or instead of) the conversation, one tab each.
+// State: @state.view.tabs [{ id, app, active }], @state.view.shown [{ id, app }] (the active
+//        app, as a list of one), @state.view.canvasEmpty, @state.view.chatHidden,
+//        @state.apps [{ id, name, description }]
+// Actions: openApp(name) focuses or opens a tab, closeApp(name) closes one.
+// AppHost() mounts the saved app named by the surrounding @item.app.
+Column {
+  Row {
+    ForEach(items: @state.view.tabs, key: "id") {
+      Row {
+        Button {
+          Row {
+            Icon(@resources.app, size: 14)
+            Text("@{item.app}").fontSize(12).fontWeight(500).color("@{item.active ? state.theme.text : state.theme.textDim}")
+          }.gap(7).alignItems("center")
+        }
+          .onClick(@actions.openApp, name: @item.app)
+          .padding(6).paddingLeft(9).paddingRight(6).border("none").borderRadius(7).cursor("pointer")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+        Button { Icon(@resources.close, size: 12) }
+          .onClick(@actions.closeApp, name: @item.app)
+          .padding(5).border("none").borderRadius(6).cursor("pointer")
+          .opacity({default: 0.55, hover: 1}).backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+      }
+        .alignItems("center").paddingRight(3).borderRadius(8)
+        .backgroundColor("@{item.active ? state.theme.panel : 'transparent'}")
+        .border("1px solid @{item.active ? state.theme.border : 'transparent'}")
+    }
+  }.gap(4).alignItems("center").padding(8).paddingLeft(12).minHeight(46).overflow("auto")
+
+  Column {
+    If(@state.view.canvasEmpty) {
+      Column {
+        Icon(@resources.app, size: 26)
+        Text("Nothing open").fontSize(16).fontWeight(600).color(@state.theme.text)
+        Text("Ask for a view and it opens here. Saved apps:").fontSize(13).color(@state.theme.textMuted)
+        Column {
+          ForEach(items: @state.apps, key: "id") {
+            Button {
+              Row {
+                Icon(@resources.app, size: 14)
+                Text("@{item.name}").fontSize(13).color(@state.theme.text)
+                Text("@{item.description}").fontSize(12).color(@state.theme.textMuted).flex(1).minWidth(0).textAlign("left")
+              }.gap(10).alignItems("center").width("100%")
+            }
+              .onClick(@actions.openApp, name: @item.name)
+              .width("100%").padding(9).paddingLeft(12).paddingRight(12).border("none").borderRadius(8).cursor("pointer")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.13)", active: "rgba(128,128,128,0.22)"}).transition(120)
+          }
+        }.gap(2).marginTop(8).width("100%").maxWidth(520)
+      }.gap(8).alignItems("flex-start").padding(40)
+    }
+    ForEach(items: @state.view.shown, key: "id") {
+      Column { AppHost() }.padding(24).width("100%").maxWidth(1100).alignSelf("center").enter(fade)
+    }
+  }.flex(1).minHeight(0).overflow("auto")
+
+  If(@state.view.chatHidden) {
+    Column {
+      Voice()
+      Composer()
+    }.gap(8).width("100%").maxWidth(780).alignSelf("center").padding(24).paddingTop(8)
+  }
+}
+  .flex(1).minWidth(0).minHeight(0).alignSelf("stretch").backgroundColor(@state.theme.bg)

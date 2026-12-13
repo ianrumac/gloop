@@ -9,12 +9,13 @@
  *              list items and code for display
  *   steps      one run of tool calls: `steps`, a one-line `text` summary,
  *              `state` of the run, `open` when the user expanded it
- *   app        `app`: the saved app mounted here
+ *   app        `app`: the saved app mounted here, inline in the conversation
+ *   ref        `app`: a one-line pointer to an app that is open in the canvas
  *   error      text
  *   note       text — a quiet line (interrupted, no reply)
  */
 
-export type MessageKind = "user" | "assistant" | "steps" | "app" | "error" | "note";
+export type MessageKind = "user" | "assistant" | "steps" | "app" | "ref" | "error" | "note";
 export type StepState = "running" | "ok" | "failed";
 
 export interface Block {

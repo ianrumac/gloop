@@ -24,7 +24,7 @@ import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
 import { projectIO, Thread, Threads, type ThreadHost } from "./thread.js";
 import { Projects } from "./projects.js";
-import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
+import { canvasTools, closeApp, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
 import { Voice, type VoiceSettings } from "./voice.js";
 import type { VoiceApi } from "./voice-api.js";
@@ -139,6 +139,33 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   });
   syncApps({ store, workspace });
 
+  // ── Layout ───────────────────────────────────────────────────────────
+  // Which panes show is the user's choice (hide the chat, hide the sidebar);
+  // the rest follows from what is open in the canvas.
+  const panes = { chat: true, sidebar: true };
+  // Set by the native window when it draws under a transparent title bar.
+  const titlebarInset = Number(process.env.ASTRAL_TITLEBAR_INSET ?? 0) || 0;
+  const layout = (s: AstralState) => {
+    const open = s.pinned.length > 0;
+    if (!open) s.activeApp = "";
+    else if (!s.pinned.some((p) => p.app === s.activeApp)) s.activeApp = s.pinned.at(-1)!.app;
+    s.view = {
+      chat: panes.chat, chatHidden: !panes.chat,
+      sidebar: panes.sidebar, sidebarHidden: !panes.sidebar,
+      // With the chat hidden the canvas is all there is, open tabs or not.
+      canvas: open || !panes.chat,
+      split: open && panes.chat,
+      chatWide: panes.chat && !open,
+      tabs: s.pinned.map((p) => ({ id: p.id, app: p.app, active: p.app === s.activeApp })),
+      shown: s.activeApp ? [{ id: `shown-${s.activeApp}`, app: s.activeApp }] : [],
+      canvasEmpty: !open,
+      inset: titlebarInset,
+      // Without the sidebar the window buttons sit over the top bar instead.
+      barInset: titlebarInset > 0 && !panes.sidebar ? 78 : 0,
+    };
+  };
+  store.mutate(layout);
+
   // ── Threads ──────────────────────────────────────────────────────────
   let voice: Voice | null = null;
   let threads!: Threads;
@@ -167,7 +194,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       confirm: async () => true,
     }),
     tools: (thread) => canvasTools(canvasHost(thread)),
-    view: (fn) => store.mutate((s) => { fn(s); s.empty = s.messages.length === 0; }),
+    view: (fn) => store.mutate((s) => { fn(s); s.empty = s.messages.length === 0; layout(s); }),
     changed: () => syncThreads(),
     replied: (thread, text) => { if (thread.active) void voice?.onReply(text); },
   };
@@ -257,12 +284,13 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     // Apps
     .onAction<{ name?: string }>("openApp", ({ action }) => {
       const name = action.payload?.name;
-      if (name && workspace.read(name)) showApp(threads.active, name, "stage");
+      // Opened by hand: no pointer line in the conversation.
+      if (name && workspace.read(name)) showApp(threads.active, name, "canvas", false);
     })
-    .onAction<{ name?: string }>("closeApp", ({ action }) => {
-      const name = action.payload?.name;
-      threads.active.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
-    })
+    .onAction<{ name?: string }>("closeApp", ({ action }) => { closeApp(threads.active, String(action.payload?.name ?? "")); })
+    // Panes
+    .onAction("toggleChat", () => { panes.chat = !panes.chat; store.mutate(layout); })
+    .onAction("toggleSidebar", () => { panes.sidebar = !panes.sidebar; store.mutate(layout); })
     .onAction<{ path?: string; value?: unknown }>("set", ({ action }) => {
       const path = action.payload?.path;
       // Apps may write their own data, never the conversation.
