@@ -16,16 +16,37 @@
 import type { ToolDefinition } from "../tools/types.js";
 import type { Skill } from "../skills.js";
 import { applySkillSubstitutions } from "../skills.js";
+import type { JobContext } from "../jobs.js";
 
 // ============================================================================
 // Types
 // ============================================================================
 
-/** Run one tool by its registered name.  Never throws for an ordinary tool failure. */
+/** What running a tool produced: its text, and the structured value it attached, if any. */
+export interface ToolOutcome {
+  success: boolean;
+  output: string;
+  data?: unknown;
+}
+
+/**
+ * Run one tool by its registered name.  Never throws for an ordinary tool
+ * failure.  `job` is set for a call that belongs to a background job.
+ */
 export type SdkInvoke = (
   name: string,
   args: Record<string, string>,
-) => Promise<{ success: boolean; output: string; data?: unknown }>;
+  job?: JobContext,
+) => Promise<ToolOutcome>;
+
+/**
+ * What code gets back from a tool method: the structured value when the
+ * tool attached one, else its text — or a `ToolError` when it failed.
+ */
+export function unwrapOutcome(path: string, r: ToolOutcome): unknown {
+  if (!r.success) throw new ToolError(path, r.output);
+  return r.data !== undefined ? r.data : r.output;
+}
 
 /** Start one tool call in the background; returns the handle the code gets. */
 export type SdkBackground = (method: SdkMethod, args: Record<string, string>) => unknown;
@@ -349,10 +370,7 @@ function bind(
     const fn = (...callArgs: unknown[]): Promise<unknown> => {
       const p = (async () => {
         const args = toToolArgs(m, callArgs);
-        const r = await invoke(m.tool.name, args);
-        if (!r.success) throw new ToolError(path, r.output);
-        // The structured value when the tool attached one, else its text.
-        return r.data !== undefined ? r.data : r.output;
+        return unwrapOutcome(path, await invoke(m.tool.name, args));
       })();
       // A call the code forgot to await must not become an unhandled rejection.
       p.catch(() => {});

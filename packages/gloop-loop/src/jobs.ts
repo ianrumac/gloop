@@ -38,7 +38,7 @@ export interface JobContext {
 export type JobChannel = Pick<JobContext, "id" | "write" | "setTail" | "setInfo">;
 
 export interface JobSpec<T> {
-  /** What kind of work this is — free-form (`"agents"`, `"shell"`, `"code"`, …). */
+  /** What kind of work this is — free-form.  Code mode uses the SDK path (`"agents.run"`, `"shell.run"`) or `"code"`. */
   kind: string;
   /** One line a person (or model) can recognise the job by. */
   title: string;
@@ -113,25 +113,27 @@ class JobRecord<T> implements Job<T> {
   private buffer = "";
   private tail: (() => string | Promise<string>) | null = null;
 
+  readonly context: JobContext;
+
   constructor(
     readonly id: string,
     readonly kind: string,
     readonly title: string,
-  ) {}
-
-  readonly context: JobContext = {
-    id: "",
-    signal: this.controller.signal,
-    write: (text) => {
-      this.buffer = (this.buffer + text).slice(-LOG_TAIL_CHARS);
-    },
-    setTail: (read) => {
-      this.tail = read;
-    },
-    setInfo: (info) => {
-      this.info = { ...this.info, ...info };
-    },
-  };
+  ) {
+    this.context = {
+      id,
+      signal: this.controller.signal,
+      write: (text) => {
+        this.buffer = (this.buffer + text).slice(-LOG_TAIL_CHARS);
+      },
+      setTail: (read) => {
+        this.tail = read;
+      },
+      setInfo: (info) => {
+        this.info = { ...this.info, ...info };
+      },
+    };
+  }
 
   async log(): Promise<string> {
     if (this.tail) {
@@ -162,7 +164,6 @@ export class JobManager {
   start<T>(spec: JobSpec<T>): Job<T> {
     const id = `j${++this.counter}`;
     const job = new JobRecord<T>(id, spec.kind, spec.title.replace(/\s+/g, " ").trim().slice(0, 200));
-    (job.context as { id: string }).id = id;
 
     let settle!: (status: Exclude<JobStatus, "running">, summary: string, value?: T, error?: unknown) => void;
     job.result = new Promise<T>((resolve, reject) => {

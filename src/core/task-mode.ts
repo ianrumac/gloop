@@ -521,7 +521,9 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
   classifySpawn: (call: { name: string; args: Record<string, string> }) => string | null;
   spawn: (task: string, call: { cause?: EventRef; signal?: AbortSignal; job?: JobChannel }) => Promise<TaskRunResult>;
 } {
-  const requests = new Map<string, TaskRequest>();
+  // The engine hands `spawn` only the task text, so requests wait here in
+  // order — a queue per text, since jobs can start the same task twice.
+  const requests = new Map<string, TaskRequest[]>();
   return {
     classifySpawn: (call) => {
       // The Subagent tool is a spawn by definition; a Bash call only when it
@@ -533,12 +535,13 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
           ? (call.args.task?.trim() ? { task: call.args.task.trim(), ...(isModelId(call.args.model) && { model: call.args.model!.trim() }) } : null)
           : call.name === "Bash" ? parseGloopTaskBashCommand(call.args.command ?? "") : null;
       if (!req) return null;
-      requests.set(req.task, req);
+      requests.set(req.task, [...(requests.get(req.task) ?? []), req]);
       return req.task;
     },
     spawn: (task, call) => {
-      const req = requests.get(task);
-      requests.delete(task);
+      const queued = requests.get(task) ?? [];
+      const req = queued.shift();
+      if (queued.length === 0) requests.delete(task);
       const model = req?.model ?? parent.model;
       return runTaskSubagent(
         {

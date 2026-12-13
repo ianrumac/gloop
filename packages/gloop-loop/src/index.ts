@@ -256,28 +256,17 @@ export { formatTranscript, formatTranscriptFromJsonl } from "./transcript.js";
 export type { TranscriptOptions } from "./transcript.js";
 
 // --- Code mode: tools and skills as an SDK the model programs against ---
-export {
-  buildSdk,
-  ToolError,
-  runCode,
-  formatValue,
-  supportsTypeScript,
-  resolveCodeMode,
-  codeModeSdk,
-  codeToolJson,
-  runCodeForHost,
-  CodeRunError,
-  DEFAULT_CODE_TOOL_NAME,
-} from "./codemode/index.js";
+// (How the interpreter hosts a code run is internal; these are the parts a
+// host can use on their own.)
+export { buildSdk, ToolError, runCode, formatValue, supportsTypeScript } from "./codemode/index.js";
 export type {
   Sdk,
   SdkMethod,
   SdkInvoke,
+  ToolOutcome,
   BuildSdkOptions,
   RunCodeResult,
   CodeModeConfig,
-  ResolvedCodeMode,
-  CodeToolHost,
 } from "./codemode/index.js";
 
 // --- AgentLoop: high-level actor-style entry point ---

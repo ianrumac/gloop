@@ -68,6 +68,12 @@ export interface ShellResult {
   stderr: string;
   exitCode: number;
   timedOut?: boolean;
+  /**
+   * The command was left running (an IO that detaches long commands) and
+   * has NOT finished: `exitCode` is a placeholder and `stdout` describes
+   * where it is.  Code-mode code sees `exitCode: null`.
+   */
+  backgrounded?: boolean;
 }
 
 export interface BuiltinIO {
@@ -294,7 +300,8 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       { name: "command", description: "The command to execute" },
       { name: "timeoutMs", description: "Optional timeout in milliseconds (e.g. 30000). If exceeded, the command is terminated.", optional: true, type: "number" },
     ],
-    returns: "{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }",
+    returns:
+      "{ stdout: string; stderr: string; /** null when backgrounded */ exitCode: number | null; timedOut: boolean; /** true: still running — it was detached for taking too long, stdout says where it is. Use shell.run.start() for long commands. */ backgrounded: boolean }",
     askPermission: (args) => {
       const cmd = args.command ?? "";
       const dangerous = [/\brm\b/, /\brmdir\b/, /\brm\s+-rf?\b/, /\brm\s+-fr?\b/];
@@ -317,8 +324,9 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       ctx?.setData?.({
         stdout: result.stdout,
         stderr: result.stderr,
-        exitCode: result.exitCode,
+        exitCode: result.backgrounded ? null : result.exitCode,
         timedOut: result.timedOut ?? false,
+        backgrounded: result.backgrounded ?? false,
       });
       return formatShellResult(result);
     },

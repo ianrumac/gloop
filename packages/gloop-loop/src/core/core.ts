@@ -9,7 +9,7 @@
  */
 
 import type { AIConversation } from "../ai/builder.js";
-import type { JsonToolCall, Usage } from "../ai/types.js";
+import type { JsonTool, JsonToolCall, Usage } from "../ai/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { ToolCall, ToolResult } from "../tools/types.js";
 import { jsonToolCallsToToolCalls } from "../tools/parser.js";
@@ -315,8 +315,14 @@ export interface Effects {
    * logged event (with envelope) so the interpreter can reference it.
    */
   record?: (event: CoreEvent) => (CoreEvent & EventEnvelope) | void;
-  confirm: (command: string) => Promise<boolean>;
-  ask: (question: string) => Promise<string>;
+  /**
+   * Ask a person to approve `command`.  `signal` is the asker's own — the
+   * turn's, or a background job's: when it aborts, the prompt is withdrawn
+   * (answered "no") without touching prompts that belong to someone else.
+   */
+  confirm: (command: string, signal?: AbortSignal) => Promise<boolean>;
+  /** Ask a person a question.  `signal` as for `confirm` (withdrawn = `""`). */
+  ask: (question: string, signal?: AbortSignal) => Promise<string>;
   remember: (content: string) => Promise<void>;
   forget: (content: string) => Promise<void>;
   refreshSystem: () => Promise<void>;
@@ -606,7 +612,7 @@ function runAsk(world: World, fx: Effects, question: string): Promise<string> {
       const result = await chainBoundary(
         world.interceptors,
         "ask",
-        (ctx) => fx.ask(ctx.question),
+        (ctx) => fx.ask(ctx.question, world.signal),
       )({ question } as AskContext);
       span.setAttribute("answerLength", result.length);
       return result;
@@ -672,7 +678,7 @@ export async function eval_(
           const result = await chainBoundary(
             world.interceptors,
             "confirm",
-            (ctx) => fx.confirm(ctx.command),
+            (ctx) => fx.confirm(ctx.command, world.signal),
           )({ command: form.command } as ConfirmContext);
           span.setAttribute("approved", result);
           return result;
@@ -753,8 +759,8 @@ async function evalThink(
   const idleMs = config?.llmIdleTimeoutMs ?? 120_000;
 
   // Set tools on the conversation for this request
-  const codeMode = resolveCodeMode(config?.codeMode);
-  const jsonTools = codeMode ? codeModeJsonTools(world, config, codeMode) : world.registry.toJsonTools();
+  const tools = turnTools(world, fx, config);
+  const jsonTools = tools.toJsonTools();
   world.convo.setJsonTools(jsonTools);
 
   // The user turn is written to history HERE (paired with a `user_message`
@@ -908,9 +914,7 @@ async function evalThink(
     const truncated = llmResult.finishReason === "length";
     const toolCalls = jsonToolCallsToToolCalls(
       [...llmResult.toolCalls],
-      codeMode
-        ? { get: (name) => (name === codeMode.toolName ? codeToolShape(codeMode) : world.registry.get(name)) }
-        : world.registry,
+      tools,
     ).map((c) =>
       truncated && c.parseError !== undefined
         ? { ...c, parseError: `${c.parseError}; the response hit the max_tokens limit, so the arguments were probably cut off — split large content into smaller calls` }
@@ -1132,23 +1136,32 @@ async function emitToolEvents(
 
 // ---- Code mode --------------------------------------------------------------
 
-/** The code tool's argument shape, for parsing the model's call. */
-function codeToolShape(mode: ResolvedCodeMode): ToolDefinition {
-  return {
-    name: mode.toolName,
-    description: "Run code against the session's SDK",
-    arguments: [{ name: "code", description: "The function body to run" }],
-    execute: async () => "",
-  };
+/**
+ * The tools as one model call sees them: what is offered, and what a call's
+ * name resolves to.  Natively that is the registry.  In code mode it is the
+ * code tool plus the tools kept native on offer, with every registered tool
+ * still resolvable by name (the code calls them; a model that calls one
+ * directly is not refused).
+ */
+interface TurnTools {
+  get(name: string): ToolDefinition | undefined;
+  toJsonTools(): JsonTool[];
 }
 
-/** What the model is offered in code mode: the code tool plus the tools kept native. */
-function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: ResolvedCodeMode) {
-  const sdk = codeModeSdk(world.registry.getAll(), config?.skills ?? [], mode);
-  const native = world.registry
-    .toJsonTools()
-    .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
-  return [codeToolJson(sdk, mode, native.map((t) => t.function.name), { jobs: !!world.jobs }), ...native];
+function turnTools(world: World, fx: Effects, config: LoopConfig | undefined): TurnTools {
+  const mode = resolveCodeMode(config?.codeMode);
+  if (!mode) return world.registry;
+  const code = codeTool(world, fx, config, mode);
+  return {
+    get: (name) => (name === mode.toolName ? code : world.registry.get(name)),
+    toJsonTools: () => {
+      const sdk = codeModeSdk(world.registry.getAll(), config?.skills ?? [], mode);
+      const native = world.registry
+        .toJsonTools()
+        .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
+      return [codeToolJson(sdk, mode, native.map((t) => t.function.name), { jobs: !!world.jobs }), ...native];
+    },
+  };
 }
 
 /**
@@ -1158,7 +1171,9 @@ function codeModeJsonTools(world: World, config: LoopConfig | undefined, mode: R
  */
 function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mode: ResolvedCodeMode): ToolDefinition {
   return {
-    ...codeToolShape(mode),
+    name: mode.toolName,
+    description: "Run code against the session's SDK",
+    arguments: [{ name: "code", description: "The function body to run" }],
     execute: async (args) => {
       const r = await runCodeForHost(
         args.code ?? "",
@@ -1167,13 +1182,16 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
           skills: () => config?.skills ?? [],
           state: (world.codeState ??= {}),
           invoke: async (name, toolArgs, job) => {
-            if (name === "Reload") world.refreshPending = true;
             if (job) {
               // A job outlives the turn: it runs against its own signal, and
               // never touches the turn's span.
               if (job.signal.aborted) throw new AbortError();
-              const detached: World = { ...world, signal: job.signal, span: undefined };
-              return invokeOne({ name, args: toolArgs }, detached, fx, config, { nested: true, job });
+              const detached: World = { ...world, signal: job.signal, span: undefined, refreshPending: false };
+              try {
+                return await invokeOne({ name, args: toolArgs }, detached, fx, config, { nested: true, job });
+              } finally {
+                if (detached.refreshPending) world.refreshPending = true;
+              }
             }
             if (world.signal?.aborted) throw new AbortError();
             return invokeOne({ name, args: toolArgs }, world, fx, config, { nested: true });
@@ -1290,12 +1308,8 @@ async function invokeOne(
     .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
     .join(", ");
 
-  // Resolve the tool early so askPermission is available.  In code mode the
-  // code tool is synthesised here — it is not in the registry.
-  const codeMode = nested ? null : resolveCodeMode(config?.codeMode);
-  const tool = codeMode && call.name === codeMode.toolName
-    ? codeTool(world, fx, config, codeMode)
-    : world.registry.get(call.name);
+  // Resolve the tool early so askPermission is available.
+  const tool = turnTools(world, fx, config).get(call.name);
   if (!tool) {
     return withToolEvents(fx, call, preview, async () => ({ result: fail(`Unknown tool: ${call.name}`) }));
   }
@@ -1311,7 +1325,7 @@ async function invokeOne(
     const approved = await chainBoundary(
       world.interceptors,
       "confirm",
-      (ctx) => fx.confirm(ctx.command),
+      (ctx) => fx.confirm(ctx.command, world.signal),
     )({ command: danger } as ConfirmContext);
     if (!approved) {
       return withToolEvents(fx, call, preview, async () => ({
@@ -1404,6 +1418,8 @@ async function invokeOne(
       if (!result.success && "error" in result && result.error !== undefined) {
         span.recordException(result.error);
       }
+      // The tool set changed: the system prompt is rebuilt after the batch.
+      if (call.name === "Reload" && result.success) world.refreshPending = true;
       return {
         result: {
           name: call.name,
@@ -1427,9 +1443,6 @@ async function evalInvoke(
   config?: LoopConfig,
 ): Promise<void> {
   const results: ToolResult[] = [];
-
-  // Check for Reload — will need to refresh system prompt after
-  const hasReload = calls.some(c => c.name === "Reload");
 
   // Process each tool call
   try {
@@ -1457,8 +1470,8 @@ async function evalInvoke(
   // assistant-toolCalls → tool-responses pair.
   recordNativeToolMessages(world, fx, results);
 
-  // Refresh system prompt if Reload was called
-  if (hasReload || world.refreshPending) {
+  // Refresh the system prompt if a Reload ran (directly, or from code).
+  if (world.refreshPending) {
     world.refreshPending = false;
     await fx.refreshSystem();
   }

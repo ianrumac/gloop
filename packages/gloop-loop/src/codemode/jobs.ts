@@ -6,15 +6,8 @@
  */
 
 import type { Job, JobContext, JobManager } from "../jobs.js";
-import { formatValue } from "./run.js";
-import { ToolError, type SdkMethod } from "./sdk.js";
-
-/** Run one tool for a job, through the host's tool boundary. */
-export type JobInvoke = (
-  name: string,
-  args: Record<string, string>,
-  job: JobContext,
-) => Promise<{ success: boolean; output: string; data?: unknown }>;
+import { formatValue, optionalNodeModule } from "./run.js";
+import { unwrapOutcome, type SdkInvoke, type SdkMethod } from "./sdk.js";
 
 /**
  * The lane a background function's SDK calls run in: its job, and a queue
@@ -39,21 +32,29 @@ let lanes: Als<JobLane> | null | undefined;
  * there, `<method>.start()` still works.
  */
 export async function jobLanes(): Promise<Als<JobLane> | null> {
-  if (lanes !== undefined) return lanes;
-  try {
-    // A computed specifier keeps bundlers for the browser from resolving it.
-    const spec = "node:async_hooks";
-    const mod = (await import(spec)) as { AsyncLocalStorage: new () => Als<JobLane> };
-    lanes = new mod.AsyncLocalStorage();
-  } catch {
-    lanes = null;
+  if (lanes === undefined) {
+    const mod = await optionalNodeModule<{ AsyncLocalStorage: new () => Als<JobLane> }>("node:async_hooks");
+    lanes = mod ? new mod.AsyncLocalStorage() : null;
   }
   return lanes;
+}
+
+/**
+ * Wait until a queue of calls is empty — including calls added while
+ * waiting.  `tail` reads the queue's current end.
+ */
+export async function drain(tail: () => Promise<unknown>): Promise<void> {
+  for (let seen: Promise<unknown> | null = null; seen !== tail(); ) {
+    seen = tail();
+    await seen;
+  }
 }
 
 export const JOBS_DECLARATIONS = [
   "interface Job<T = unknown> {",
   "  readonly id: string;",
+  "  /** What the job is — derived from the call, not something you set. */",
+  "  readonly title: string;",
   "  readonly status: \"running\" | \"done\" | \"failed\" | \"cancelled\";",
   "  /** The job's value once it finishes; rejects if it failed or was cancelled. */",
   "  readonly result: Promise<T>;",
@@ -85,7 +86,7 @@ export const JOBS_DECLARATIONS = [
   "   * Wait for jobs (default: every running job) to settle, at most `timeoutMs`.",
   "   * Never rejects: each entry has `value` (done), `error` (failed / cancelled), or neither (still running).",
   "   */",
-  "  wait(which?: Array<Job | string>, timeoutMs?: number): Promise<Array<{ id: string; status: Job[\"status\"]; value?: unknown; error?: string }>>;",
+  "  wait(which?: Array<Job | string>, timeoutMs?: number): Promise<Array<{ id: string; title: string; status: Job[\"status\"]; value?: unknown; error?: string }>>;",
   "};",
 ].join("\n");
 
@@ -101,15 +102,16 @@ export interface JobsApi {
   startMethod(m: SdkMethod, args: Record<string, string>): object;
 }
 
-export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<JobLane> | null): JobsApi {
+export function createJobsApi(manager: JobManager, invoke: SdkInvoke, als: Als<JobLane> | null): JobsApi {
   const handles = new WeakMap<Job, object>();
   const handle = (job: Job): object => {
     let h = handles.get(job);
     if (!h) {
+      // One name for code to read: the kind and what it was started with.
+      const title = job.title ? `${job.kind}: ${job.title}` : job.kind;
       h = Object.freeze({
         id: job.id,
-        kind: job.kind,
-        title: job.title,
+        title,
         get status() {
           return job.status;
         },
@@ -124,7 +126,7 @@ export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<J
         },
         log: () => job.log(),
         cancel: () => job.cancel(),
-        toJSON: () => ({ id: job.id, kind: job.kind, title: job.title, status: job.status, ...(Object.keys(job.info).length > 0 && { info: job.info }) }),
+        toJSON: () => ({ id: job.id, title, status: job.status, ...(Object.keys(job.info).length > 0 && { info: job.info }) }),
       });
       handles.set(job, h);
     }
@@ -142,7 +144,7 @@ export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<J
   };
 
   const jobs = Object.freeze({
-    start(fn: unknown, title?: unknown) {
+    start(fn: unknown) {
       if (typeof fn !== "function") {
         throw new TypeError(
           "jobs.start takes a function — jobs.start(async () => { … }). To background one call, use its .start(): agents.run.start(task)",
@@ -153,17 +155,14 @@ export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<J
       }
       const job = manager.start({
         kind: "code",
-        title: typeof title === "string" && title.trim() ? title : preview(String(fn), 60),
+        title: preview(String(fn), 60),
         describe: formatValue,
         run: (ctx) => {
           const lane: JobLane = { job: ctx, tail: Promise.resolve() };
           return als.run(lane, async () => {
             const value = await (fn as () => unknown)();
             // Calls the function started but did not await still belong to the job.
-            for (let seen: Promise<unknown> | null = null; seen !== lane.tail; ) {
-              seen = lane.tail;
-              await seen;
-            }
+            await drain(() => lane.tail);
             return value;
           });
         },
@@ -191,7 +190,7 @@ export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<J
         await settled;
       }
       return Promise.all(targets.map(async (j) => {
-        const base = { id: j.id, title: j.title, status: j.status };
+        const base = { id: j.id, title: (handle(j) as { title: string }).title, status: j.status };
         if (j.status === "running") return base;
         j.collect();
         return j.status === "done" ? { ...base, value: await j.result } : { ...base, error: j.summary ?? j.status };
@@ -210,9 +209,8 @@ export function createJobsApi(manager: JobManager, invoke: JobInvoke, als: Als<J
         describe: () => text,
         run: async (ctx) => {
           const r = await invoke(m.tool.name, args, ctx);
-          if (!r.success) throw new ToolError(path, r.output);
           text = r.output;
-          return r.data !== undefined ? r.data : r.output;
+          return unwrapOutcome(path, r);
         },
       });
       return handle(job);

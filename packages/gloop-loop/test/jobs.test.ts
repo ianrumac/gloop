@@ -184,7 +184,7 @@ describe("AgentLoop — background jobs in code mode", () => {
       { tools: [slow.tool] },
     );
     await agent.sendSync("go");
-    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual({ id: "j1", kind: "work.slow", title: "report", status: "running" });
+    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual({ id: "j1", title: "work.slow: report", status: "running" });
     expect(provider.calls.length).toBe(2);
     expect(await agent.jobs.get("j1")!.log()).toBe("working on report\n");
 
@@ -220,8 +220,8 @@ describe("AgentLoop — background jobs in code mode", () => {
     expect(ids).toEqual(["j1", "j2"]);
     expect(mid).toEqual({ early: ["running", "running"], log: "working on x\n" });
     expect(out).toEqual([
-      { id: "j1", title: "x", status: "done", value: { label: "x" } },
-      { id: "j2", title: "y", status: "done", value: { label: "y" } },
+      { id: "j1", title: "work.slow: x", status: "done", value: { label: "x" } },
+      { id: "j2", title: "work.slow: y", status: "done", value: { label: "y" } },
     ]);
     expect(userMessages(agent)).toEqual(["go"]);
     await agent.stop();
@@ -235,19 +235,19 @@ describe("AgentLoop — background jobs in code mode", () => {
                      const first = await work.slow("p");
                      const echoed = await tools.Echo(first.label);
                      return echoed + "!";
-                   }, "pipeline");
-                   return [j.title, j.status];`),
+                   });
+                   return [j.title.slice(0, 17), j.status];`),
         { text: "ok" },
         { text: "got it" },
       ],
       { tools: [slow.tool, echoTool] },
     );
     await agent.sendSync("go");
-    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual(["pipeline", "running"]);
+    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual(["code: async () =>", "running"]);
     slow.finish("p");
     await sleep(20);
     await agent.awaitIdle();
-    expect(userMessages(agent)[1]).toContain("Job j1 (code: pipeline) finished after");
+    expect(userMessages(agent)[1]).toContain("Job j1 (code: async () => {");
     expect(userMessages(agent)[1]).toContain("echo:p!");
     const tagged = events.filter((e) => e.type === "tool_start" && e.job === "j1").map((e) => (e as { name: string }).name);
     expect(tagged).toEqual(["Slow", "Echo"]);
@@ -303,7 +303,7 @@ describe("AgentLoop — background jobs in code mode", () => {
     expect(JSON.parse(toolMessages(agent)[0]!)).toEqual({
       info: { log: "/logs/child.jsonl", agent: "child-1" },
       log: "── dig\nassistant: digging",
-      shown: { id: "j1", kind: "tools.Bash", title: "spawn:dig", status: "running", info: { log: "/logs/child.jsonl", agent: "child-1" } },
+      shown: { id: "j1", title: "tools.Bash: spawn:dig", status: "running", info: { log: "/logs/child.jsonl", agent: "child-1" } },
     });
     g.open();
     await sleep(20);
@@ -332,7 +332,7 @@ describe("AgentLoop — background jobs in code mode", () => {
     expect(JSON.parse(toolMessages(agent)[0]!)).toEqual({
       error: "ToolError: kaboom",
       bad: "failed",
-      outcome: { id: "j2", title: "z", status: "cancelled", error: "cancelled" },
+      outcome: { id: "j2", title: "work.slow: z", status: "cancelled", error: "cancelled" },
     });
     await agent.stop();
   });
@@ -371,6 +371,35 @@ describe("AgentLoop — background jobs in code mode", () => {
     g.open();
     await turn;
     expect(toolMessages(agent)).toEqual(["did: explore the repo"]);
+    await agent.stop();
+  });
+
+  test("interrupting the turn withdraws the turn's prompt, not a job's", async () => {
+    const guarded: ToolDefinition = {
+      name: "Danger",
+      description: "d",
+      arguments: [{ name: "what", description: "w" }],
+      askPermission: (a) => `Danger: ${a.what}`,
+      execute: async (a) => `did ${a.what}`,
+    };
+    const { agent, events } = agentWith(
+      [run("c1", `tools.Danger.start("job"); await tools.Danger("turn"); return 1;`)],
+      { tools: [guarded] },
+    );
+    const turn = agent.sendSync("go").catch(() => {});
+    await sleep(20);
+    // The job's prompt is open; the turn's waits behind it.
+    const requests = () => events.filter((e) => e.type === "confirm_request") as Array<{ id: string; command: string }>;
+    expect(requests().map((r) => r.command)).toEqual(["Danger: job"]);
+    agent.interrupt();
+    await turn;
+    await sleep(10);
+    // The turn's prompt was never shown, and the job's is still waiting.
+    expect(requests().map((r) => r.command)).toEqual(["Danger: job"]);
+    expect(events.filter((e) => e.type === "confirm_response").length).toBe(0);
+    expect(agent.jobs.get("j1")!.status).toBe("running");
+    agent.respondToConfirm(requests()[0]!.id, true);
+    expect(await agent.jobs.get("j1")!.result).toBe("did job");
     await agent.stop();
   });
 

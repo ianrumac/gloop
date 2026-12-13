@@ -46,13 +46,18 @@ const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
  * status as its output, so the model sees that instead of `(exit code 1)`.
  */
 export function toBuiltinShellResult(r: GloopShellResult): ShellResult {
-  if (r.backgrounded) return { stdout: formatBackgrounded(r), stderr: "", exitCode: 0 };
+  if (r.backgrounded) return { stdout: formatBackgrounded(r), stderr: "", exitCode: 0, backgrounded: true };
   return {
     stdout: r.stdout,
     stderr: r.stderr,
     exitCode: r.exitCode ?? 1,
     timedOut: r.timedOut,
   };
+}
+
+/** A command job's log: its output, with stderr set apart when there is any. */
+function formatJobTail(out: string, err: string): string {
+  return err.trim() ? `${out}\n[stderr]\n${err}` : out;
 }
 
 export interface BunIOOptions {
@@ -86,10 +91,9 @@ export function createBunIO(options: BunIOOptions = {}): BuiltinIO {
           noBackground: true,
           onStart: (files) => {
             job.setInfo({ pid: files.pid });
-            job.setTail(async () => {
-              const [out, err] = await Promise.all([readTailLines(files.stdout, 200), readTailLines(files.stderr, 50, 16 * 1024)]);
-              return err.trim() ? `${out}\n[stderr]\n${err}` : out;
-            });
+            job.setTail(async () => formatJobTail(
+              ...(await Promise.all([readTailLines(files.stdout, 200), readTailLines(files.stderr, 50, 16 * 1024)])),
+            ));
           },
         }),
       });
@@ -97,9 +101,7 @@ export function createBunIO(options: BunIOOptions = {}): BuiltinIO {
         // The output files are gone once the command exits — keep the log
         // readable from what was collected.
         const lastLines = (text: string, n: number) => text.replace(/\n$/, "").split("\n").slice(-n).join("\n");
-        const out = lastLines(result.stdout, 200);
-        const err = lastLines(result.stderr, 50);
-        const final = `${err.trim() ? `${out}\n[stderr]\n${err}` : out}\n[exit code ${result.exitCode}]`;
+        const final = `${formatJobTail(lastLines(result.stdout, 200), lastLines(result.stderr, 50))}\n[exit code ${result.exitCode}]`;
         job.setTail(() => final);
       }
       return toBuiltinShellResult(result);
