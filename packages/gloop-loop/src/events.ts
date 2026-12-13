@@ -95,8 +95,14 @@ export type AgentEvent =
   | { type: "busy" }
   /** The loop finished all inbox work and is waiting. */
   | { type: "idle" }
-  /** Inbox size changed (enqueue / dequeue). */
+  /** Inbox size changed (enqueue / dequeue / drop). */
   | { type: "queue_changed"; pending: number }
+  /**
+   * Queued messages were discarded without running (`stop()`, or a fatal
+   * error).  The reducer removes them from `inbox`, so a resume does not
+   * re-run work the live actor threw away.
+   */
+  | { type: "messages_dropped"; ids: string[]; reason: "stop" | "fatal" }
 
   // ---- Conversation history (the reducer rebuilds `history` from these) ---
   /** A user message was appended to the conversation history. */
@@ -254,6 +260,7 @@ export type TurnEndEvent         = Extract<AgentEvent, { type: "turn_end" }>;
 export type BusyEvent            = Extract<AgentEvent, { type: "busy" }>;
 export type IdleEvent            = Extract<AgentEvent, { type: "idle" }>;
 export type QueueChangedEvent    = Extract<AgentEvent, { type: "queue_changed" }>;
+export type MessagesDroppedEvent = Extract<AgentEvent, { type: "messages_dropped" }>;
 export type UserMessageEvent     = Extract<AgentEvent, { type: "user_message" }>;
 export type AssistantMessageEvent = Extract<AgentEvent, { type: "assistant_message" }>;
 export type ToolMessageEvent     = Extract<AgentEvent, { type: "tool_message" }>;

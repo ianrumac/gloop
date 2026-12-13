@@ -189,8 +189,13 @@ export function splitShellCommand(command: string): string[] | null {
     const ch = command[i]!;
 
     if (escaped) {
-      current += ch;
       escaped = false;
+      // Backslash-newline is a line continuation: both characters vanish.
+      if (ch === "\n") continue;
+      // Inside double quotes a backslash only escapes $ ` " \ (POSIX sh);
+      // before anything else it is kept literally.
+      if (quote === '"' && !'$`"\\'.includes(ch)) current += "\\";
+      current += ch;
       continue;
     }
 
@@ -215,6 +220,9 @@ export function splitShellCommand(command: string): string[] | null {
       quote = ch;
       continue;
     }
+    // An unquoted `#` at the start of a word begins a comment.  (A newline
+    // would end it, but a multi-line command never gets here.)
+    if (ch === "#" && current.length === 0 && (i === 0 || /\s/.test(command[i - 1]!))) break;
     if (/\s/.test(ch)) {
       if (current.length > 0) {
         tokens.push(current);

@@ -2,6 +2,19 @@
 
 All notable changes to `@hypen-space/gloop-effect` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.2.1]
+
+### Fixed
+- `Agent.awaitIdle` resolves on an idle, stopped or failed agent (it could hang, or interrupt the caller after `stop`), and no longer returns while a just-sent message is about to start.
+- `Agent.sendSync` fails with `AgentInterruptedError` when the loop has stopped or its queued message is discarded by `stop` / a fatal error, instead of hanging.
+- `interrupt()` right after `send()` interrupts that message's turn. The inbox is a `TQueue`: taking a message and marking it in flight is one transaction.
+- Tool calls with malformed (e.g. truncated) JSON arguments are answered with an error and never executed; 0.2.0 bound the raw string to the first argument.
+- A tool that throws (a defect) fails only that call instead of stopping the agent.
+- Every `ToolDone` has a matching `ToolStart` (unknown and denied tools).
+- `Conversation.fork` keeps the provider routing.
+- Object and array tool-call argument values are JSON-encoded (parity with gloop-loop).
+- `tsc --noEmit` works without a gloop-loop `dist/` build.
+
 ## [0.2.0]
 
 ### Breaking

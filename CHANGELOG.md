@@ -20,6 +20,24 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 - Default model is `anthropic/claude-opus-5.5` (was `anthropic/claude-opus-4.6`); `--help` and the README named a different, retired default. Model ids in examples, the landing page and tests are current ones.
 - The system prompt now says the working directory is the user's project (where relative paths resolve and work goes) and that gloop's own source is the harness, not the project — models were occasionally writing into gloop's source directory.
 
+## [0.4.1]
+
+### Fixed
+- `--debug` no longer crashes in a project without `.gloop/`.
+- Pasted multi-line text no longer keeps raw carriage returns; Enter straight after typing submits the typed text.
+- `--task` splits the Bash command like `sh`: line continuations, backslashes inside double quotes and trailing `# comments` no longer leak into the arguments (a continuation used to become the model name).
+- Forget removes whole memory lines containing the query, case-insensitively (it cut the wrong span on characters like "İ" and left fragments); a blank Forget is a no-op.
+- `gloop graph --html` no longer corrupts logs containing `$$`, `$&`, `` $` `` or `$'`; `gloop graph --help` shows the graph help.
+- `--clone` copies binary files byte-for-byte.
+- A rebooted headless run resumes from history instead of re-sending the original instruction; a corrupt reboot pointer file is deleted.
+- Installing a tool from a URL with no path fails clearly instead of writing `.ts`.
+- The token counter never shows "1000k".
+- Picks up the gloop-loop 0.5.1 fixes.
+
+### Performance
+- The TUI redraws streaming text at most every 50 ms (a 9 KB streamed reply: about 12 s → 1.8 s of CPU).
+- The log viewer's layout is linear (20k nodes: 673 ms → 14 ms).
+
 ## [0.4.0]
 
 ### Added

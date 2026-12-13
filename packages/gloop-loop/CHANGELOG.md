@@ -15,6 +15,34 @@ All notable changes to `@hypen-space/gloop-loop` are documented here. Format fol
 - `agent.sdk()`, and exports `buildSdk`, `runCode`, `ToolError`, `formatValue`, `supportsTypeScript`.
 - `mergeSkillsIntoSystem(base, skills, { codeMode })` — words the listing for `skills.<name>.load()` instead of `InvokeSkill`. In code mode `/tools` also prints the SDK.
 
+## [0.5.1]
+
+### Added
+- `messages_dropped` log event (`{ ids, reason: "stop" | "fatal" }`, type `MessagesDroppedEvent`). `stop()` and the fatal-error path record the queued messages they discard; the fold removes them from `inbox`, so `AgentLoop.resume` no longer re-runs them.
+- `AIBuilder.frequencyPenalty()` / `presencePenalty()` setters (the values were already sent, but could not be set).
+- `DeleteMessages` (LLM context strategy) accepts ranges and lists — `"1-3, 5"`, `a..b`, `#n` — via the exported `parseIndexes`.
+
+### Fixed
+- **Interrupt.** `interrupt()` right after `send()` aborts that message's turn (it ran to completion). Interrupt also cuts short the waits on `toolCalls` / `finishReason` / `usage` after the text stream and host-supplied `confirm` / `ask` callbacks (answered `false` / `""`, like the built-in flow).
+- **Leaks.** `raceAbort` removes its abort listener once the promise settles (one listener leaked per streamed chunk). Breaking out of `textStream` aborts the HTTP request. A stream that fails before being read removes its listener from the caller's signal. An aborted retry backoff clears its timer.
+- `stream_done` is emitted exactly once when a stream fails or is interrupted after chunks were shown, so UIs close the streaming bubble.
+- `EventLog` delivers events appended from inside a subscriber after the current event has reached every subscriber (later subscribers saw them out of order).
+- `resume({ requeue: false })` never reuses a message id.
+- `createNodeIO().exec`: returns when the shell exits even if a backgrounded child (`server &`) holds the pipes open (150 ms grace; previously blocked until the timeout); decodes UTF-8 across chunk boundaries; clamps `timeoutMs` above 2^31-1 (it fired after ~1 ms).
+- Tool-call arguments that are objects or arrays are JSON-encoded instead of `"[object Object]"`.
+- Skills: `$` sequences in arguments are inserted literally, an argument that looks like a placeholder is not substituted again, a frontmatter-only `SKILL.md` without a trailing newline is parsed, and InvokeSkill's `arguments` is optional in the JSON schema.
+- File memory: an absolute `dir` is used as-is; concurrent writes are serialised (entries were lost); forget removes whole matching entries, case-insensitively, without index shifts on characters like "İ".
+- `streamFromHistory` records the assistant reply once even if `return()` is called after the stream finished.
+- `Patch_file` refuses a patch that deletes a file (`+++ /dev/null`) instead of reporting it applied to `/dev/null`.
+- `truncateOutput` never splits a surrogate pair.
+- LLM context strategy: no longer assumes #0 is a system message (`AIConversation` keeps the system prompt outside history); the summary is inserted where the deleted messages were.
+
+### Performance
+- `projectState` / `projectContext` fold in place: about 10–19x faster at 2,000 turns.
+- `EventLog` keeps a child index: `descendants()` 3.4 s → 5 ms at 20k events; `children()` is a lookup.
+- `projectGraph`: per-turn attempt index, events grouped per agent once (200 agents: 120 ms → 21 ms).
+- Patch hunk-count normalisation is linear on long runs of blank lines (20k: 342 ms → 1.5 ms).
+
 ## [0.5.0]
 
 ### Changed

@@ -54,26 +54,26 @@ export async function appendMemory(content: string): Promise<void> {
   await Bun.write(getMemoryPath(), newContent);
 }
 
+/**
+ * Forget: remove every entry (line) that contains `content`,
+ * case-insensitively.  Whole lines go — never just the matched words, which
+ * would leave fragments behind.  A blank query is a no-op, and the file is
+ * not rewritten when nothing matches.  Mirrors `forget` in gloop-loop's
+ * file memory and the `memory` fold in its state projection.
+ */
 export async function removeMemory(content: string): Promise<void> {
+  const needle = content.trim().toLowerCase();
+  if (!needle) return;
   const existing = await readMemory();
   if (!existing) return;
 
-  const needle = content.toLowerCase().trim();
-
-  // Try exact substring removal first
-  const idx = existing.toLowerCase().indexOf(needle);
-  if (idx !== -1) {
-    const before = existing.substring(0, idx);
-    const after = existing.substring(idx + content.trim().length);
-    const cleaned = (before + after).replace(/\n{3,}/g, "\n\n").trim();
-    await Bun.write(getMemoryPath(), cleaned);
-    return;
-  }
-
-  // Fallback: remove lines that contain the content
+  // Compare line by line on each line's own lowercased copy: no index from
+  // lowercased text is ever applied to the original, so characters whose
+  // lowercase form has a different length (e.g. "İ") cannot shift anything.
   const lines = existing.split("\n");
-  const filtered = lines.filter((line) => !line.toLowerCase().includes(needle));
-  await Bun.write(getMemoryPath(), filtered.join("\n").trim());
+  const kept = lines.filter((line) => !line.toLowerCase().includes(needle));
+  if (kept.length === lines.length) return;
+  await Bun.write(getMemoryPath(), kept.join("\n").replace(/\n{3,}/g, "\n\n").trim());
 }
 
 export interface MemoryToolDef {

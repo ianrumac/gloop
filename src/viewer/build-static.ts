@@ -87,7 +87,7 @@ export async function buildDemoEvents(): Promise<LogEvent[]> {
 export async function buildStaticViewer(outDir: string): Promise<string> {
   const demo = await buildDemoEvents();
   const html = (await buildViewerHtml([], []))
-    .replace("<!--DEMO-->", `<script>window.__GLOOP_DEMO__=${JSON.stringify(demo).replace(/<\//g, "<\\/")};</script>`);
+    .replace("<!--DEMO-->", () => `<script>window.__GLOOP_DEMO__=${JSON.stringify(demo).replace(/<\//g, "<\\/")};</script>`);
   await mkdir(outDir, { recursive: true });
   const out = join(outDir, "index.html");
   await Bun.write(out, html);

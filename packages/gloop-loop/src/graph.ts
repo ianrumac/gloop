@@ -68,7 +68,9 @@ export function projectGraph(events: Iterable<LogEvent>): AgentGraph {
     byId.set(e.eventId, e);
     if (e.type === "message_queued") {
       const k = `${e.agent}:${e.message.id ?? `seq_${e.seq}`}`;
-      queued.set(k, [...(queued.get(k) ?? []), e]);
+      const list = queued.get(k);
+      if (list) list.push(e);
+      else queued.set(k, [e]);
     }
   }
 
@@ -96,9 +98,15 @@ export function projectGraph(events: Iterable<LogEvent>): AgentGraph {
     });
   };
 
-  const agents = [...new Set(all.map((e) => e.agent))];
-  for (const agent of agents) {
-    const st = projectState(all, agent);
+  // Bucket by agent once: folding the whole log per agent was O(agents·n).
+  const byAgent = new Map<string, LogEvent[]>();
+  for (const e of all) {
+    const list = byAgent.get(e.agent);
+    if (list) list.push(e);
+    else byAgent.set(e.agent, [e]);
+  }
+  for (const [agent, events] of byAgent) {
+    const st = projectState(events, agent);
     for (const t of st.turns) push(agent, t.id, t.message, t.status, t);
     if (st.currentTurn) push(agent, st.currentTurn.id, st.currentTurn.message, "running", st.currentTurn);
     for (const m of st.inbox) push(agent, m.id ?? "", m, "queued");
@@ -106,9 +114,21 @@ export function projectGraph(events: Iterable<LogEvent>): AgentGraph {
   nodes.sort((a, b) => (byId.get(a.queuedEventId)?.seq ?? 0) - (byId.get(b.queuedEventId)?.seq ?? 0));
 
   // The attempt of (agent, turn) that was live when event `seq` happened.
-  const nodeAt = (agent: string, turn: string, seq: number): TurnNode | undefined =>
-    nodes.filter((n) => n.agent === agent && n.turn === turn && n.startSeq !== undefined && n.startSeq <= seq && (n.endSeq === undefined || seq <= n.endSeq))[0]
-    ?? nodes.filter((n) => n.agent === agent && n.turn === turn).at(-1);
+  // Attempts are indexed by (agent, turn) once, so each lookup only scans
+  // that turn's attempts rather than every node (was O(nodes) per edge).
+  const attemptsByTurn = new Map<string, TurnNode[]>();
+  for (const n of nodes) {
+    const k = `${n.agent}\u0000${n.turn}`;
+    const list = attemptsByTurn.get(k);
+    if (list) list.push(n);
+    else attemptsByTurn.set(k, [n]);
+  }
+  const nodeAt = (agent: string, turn: string, seq: number): TurnNode | undefined => {
+    const list = attemptsByTurn.get(`${agent}\u0000${turn}`);
+    if (!list) return undefined;
+    return list.find((n) => n.startSeq !== undefined && n.startSeq <= seq && (n.endSeq === undefined || seq <= n.endSeq))
+      ?? list.at(-1);
+  };
 
   const edges: MessageEdge[] = [];
   const hasIncoming = new Set<string>();
