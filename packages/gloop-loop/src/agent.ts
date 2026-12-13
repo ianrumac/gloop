@@ -48,6 +48,7 @@ import {
   run as runCore,
   mkWorld,
   AbortError,
+  raceAbort,
   type Effects,
   type LoopConfig,
   type World,
@@ -546,13 +547,11 @@ export class AgentLoop implements HookTarget {
     const requeue = options.requeue ?? true;
     const messages = requeue ? messagesToRequeue(state) : [];
     // Keep the message id counter ahead of anything already in the log so
-    // new ids never collide with replayed ones.
-    for (const m of messages) {
-      const n = /^msg_(\d+)$/.exec(m.id ?? "");
-      if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
-    }
-    for (const t of state.turns) {
-      const n = /^msg_(\d+)$/.exec(t.id);
+    // new ids never collide with replayed ones — including the cut-off turn
+    // and queued messages that are NOT re-queued (`requeue: false`).
+    const known = [...state.turns.map((t) => t.id), ...messagesToRequeue(state).map((m) => m.id ?? "")];
+    for (const id of known) {
+      const n = /^msg_(\d+)$/.exec(id);
       if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
     }
 
@@ -784,7 +783,7 @@ export class AgentLoop implements HookTarget {
       return;
     }
     this.running = false;
-    this.inbox.length = 0;
+    this.dropInbox("stop");
     for (const [, reject] of this.pendingSends) reject(new AbortError());
     this.pendingSends.clear();
     this.interrupt();
@@ -955,6 +954,19 @@ export class AgentLoop implements HookTarget {
     return event as LogEvent;
   }
 
+  /**
+   * Discard everything still queued and record it (`messages_dropped`), so
+   * the folded inbox matches the live one and a resume does not re-run it.
+   */
+  private dropInbox(reason: "stop" | "fatal"): void {
+    if (this.inbox.length === 0) return;
+    const ids = this.inbox.map((m) => m.id ?? "");
+    this.inbox.length = 0;
+    for (const id of ids) this.queuedEventIds.delete(id);
+    this.emit({ type: "messages_dropped", ids, reason }, undefined, false);
+    this.emit({ type: "queue_changed", pending: 0 }, undefined, false);
+  }
+
   private wakeInbox(): void {
     const wakers = this.inboxWakers;
     this.inboxWakers = [];
@@ -968,6 +980,9 @@ export class AgentLoop implements HookTarget {
         // Mark the turn in flight the moment the message leaves the inbox so
         // `awaitIdle()` cannot slip through between dequeue and turn_start.
         this.turnPending = true;
+        // …and give it its abort controller now, so an `interrupt()` that
+        // lands before the loop resumes still cancels this turn.
+        this.currentAbort = new AbortController();
         this.emit({ type: "queue_changed", pending: this.inbox.length }, undefined, false);
       }
       return msg;
@@ -985,10 +1000,11 @@ export class AgentLoop implements HookTarget {
       const msg = await this.takeFromInbox();
       if (!msg || !this.running) break;
 
-      // Fresh abort controller per turn — `interrupt()` only kills the turn,
-      // not the whole loop.
-      this.currentAbort = new AbortController();
-      this.world.signal = this.currentAbort.signal;
+      // Fresh abort controller per turn (created at dequeue) — `interrupt()`
+      // only kills the turn, not the whole loop.
+      this.currentAbort ??= new AbortController();
+      const signal = this.currentAbort.signal;
+      this.world.signal = signal;
       this.toolIdStack = [];
       this.turnStatus = "ok";
 
@@ -1017,6 +1033,7 @@ export class AgentLoop implements HookTarget {
             const previous = this.world.span;
             this.world.span = span;
             try {
+              if (signal.aborted) throw new AbortError();
               if (msg.role === "system") {
                 // System messages update the conversation's system prompt and
                 // do NOT call the LLM.  They still go through the normal
@@ -1045,7 +1062,7 @@ export class AgentLoop implements HookTarget {
             // Fatal error: stop the loop, clear the inbox, emit `fatal`.
             // The host listens for `fatal` and tears down.
             this.running = false;
-            this.inbox.length = 0;
+            this.dropInbox("fatal");
             // Queued `sendSync` callers will never get a turn — fail them now.
             for (const [, reject] of this.pendingSends) reject(error);
             this.pendingSends.clear();
@@ -1074,6 +1091,18 @@ export class AgentLoop implements HookTarget {
     }
     // The loop is gone (stop / fatal) — nothing more will become idle.
     for (const done of [...this.idleWaiters]) done();
+  }
+
+  /**
+   * `promise`, or `onInterrupt` as soon as the current turn is interrupted —
+   * a host callback that never settles must not pin the turn open.
+   */
+  private untilInterrupted<T>(promise: Promise<T>, onInterrupt: T): Promise<T> {
+    const signal = this.world.signal;
+    return raceAbort(signal, promise).catch((err) => {
+      if (err instanceof AbortError && signal?.aborted) return onInterrupt;
+      throw err;
+    });
   }
 
   private nextToolId(): string {
@@ -1131,7 +1160,9 @@ export class AgentLoop implements HookTarget {
         const id = `confirm_${++this.requestCounter}`;
         if (opts.confirm) {
           const req = this.emit({ type: "confirm_request", id, command });
-          return opts.confirm(command).then((ok) => {
+          // An interrupt answers "no" (as in the default flow) instead of
+          // waiting on the host's callback; a late answer is ignored.
+          return this.untilInterrupted(opts.confirm(command), false).then((ok) => {
             this.emit({ type: "confirm_response", id, ok }, req.eventId);
             return ok;
           });
@@ -1149,7 +1180,7 @@ export class AgentLoop implements HookTarget {
         const id = `ask_${++this.requestCounter}`;
         if (opts.ask) {
           const req = this.emit({ type: "ask_request", id, question });
-          return opts.ask(question).then((answer) => {
+          return this.untilInterrupted(opts.ask(question), "").then((answer) => {
             this.emit({ type: "ask_response", id, answer }, req.eventId);
             return answer;
           });

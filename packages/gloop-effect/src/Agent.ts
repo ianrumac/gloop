@@ -2,7 +2,9 @@
  * gloop-effect/Agent — Effect-native replacement for `AgentLoop`.
  *
  * Actor model:
- *   - `Queue<AgentMessage>` is the inbox.
+ *   - `TQueue<AgentMessage>` is the inbox.  Taking a message and marking it
+ *     in flight is one STM transaction, so `interrupt` / `awaitIdle` never
+ *     see a message that has left the inbox but has no turn yet.
  *   - `PubSub<AgentEvent>` is the event bus; `events` is a Stream over it.
  *   - A single loop fiber drains the inbox, one turn at a time.
  *   - Each turn forks a child fiber so `interrupt` can target just that turn.
@@ -26,7 +28,10 @@ import {
   Queue,
   Ref,
   Scope,
+  STM,
   Stream,
+  TQueue,
+  TRef,
 } from "effect"
 import type { Skill, SpawnResult } from "@hypen-space/gloop-loop"
 import {
@@ -202,7 +207,7 @@ export const make = (
   Effect.gen(function* () {
     // --- Core resources --------------------------------------------------
 
-    const inbox = yield* Queue.unbounded<AgentMessage & { id: MessageId }>()
+    const inbox = yield* TQueue.unbounded<AgentMessage & { id: MessageId }>()
     const pubsub = yield* PubSub.unbounded<AgentEvent>()
 
     const skillsArr = [...(options.skills ?? [])]
@@ -230,10 +235,23 @@ export const make = (
 
     // --- Per-turn state --------------------------------------------------
 
-    const currentTurn = yield* Ref.make<Option.Option<Fiber.RuntimeFiber<
-      void,
-      AgentError
-    >>>(Option.none())
+    // The in-flight turn.  `inFlight` is set in the same transaction that
+    // takes the message off the inbox; `fiber` follows once the turn is
+    // forked.  An `interrupt` with no fiber to hit — the message was just
+    // dequeued, or is next in line while no turn runs — sets
+    // `interruptRequested`, which the loop honours as soon as it records
+    // the fiber.  The slot is reset when the turn ends.
+    interface TurnSlot {
+      readonly inFlight: boolean
+      readonly fiber: Option.Option<Fiber.RuntimeFiber<void, AgentError>>
+      readonly interruptRequested: boolean
+    }
+    const noTurn: TurnSlot = {
+      inFlight: false,
+      fiber: Option.none(),
+      interruptRequested: false,
+    }
+    const turnSlot = yield* TRef.make<TurnSlot>(noTurn)
     const pendingConfirms = yield* Ref.make(
       new Map<RequestId, Deferred.Deferred<boolean>>(),
     )
@@ -244,6 +262,20 @@ export const make = (
     const messageCounter = yield* Ref.make(0)
     const toolIdCounter = yield* Ref.make(0)
     const requestCounter = yield* Ref.make(0)
+
+    // Per-message completion for `sendSync`.  The loop settles a message's
+    // waiter when its turn ends; when the loop exits (fatal error, `stop`,
+    // scope close) every remaining waiter fails and `closed` flips so a late
+    // `sendSync` fails fast instead of waiting on a loop that is gone.
+    const turnWaiters = yield* Ref.make<{
+      readonly closed: boolean
+      readonly waiters: ReadonlyMap<
+        MessageId,
+        ReadonlyArray<Deferred.Deferred<void, AgentError>>
+      >
+    }>({ closed: false, waiters: new Map() })
+    // Completed once the loop fiber has exited.
+    const loopDone = yield* Deferred.make<void>()
 
     // --- Helpers ---------------------------------------------------------
 
@@ -449,13 +481,59 @@ export const make = (
 
     // --- Main loop -------------------------------------------------------
 
-    // Queue.size returns the element count; when the loop is parked on
-    // take() with no elements, the raw size goes negative (one per waiter).
-    // On a shut-down queue Queue.size fails with an interrupt — semantically
-    // "no pending work", so collapse both to 0.
-    const clampedSize = Queue.size(inbox).pipe(
+    // On a shut-down queue TQueue.size interrupts — semantically "no
+    // pending work", so collapse that to 0.
+    const clampedSize = STM.commit(TQueue.size(inbox)).pipe(
       Effect.map((n) => Math.max(0, n)),
       Effect.catchAllCause(() => Effect.succeed(0)),
+    )
+
+    const settleWaiter = (id: MessageId, error: AgentError | undefined) =>
+      Effect.gen(function* () {
+        const d = yield* Ref.modify(turnWaiters, (st) => {
+          const ds = st.waiters.get(id)
+          if (!ds || ds.length === 0) return [undefined, st] as const
+          const [first, ...rest] = ds
+          const next = new Map(st.waiters)
+          if (rest.length > 0) next.set(id, rest)
+          else next.delete(id)
+          return [first, { ...st, waiters: next }] as const
+        })
+        if (d) {
+          yield* error ? Deferred.fail(d, error) : Deferred.succeed(d, undefined)
+        }
+      })
+
+    const removeWaiter = (
+      id: MessageId,
+      d: Deferred.Deferred<void, AgentError>,
+    ) =>
+      Ref.update(turnWaiters, (st) => {
+        const ds = st.waiters.get(id)
+        if (!ds || !ds.includes(d)) return st
+        const rest = ds.filter((x) => x !== d)
+        const next = new Map(st.waiters)
+        if (rest.length > 0) next.set(id, rest)
+        else next.delete(id)
+        return { ...st, waiters: next }
+      })
+
+    const closeLoop = Effect.gen(function* () {
+      const { waiters } = yield* Ref.getAndSet(turnWaiters, {
+        closed: true,
+        waiters: new Map(),
+      })
+      const stopped = new AgentInterruptedError({
+        message: "Agent stopped before the message was processed",
+      })
+      for (const ds of waiters.values()) {
+        for (const d of ds) yield* Deferred.fail(d, stopped)
+      }
+      yield* Deferred.succeed(loopDone, undefined)
+    })
+
+    const drainInbox = STM.commit(TQueue.takeAll(inbox)).pipe(
+      Effect.catchAllCause(() => Effect.void),
     )
 
     const runLoop: Effect.Effect<void, never, AIProvider> = Effect.gen(
@@ -463,9 +541,14 @@ export const make = (
         yield* publish({ _tag: "Idle" })
 
         while (yield* Ref.get(running)) {
-          const msg = yield* Queue.take(inbox).pipe(
-            Effect.catchAllCause(() => Effect.succeed(null)),
-          )
+          // Take + mark in flight atomically (see TurnSlot).
+          const msg = yield* STM.commit(
+            TQueue.take(inbox).pipe(
+              // Keep a flag raised by an interrupt that arrived while this
+              // message was next in line.
+              STM.tap(() => TRef.update(turnSlot, (s) => ({ ...s, inFlight: true }))),
+            ),
+          ).pipe(Effect.catchAllCause(() => Effect.succeed(null)))
           if (msg === null || !(yield* Ref.get(running))) break
           yield* publish({
             _tag: "QueueChanged",
@@ -475,9 +558,14 @@ export const make = (
           yield* publish({ _tag: "TurnStart", message: msg })
 
           const fiber = yield* Effect.fork(runTurn(msg))
-          yield* Ref.set(currentTurn, Option.some(fiber))
+          const interruptRequested = yield* STM.commit(
+            TRef.modify(turnSlot, (s) => [
+              s.interruptRequested,
+              { ...s, fiber: Option.some(fiber), interruptRequested: false },
+            ]),
+          )
+          if (interruptRequested) yield* Fiber.interrupt(fiber)
           const exit = yield* Fiber.await(fiber)
-          yield* Ref.set(currentTurn, Option.none())
 
           // Reset per-turn state.
           yield* Ref.set(toolIdStack, [])
@@ -495,7 +583,7 @@ export const make = (
             if (options.isFatal?.(err) || err._tag === "FatalAgentError") {
               yield* Ref.set(running, false)
               // Drain inbox so stop() doesn't wait on stale work.
-              yield* Queue.takeAll(inbox)
+              yield* drainInbox
               yield* publish({ _tag: "Fatal", error: err })
             } else {
               yield* publish({ _tag: "Error", error: err })
@@ -503,7 +591,20 @@ export const make = (
           }
 
           yield* publish({ _tag: "TurnEnd" })
+          yield* settleWaiter(
+            msg.id,
+            Exit.isSuccess(exit)
+              ? undefined
+              : Cause.isInterruptedOnly(exit.cause)
+                ? new AgentInterruptedError({ message: "Turn interrupted" })
+                : (firstFailure(exit.cause) ??
+                  new FatalAgentError({
+                    message: "Unknown turn error",
+                    cause: Cause.pretty(exit.cause),
+                  })),
+          )
 
+          yield* STM.commit(TRef.set(turnSlot, noTurn))
           const size = yield* clampedSize
           if (size === 0 && (yield* Ref.get(running))) {
             yield* publish({ _tag: "Idle" })
@@ -514,12 +615,14 @@ export const make = (
 
     // --- Fork the loop ---------------------------------------------------
 
-    const loopFiber = yield* Effect.forkScoped(runLoop)
+    const loopFiber = yield* Effect.forkScoped(
+      runLoop.pipe(Effect.ensuring(closeLoop)),
+    )
 
     // Tear everything down when the outer scope closes.
     yield* Effect.addFinalizer(() =>
       Ref.set(running, false).pipe(
-        Effect.zipRight(Queue.shutdown(inbox)),
+        Effect.zipRight(STM.commit(TQueue.shutdown(inbox))),
         Effect.zipRight(PubSub.shutdown(pubsub)),
         Effect.zipRight(Fiber.interrupt(loopFiber)),
       ),
@@ -530,7 +633,7 @@ export const make = (
     const send: Agent["send"] = Effect.fn("Agent.send")(function* (raw) {
       const msg = yield* normalize(raw)
       yield* Effect.annotateCurrentSpan("messageId", msg.id)
-      yield* Queue.offer(inbox, msg)
+      yield* STM.commit(TQueue.offer(inbox, msg))
       yield* publish({
         _tag: "QueueChanged",
         pending: yield* clampedSize,
@@ -542,34 +645,29 @@ export const make = (
       Effect.fn("Agent.sendSync")(function* () {
         const msg = yield* normalize(raw)
         yield* Effect.annotateCurrentSpan("messageId", msg.id)
-        // Subscribe *before* offering so we can't race past TurnStart.
-        const subscription = yield* PubSub.subscribe(pubsub)
-        yield* Queue.offer(inbox, msg)
-        yield* publish({
-          _tag: "QueueChanged",
-          pending: yield* clampedSize,
+        // Register the waiter *before* offering so the turn can't finish
+        // ahead of it.
+        const done = yield* Deferred.make<void, AgentError>()
+        const registered = yield* Ref.modify(turnWaiters, (st) => {
+          if (st.closed) return [false, st] as const
+          const next = new Map(st.waiters)
+          next.set(msg.id, [...(st.waiters.get(msg.id) ?? []), done])
+          return [true, { ...st, waiters: next }] as const
         })
-
-        let ours = false
-        let err: AgentError | undefined
-
-        while (true) {
-          const event = yield* Queue.take(subscription)
-          if (event._tag === "TurnStart" && event.message.id === msg.id) {
-            ours = true
-            continue
-          }
-          if (!ours) continue
-          if (event._tag === "Error" || event._tag === "Fatal") {
-            err = event.error
-          } else if (event._tag === "Interrupted") {
-            err = new AgentInterruptedError({ message: "Turn interrupted" })
-          } else if (event._tag === "TurnEnd") {
-            if (err) return yield* Effect.fail(err)
-            return
-          }
+        if (!registered) {
+          return yield* Effect.fail(
+            new AgentInterruptedError({ message: "Agent is stopped" }),
+          )
         }
-      })().pipe(Effect.scoped)
+        return yield* Effect.gen(function* () {
+          yield* STM.commit(TQueue.offer(inbox, msg))
+          yield* publish({
+            _tag: "QueueChanged",
+            pending: yield* clampedSize,
+          })
+          yield* Deferred.await(done)
+        }).pipe(Effect.ensuring(removeWaiter(msg.id, done)))
+      })()
 
     const events: Stream.Stream<AgentEvent> = Stream.fromPubSub(pubsub)
 
@@ -582,7 +680,20 @@ export const make = (
 
     const interrupt: Agent["interrupt"] = Effect.fn("Agent.interrupt")(
       function* () {
-        const maybe = yield* Ref.get(currentTurn)
+        // No fiber yet but work about to start (just dequeued, or next in
+        // the inbox while no turn runs): flag it, and the loop interrupts
+        // that turn the moment it records the fiber.
+        const maybe = yield* STM.commit(
+          STM.gen(function* () {
+            const s = yield* TRef.get(turnSlot)
+            if (Option.isSome(s.fiber)) return s.fiber
+            const queued = yield* TQueue.size(inbox)
+            if (s.inFlight || queued > 0) {
+              yield* TRef.set(turnSlot, { ...s, interruptRequested: true })
+            }
+            return s.fiber
+          }),
+        ).pipe(Effect.catchAllCause(() => Effect.succeed(Option.none())))
         if (Option.isSome(maybe)) {
           yield* Fiber.interrupt(maybe.value)
         }
@@ -597,20 +708,28 @@ export const make = (
 
     const stop: Agent["stop"] = Effect.fn("Agent.stop")(function* () {
       yield* Ref.set(running, false)
-      yield* Queue.takeAll(inbox)
+      yield* drainInbox
       yield* interrupt
-      yield* Queue.shutdown(inbox)
+      yield* STM.commit(TQueue.shutdown(inbox))
       yield* Fiber.await(loopFiber)
     })()
 
     const awaitIdle: Agent["awaitIdle"] = Effect.fn("Agent.awaitIdle")(
       function* () {
-        const size = yield* Queue.size(inbox)
-        const active = yield* Ref.get(currentTurn)
-        if (size === 0 && Option.isNone(active)) return
-        yield* eventsOf("Idle").pipe(Stream.take(1), Stream.runDrain)
+        // Idle = empty inbox and no turn in flight, read in one transaction
+        // (STM retries until that holds).  A stopped loop (stop / fatal
+        // error / scope close) counts as idle: it will never run more work.
+        const idle = STM.commit(
+          STM.gen(function* () {
+            const size = yield* TQueue.size(inbox)
+            const slot = yield* TRef.get(turnSlot)
+            if (size > 0 || slot.inFlight) return yield* STM.retry
+          }),
+        ).pipe(Effect.catchAllCause(() => Effect.void))
+        if (yield* Deferred.isDone(loopDone)) return
+        yield* Effect.raceFirst(idle, Deferred.await(loopDone))
       },
-    )().pipe(Effect.scoped)
+    )()
 
     const pending: Agent["pending"] = clampedSize
 

@@ -20,6 +20,7 @@ import { enableDebug, debugLog, debugLogRaw } from "./debug.ts";
 import {
   loadRebootSession,
   openSessionStore,
+  rebootResumeMessage,
   rebootIsFatal,
   resolveSessionLog,
   wireRebootHandler,
@@ -304,10 +305,18 @@ wireRebootHandler(agent, sessionLogPath, async (reason) => {
 // RUN ONE TURN, THEN EXIT
 // ============================================================================
 
-debugLog("USER", instruction);
+// A reboot respawns this process with the same argv, so `instruction` is
+// the original request — already in the restored history.  Continue from
+// there (as the interactive App does) instead of sending it a second time.
+const firstMessage = rebootSession ? rebootResumeMessage(rebootSession.reason) : instruction;
+
+debugLog("USER", firstMessage);
 console.log(`gloop headless | model=${model}`);
-console.log(`instruction: ${instruction}\n`);
-logEvent({ type: "start", model, instruction, contextWindow: contextWindow.tokens, compactAtTokens: compactAt.tokens });
+console.log(rebootSession ? `resumed after reboot: ${rebootSession.reason}\n` : `instruction: ${instruction}\n`);
+logEvent({
+  type: "start", model, instruction, contextWindow: contextWindow.tokens, compactAtTokens: compactAt.tokens,
+  ...(rebootSession && { resumedAfterReboot: rebootSession.reason }),
+});
 
 // Send the instruction and wait for its turn to finish.  RebootError is
 // routed through `wireRebootHandler` above (it emits `fatal`, saves the
@@ -316,7 +325,7 @@ logEvent({ type: "start", model, instruction, contextWindow: contextWindow.token
 // event sink, so we just swallow the sendSync rejection here.
 try {
   // `cause` links this run's first turn to the parent's spawn_start event.
-  await agent.sendSync(instruction, cause ? { cause } : undefined);
+  await agent.sendSync(firstMessage, cause ? { cause } : undefined);
 } catch {
   // Event sink already logged the error.
 }

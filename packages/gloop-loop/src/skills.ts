@@ -36,7 +36,8 @@ export interface Skill {
 // Parse SKILL.md
 // ============================================================================
 
-const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/;
+// The closing `---` may also end the file (frontmatter-only SKILL.md).
+const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
 
 function firstParagraphFromMarkdown(md: string): string {
   const t = md.trim();
@@ -187,13 +188,16 @@ export function applySkillSubstitutions(body: string, args: string): string {
   const parts = splitSkillArguments(args);
   const full = args.trim();
 
-  let s = body;
-  for (let i = 0; i < parts.length; i++) {
-    const reN = new RegExp(`\\$${i}\\b`, "g");
-    const reBracket = new RegExp(`\\$ARGUMENTS\\[${i}\\]`, "g");
-    s = s.replace(reN, parts[i]!).replace(reBracket, parts[i]!);
-  }
-  s = s.replace(/\$ARGUMENTS\b/g, full);
+  // One pass with a function replacer: argument text is inserted literally
+  // (no `$&` / `$$` expansion) and is never itself substituted again.
+  let s = body.replace(
+    /\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS\b|\$(\d+)\b/g,
+    (match, bracket: string | undefined, n: string | undefined) => {
+      const idx = bracket ?? n;
+      if (idx === undefined) return full;
+      return parts[Number(idx)] ?? match;
+    },
+  );
 
   const hasAnyArgPlaceholder =
     /\$ARGUMENTS\b/.test(body) ||
@@ -279,6 +283,7 @@ export function createInvokeSkillTool(skills: Skill[]): ToolDefinition | null {
         name: "arguments",
         description:
           "Optional argument string for $ARGUMENTS, $0, $1, etc. (same as text after /skill-name).",
+        optional: true,
       },
     ],
     execute: async (args) => {

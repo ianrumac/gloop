@@ -27,7 +27,7 @@
  */
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { resolve as resolvePath } from "node:path";
 
 // ============================================================================
 // Config
@@ -73,11 +73,11 @@ function resolve(opts: FileMemoryOptions = {}): ResolvedConfig {
 // ============================================================================
 
 function getPath(cfg: ResolvedConfig): string {
-  return join(process.cwd(), cfg.dir, cfg.file);
+  return resolvePath(cfg.dir, cfg.file);
 }
 
 async function ensureDir(cfg: ResolvedConfig): Promise<void> {
-  await mkdir(join(process.cwd(), cfg.dir), { recursive: true });
+  await mkdir(resolvePath(cfg.dir), { recursive: true });
 }
 
 async function readFileSafe(cfg: ResolvedConfig): Promise<string> {
@@ -101,7 +101,27 @@ function compactEntry(content: string, maxLen: number): string {
   return `${prefix}${singleLine.slice(0, Math.max(0, remaining)).trimEnd()}…`;
 }
 
-async function append(content: string, cfg: ResolvedConfig): Promise<void> {
+// remember / forget are read-modify-write: run them one at a time per file,
+// or concurrent calls (e.g. several Remember tool calls) lose entries.
+const writeQueues = new Map<string, Promise<void>>();
+function serialized(cfg: ResolvedConfig, op: () => Promise<void>): Promise<void> {
+  const key = getPath(cfg);
+  const run = (writeQueues.get(key) ?? Promise.resolve()).then(op);
+  const tail = run.catch(() => {});
+  writeQueues.set(key, tail);
+  tail.then(() => { if (writeQueues.get(key) === tail) writeQueues.delete(key); });
+  return run;
+}
+
+function append(content: string, cfg: ResolvedConfig): Promise<void> {
+  return serialized(cfg, () => appendNow(content, cfg));
+}
+
+function remove(content: string, cfg: ResolvedConfig): Promise<void> {
+  return serialized(cfg, () => removeNow(content, cfg));
+}
+
+async function appendNow(content: string, cfg: ResolvedConfig): Promise<void> {
   const normalized = compactEntry(content, cfg.maxEntryLength);
   if (!normalized) return;
   await ensureDir(cfg);
@@ -110,26 +130,24 @@ async function append(content: string, cfg: ResolvedConfig): Promise<void> {
   await writeFile(getPath(cfg), newContent, "utf-8");
 }
 
-async function remove(content: string, cfg: ResolvedConfig): Promise<void> {
+/**
+ * Forget every entry (line) that contains `content`, case-insensitively.
+ * Whole lines go — cutting the match out of the middle of a line would
+ * leave fragments behind.  A blank query is a no-op.
+ */
+async function removeNow(content: string, cfg: ResolvedConfig): Promise<void> {
+  const needle = content.trim().toLowerCase();
+  if (!needle) return;
   const existing = await readFileSafe(cfg);
   if (!existing) return;
 
-  const needle = content.toLowerCase().trim();
-
-  // Try exact substring removal first
-  const idx = existing.toLowerCase().indexOf(needle);
-  if (idx !== -1) {
-    const before = existing.substring(0, idx);
-    const after = existing.substring(idx + content.trim().length);
-    const cleaned = (before + after).replace(/\n{3,}/g, "\n\n").trim();
-    await writeFile(getPath(cfg), cleaned, "utf-8");
-    return;
-  }
-
-  // Fallback: remove lines containing the content
+  // Compare line by line: no index from the lowercased text is ever used on
+  // the original, so characters whose lowercase form has a different length
+  // (e.g. "İ") cannot shift anything.
   const lines = existing.split("\n");
-  const filtered = lines.filter((line) => !line.toLowerCase().includes(needle));
-  await writeFile(getPath(cfg), filtered.join("\n").trim(), "utf-8");
+  const kept = lines.filter((line) => !line.toLowerCase().includes(needle));
+  if (kept.length === lines.length) return;
+  await writeFile(getPath(cfg), kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), "utf-8");
 }
 
 // ============================================================================

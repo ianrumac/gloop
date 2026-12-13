@@ -1,5 +1,5 @@
-import { join } from "path";
-import { appendFileSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
+import { appendFileSync, mkdirSync, writeFileSync } from "fs";
 import {
   ConsoleTracer,
   type Interceptor,
@@ -12,7 +12,9 @@ let enabled = false;
 
 export function enableDebug(): void {
   enabled = true;
-  // Start fresh each session
+  // Start fresh each session.  Called before ensureGloopDir() at startup,
+  // so .gloop/ may not exist yet.
+  mkdirSync(dirname(LOG_PATH), { recursive: true });
   writeFileSync(LOG_PATH, `=== gloop debug log — ${new Date().toISOString()} ===\n\n`);
 }
 

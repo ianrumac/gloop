@@ -226,11 +226,14 @@ export const makeConversation = (
 
     const fork = Effect.gen(function* () {
       const st = yield* Ref.get(state)
-      return yield* makeConversation({
+      const forked = yield* makeConversation({
         model: options.model,
         system: st.systemPrompt,
         maxTokens: st.maxTokens,
       })
+      // Mirror gloop-loop's AIConversation.fork: routing carries over.
+      if (st.providerRouting) yield* forked.setProviderRouting(st.providerRouting)
+      return forked
     })
 
     return {

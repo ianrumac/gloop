@@ -26,7 +26,7 @@
 import type { AIProvider, Message } from "./ai/types.js";
 import type { LogEvent } from "./events.js";
 import type { EventLog } from "./log.js";
-import { initialState, reduce } from "./state.js";
+import { initialState, reduceOwned, type OwnedArrays } from "./state.js";
 
 // ============================================================================
 // Shapes
@@ -216,18 +216,24 @@ export function projectContext(
   history?: ReadonlyArray<Message>,
 ): ContextGraph {
   let state = initialState(agent);
+  // The fold's intermediate states are private, so history can grow in
+  // place (see `projectState`); a change is then spotted by array identity,
+  // length, or the last message (the only element ever replaced in place).
+  const own: OwnedArrays = new WeakSet();
   let nodes: ContextNode[] = [];
   for (const e of events) {
     if (e.agent !== agent) continue;
     const before = state.history;
-    state = reduce(state, e);
-    if (state.history === before) continue;
+    const beforeLength = before.length;
+    const beforeLast = before[beforeLength - 1];
+    state = reduceOwned(state, e, own);
+    if (state.history === before && state.history.length === beforeLength && state.history[beforeLength - 1] === beforeLast) continue;
     const last = state.history[state.history.length - 1];
     if (last && state.history.length === nodes.length + 1 && (e.type === "user_message" || e.type === "assistant_message" || e.type === "tool_message")) {
-      nodes = [...nodes, { id: e.eventId, message: last, turn: e.turn, eventId: e.eventId, seq: e.seq }];
+      nodes.push({ id: e.eventId, message: last, turn: e.turn, eventId: e.eventId, seq: e.seq });
     } else if (last && e.type === "assistant_tool_calls" && state.history.length === nodes.length) {
       // The calls were attached to the last assistant message — same node.
-      nodes = [...nodes.slice(0, -1), { ...nodes[nodes.length - 1]!, message: last }];
+      nodes[nodes.length - 1] = { ...nodes[nodes.length - 1]!, message: last };
     } else {
       nodes = align(nodes, state.history, e);
     }

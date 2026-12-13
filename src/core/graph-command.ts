@@ -114,9 +114,12 @@ export async function buildViewerHtml(events: LogEvent[], sources: string[]): Pr
   // `</` inside a <script> would terminate it early — escape for safety.
   const safe = (s: string) => s.replace(/<\//g, "<\\/");
   const data = `<script>window.__GLOOP_EVENTS__=${safe(JSON.stringify(events))};window.__GLOOP_SOURCES__=${safe(JSON.stringify(sources))};</script>`;
+  // Function replacements: a string replacement would expand `$$`, `$&`,
+  // `` $` `` and `$'` — common in logged shell commands and in the bundle.
+  const app = `<script type="module">${safe(js)}</script>`;
   return template
-    .replace("<!--DATA-->", data)
-    .replace("<!--APP-->", `<script type="module">${safe(js)}</script>`);
+    .replace("<!--DATA-->", () => data)
+    .replace("<!--APP-->", () => app);
 }
 
 /** The bare viewer (no session embedded) — what the hosted page and `buildStaticViewer` start from. */

@@ -777,7 +777,14 @@ async function evalThink(
             policy,
             async (attempt): Promise<LlmCallResult> => {
               let fullText = "";
+              // True once a chunk reached the UI and until `stream_done`
+              // closes it — a failure in between must still close it.
+              let streamOpen = false;
               const stream = world.convo.request(world.signal ? { signal: world.signal } : undefined);
+              // Post-stream promises are raced against the idle timer AND the
+              // turn signal, so an interrupt never waits on a stuck provider.
+              const settle = <T>(p: Promise<T>): Promise<T> =>
+                raceIdleTimeout(raceAbort(world.signal, p), idleMs);
               try {
                 const iter = stream.textStream[Symbol.asyncIterator]();
                 while (true) {
@@ -791,19 +798,28 @@ async function evalThink(
                   // above but is neither output nor history.
                   if (value === "") continue;
                   streamedAny = true;
+                  streamOpen = true;
                   fx.streamChunk(value);
                   fullText += value;
                 }
+                streamOpen = false;
                 fx.streamDone();
-                const calls = await raceIdleTimeout(stream.toolCalls, idleMs);
-                const finishReason = await raceIdleTimeout(stream.finishReason, idleMs);
+                const calls = await settle(stream.toolCalls);
+                const finishReason = await settle(stream.finishReason);
                 // Usage is best-effort: a provider that fails to report it
-                // must not fail the turn.
+                // must not fail the turn (an interrupt still does).
                 const usage = stream.usage
-                  ? await raceIdleTimeout(stream.usage, idleMs).catch(() => undefined)
+                  ? await settle(stream.usage).catch((err) => {
+                    if (err instanceof AbortError) throw err;
+                    return undefined;
+                  })
                   : undefined;
                 return { text: fullText, toolCalls: calls, finishReason, ...(usage && { usage }) };
               } catch (err) {
+                if (streamOpen) {
+                  streamOpen = false;
+                  fx.streamDone();
+                }
                 if (err instanceof AbortError) {
                   await stream.cancel().catch(() => {});
                   if (fullText) {

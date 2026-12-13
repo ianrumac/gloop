@@ -37,11 +37,19 @@ export function normalizeHunkCounts(patch: string): string {
     out.push(""); // placeholder, rewritten after counting body
     i++;
     let oldN = 0, newN = 0;
+    // Blank lines up to this index are known to be followed by more body —
+    // checked once per run of blanks, not once per blank line.
+    let blanksOkUntil = -1;
     while (i < lines.length) {
       let line = lines[i]!;
       if (endsHunk(line)) break;
       if (line === "") {
-        if (!bodyContinues(i)) break; // trailing blank — ends the hunk body
+        if (i > blanksOkUntil) {
+          if (!bodyContinues(i)) break; // trailing blank — ends the hunk body
+          let j = i;
+          while (lines[j + 1] === "") j++;
+          blanksOkUntil = j;
+        }
         line = " "; // blank context line with its leading space stripped
       }
       const c = line[0];
@@ -232,6 +240,13 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
               .then((content) => callback(null, content), (err) => callback(err, ""));
           },
           patched(index, content, callback) {
+            // `+++ /dev/null` deletes the file; BuiltinIO cannot delete, and
+            // writing the result to /dev/null would report a false success.
+            if (index.newFileName === "/dev/null") {
+              errors.push(`Cannot delete ${index.oldFileName ?? "file"} with Patch_file: deleting files is not supported (use Bash rm)`);
+              callback(null);
+              return;
+            }
             const name = index.newFileName ?? index.oldFileName ?? "";
             resolvePath(name).then((filePath) => {
               if (content === false) {

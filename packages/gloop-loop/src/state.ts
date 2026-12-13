@@ -120,9 +120,50 @@ function withTurn(state: AgentState, patch: Partial<TurnRecord>): AgentState {
   return { ...state, currentTurn: { ...state.currentTurn, ...patch } };
 }
 
+/**
+ * Arrays a fold owns outright (created by it and not shared with any other
+ * state or with `committedHistory`), which may therefore be appended to in
+ * place.  `reduce` passes none, so every step copies; `projectState` passes
+ * one, so a long log folds in linear time instead of copying the whole
+ * history on every message.
+ */
+export type OwnedArrays = WeakSet<unknown[]>;
+
+/** `[...arr, item]`, or an in-place push when the fold owns `arr`. */
+function pushed<T>(arr: T[], item: T, own: OwnedArrays | null): T[] {
+  if (own?.has(arr)) {
+    arr.push(item);
+    return arr;
+  }
+  const next = [...arr, item];
+  own?.add(next);
+  return next;
+}
+
+/** `arr` with its last element replaced, in place when the fold owns `arr`. */
+function withLast<T>(arr: T[], item: T, own: OwnedArrays | null): T[] {
+  if (own?.has(arr)) {
+    arr[arr.length - 1] = item;
+    return arr;
+  }
+  const next = [...arr.slice(0, -1), item];
+  own?.add(next);
+  return next;
+}
+
 /** Apply one event.  Pure — returns a new state. */
 export function reduce(state: AgentState, event: LogEvent): AgentState {
-  let next = step(state, event);
+  return reduceOwned(state, event, null);
+}
+
+/**
+ * `reduce` for a fold that owns its intermediate states: arrays in `own`
+ * may be mutated in place, so earlier intermediate states must not be kept.
+ * With `own === null` this is exactly `reduce`.
+ * @internal
+ */
+export function reduceOwned(state: AgentState, event: LogEvent, own: OwnedArrays | null): AgentState {
+  let next = step(state, event, own);
   next = { ...next, lastSeq: Math.max(next.lastSeq, event.seq), eventCount: next.eventCount + 1 };
   // Outside a turn every change is immediately "committed" — there is no
   // half-finished work to roll back past it.
@@ -130,15 +171,22 @@ export function reduce(state: AgentState, event: LogEvent): AgentState {
     if (next.committedHistory !== next.history || next.committedSystem !== next.system) {
       next = { ...next, committedHistory: next.history, committedSystem: next.system };
     }
+    // `history` is now shared with `committedHistory` — never mutate it.
+    own?.delete(next.history);
   }
   return next;
 }
 
-function step(s: AgentState, e: LogEvent): AgentState {
+function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
   switch (e.type) {
     // ---- inbox / turns -----------------------------------------------------
     case "message_queued":
-      return { ...s, inbox: [...s.inbox, e.message] };
+      return { ...s, inbox: pushed(s.inbox, e.message, own) };
+
+    case "messages_dropped": {
+      const dropped = new Set(e.ids);
+      return { ...s, inbox: s.inbox.filter((m) => !dropped.has(m.id ?? "")) };
+    }
 
     case "turn_start": {
       const id = e.message.id ?? e.turn ?? `seq_${e.seq}`;
@@ -155,7 +203,7 @@ function step(s: AgentState, e: LogEvent): AgentState {
       return {
         ...s,
         currentTurn: null,
-        turns: [...s.turns, finished],
+        turns: pushed(s.turns, finished, own),
         // Unanswered requests die with the turn.
         pendingConfirms: [],
         pendingAsks: [],
@@ -163,27 +211,27 @@ function step(s: AgentState, e: LogEvent): AgentState {
     }
 
     case "task_complete":
-      return { ...withTurn(s, { summary: e.summary }), completions: [...s.completions, e.summary] };
+      return { ...withTurn(s, { summary: e.summary }), completions: pushed(s.completions, e.summary, own) };
 
     // ---- history -----------------------------------------------------------
     case "user_message":
-      return { ...s, history: [...s.history, { role: "user", content: e.content }] };
+      return { ...s, history: pushed<Message>(s.history, { role: "user", content: e.content }, own) };
 
     case "assistant_message": {
       const msg: Message = e.toolCalls?.length
         ? { role: "assistant", content: e.content, toolCalls: e.toolCalls }
         : { role: "assistant", content: e.content };
-      return { ...s, history: [...s.history, msg] };
+      return { ...s, history: pushed(s.history, msg, own) };
     }
 
     case "assistant_tool_calls": {
       const last = s.history[s.history.length - 1];
       if (!last || last.role !== "assistant") return s;
-      return { ...s, history: [...s.history.slice(0, -1), { ...last, toolCalls: e.toolCalls }] };
+      return { ...s, history: withLast(s.history, { ...last, toolCalls: e.toolCalls }, own) };
     }
 
     case "tool_message":
-      return { ...s, history: [...s.history, { role: "tool", toolCallId: e.toolCallId, content: e.content }] };
+      return { ...s, history: pushed<Message>(s.history, { role: "tool", toolCallId: e.toolCallId, content: e.content }, own) };
 
     case "history_replaced":
       return { ...s, history: [...e.history] };
@@ -275,9 +323,12 @@ function step(s: AgentState, e: LogEvent): AgentState {
  */
 export function projectState(events: Iterable<LogEvent>, agent?: string): AgentState {
   let state = initialState(agent ?? "*");
+  // Intermediate states are private to this loop, so arrays it created can
+  // grow in place — linear in the log instead of quadratic.
+  const own: OwnedArrays = new WeakSet();
   for (const event of events) {
     if (agent !== undefined && event.agent !== agent) continue;
-    state = reduce(state, event);
+    state = reduceOwned(state, event, own);
   }
   return state;
 }
