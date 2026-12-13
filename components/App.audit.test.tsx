@@ -25,6 +25,11 @@ function fakeAgent() {
   return { agent, emit: (e: unknown) => { for (const l of listeners) l(e); } };
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Poll until `cond` holds (CI runners can be far slower than a fixed sleep allows). */
+async function waitFor(cond: () => boolean, timeoutMs = 3000) {
+  const end = Date.now() + timeoutMs;
+  while (!cond() && Date.now() < end) await sleep(10);
+}
 
 // Streaming renders are batched (one render per interval, not per chunk):
 // the partial text must still show while streaming, and the final text
@@ -36,12 +41,12 @@ test("streamed text shows while streaming and is committed on stream_done", asyn
   await sleep(30);
   emit({ type: "turn_start" });
   for (const t of ["alpha ", "beta ", "gamma"]) emit({ type: "stream_chunk", text: t });
-  await sleep(150);
+  await waitFor(() => out.join("").includes("alpha beta gamma"));
   expect(out.join("")).toContain("alpha beta gamma");
   const before = out.length;
   emit({ type: "stream_chunk", text: " delta" });
   emit({ type: "stream_done" });
-  await sleep(150);
+  await waitFor(() => out.slice(before).join("").includes("alpha beta gamma delta"));
   const after = out.slice(before).join("");
   expect(after).toContain("alpha beta gamma delta");
   app.unmount();
