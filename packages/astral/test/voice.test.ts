@@ -270,6 +270,30 @@ describe("voice controller", () => {
     expect(log).toContain("play:mp3");
   });
 
+  test("voice mode is a loop: speak, hear the answer, listen again — until it is ended", async () => {
+    const { voice, store, sent, log } = setup();
+    await voice.toggleMode();
+    expect(store.state.voice).toMatchObject({ mode: true, typing: false, phase: "listening", phaseLabel: "Listening…" });
+    await voice.tap(); // finished speaking
+    expect(sent).toEqual(["open the tree"]);
+    expect(store.state.voice.phase).toBe("thinking");
+    await voice.onReply("Here it is.");
+    expect(log).toContain("play:mp3");
+    expect(store.state.voice.phase).toBe("listening"); // listening for the next turn
+    await voice.toggleMode();
+    expect(store.state.voice).toMatchObject({ mode: false, typing: true, recording: "" });
+    expect(log.at(-1)).toBe("cancel");
+  });
+
+  test("dictation and voice mode are different things", async () => {
+    const { voice, session, sent, store } = setup();
+    await voice.toggle("dictate");
+    expect(store.state.voice).toMatchObject({ dictating: true, mode: false });
+    await voice.toggle("dictate");
+    expect(session.input).toBe("open the tree"); // text to edit, nothing sent
+    expect(sent).toEqual([]);
+  });
+
   test("direct talk mode goes to the speech-to-speech model and plays its audio", async () => {
     const { voice, store, sent, log } = setup();
     voice.toggleSelector("engine");

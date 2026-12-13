@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { OpenRouterProvider } from "@hypen-space/gloop-loop";
-import { startAstral } from "../src/astral.js";
+import { runAstral } from "../src/astral.js";
 import { DemoProvider, DemoVoiceApi, SilentAudio } from "../src/demo.js";
 import { OpenRouterVoice } from "../src/voice-api.js";
 
@@ -20,7 +20,7 @@ if (flag("help")) {
   --port <n>        port to serve on (default: 4321)
   --model <id>      OpenRouter model (default: anthropic/claude-sonnet-4.5)
   --demo            run without a model, with a canned "experiment tree" answer
-  --resume [id]     continue the most recent conversation in this project, or the one named
+  --resume [id]     open the most recent thread of this project, or the one named
   --reset-shell     restore the stock chat shell (apps are kept)`);
   process.exit(0);
 }
@@ -32,7 +32,7 @@ if (!demo && !apiKey) {
   process.exit(1);
 }
 
-const astral = await startAstral({
+const running = await runAstral({
   projectDir: value("dir") ?? process.cwd(),
   port: Number(value("port") ?? process.env.PORT ?? 4321),
   model: value("model") ?? process.env.ASTRAL_MODEL ?? "anthropic/claude-sonnet-5.5",
@@ -45,12 +45,13 @@ const astral = await startAstral({
 });
 
 console.log(`\n  ✦ Astral${demo ? " (demo)" : ""}`);
+const astral = running.current();
 console.log(`    web     http://localhost:${astral.port}`);
 console.log(`    native  ws://localhost:${astral.port}   (astral --connect …)`);
 console.log(`    ui      ${astral.workspace.uiDir}`);
-console.log(`    convo   ${astral.conversation}\n`);
+console.log(`    project ${astral.projectDir}\n`);
 
-const shutdown = async () => { await astral.stop(); process.exit(0); };
+const shutdown = async () => { await running.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);
 // Started by the native window: it holds our stdin open, so stdin closing
 // means the window is gone — however it went — and the server follows.

@@ -7,6 +7,7 @@
 
 import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
+import type { TranscriptData } from "./thread.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
@@ -14,6 +15,8 @@ import { checkAppName, isShellPart, sampleOf, shapeOf, SHELL_PARTS, type Workspa
 
 export interface CanvasHost {
   store: Store;
+  /** The thread these tools draw into — the one whose agent calls them. */
+  transcript: TranscriptData & { mutate(fn: (d: TranscriptData) => void): void; push(kind: "app", text: string, app: string): unknown };
   workspace: Workspace;
   renderer: Renderer;
   /** Persist the theme for the project. */
@@ -33,19 +36,21 @@ function parseData(raw: string | undefined): { data: unknown } | { error: string
   }
 }
 
-/** Put an app on screen. */
-export function showApp(store: Store, name: string, placement: Placement): void {
+type Surface = CanvasHost["transcript"];
+
+/** Put an app on screen, in the given thread. */
+export function showApp(thread: Surface, name: string, placement: Placement): void {
   if (placement === "inline") {
-    store.push("app", "", name);
+    thread.push("app", "", name);
   } else {
-    store.mutate((s) => {
-      if (!s.pinned.some((p) => p.app === name)) s.pinned.push({ id: `pin-${name}`, app: name });
+    thread.mutate((d) => {
+      if (!d.pinned.some((p) => p.app === name)) d.pinned.push({ id: `pin-${name}`, app: name });
     });
   }
 }
 
-function isVisible(store: Store, name: string): boolean {
-  return store.state.messages.some((m) => m.app === name) || store.state.pinned.some((p) => p.app === name);
+function isVisible(thread: Surface, name: string): boolean {
+  return thread.messages.some((m) => m.app === name) || thread.pinned.some((p) => p.app === name);
 }
 
 /** Bring the launcher, and data for apps not yet loaded, in line with the cache on disk. */
@@ -54,12 +59,11 @@ export function syncApps(host: Pick<CanvasHost, "store" | "workspace">): void {
   host.store.mutate((s) => {
     s.apps = apps.map((a) => ({ id: a.name, name: a.name, description: a.description }));
     for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = structuredClone(a.data);
-    s.pinned = s.pinned.filter((p) => apps.some((a) => a.name === p.app));
   });
 }
 
 export function canvasTools(host: CanvasHost): ToolDefinition[] {
-  const { store, workspace, renderer } = host;
+  const { store, workspace, renderer, transcript } = host;
 
   return [
     {
@@ -109,7 +113,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         syncApps(host);
         await host.reload();
         // An app already on screen changes in place; a new one is mounted.
-        if (!isVisible(store, name)) showApp(store, name, "inline");
+        if (!isVisible(transcript, name)) showApp(transcript, name, "inline");
         ctx?.setData?.({ name, shape, summary: result.summary });
         return `${existing ? "Updated" : "Built"} ${name} and showed it. ${result.summary}\nData shape: ${shape}`;
       },
@@ -144,7 +148,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
       execute: async (args) => {
         const name = (args.name ?? "").trim();
         if (!workspace.read(name)) return `Error: no app named "${name}". ui.list() shows what exists.`;
-        showApp(store, name, args.placement === "stage" ? "stage" : "inline");
+        showApp(transcript, name, args.placement === "stage" ? "stage" : "inline");
         return `Showing ${name}.`;
       },
     },
@@ -161,7 +165,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
           description: a.description,
           brief: a.brief ?? "",
           shape: shapeOf(store.state.data[a.name] ?? a.data),
-          visible: isVisible(store, a.name),
+          visible: isVisible(transcript, a.name),
         }));
         ctx?.setData?.(apps);
         if (apps.length === 0) return "No apps cached yet.";
@@ -209,7 +213,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
       sdk: "ui.reshape",
       description:
         `Change the chat interface itself. part is one of ${SHELL_PARTS.map((p) => `"${p}"`).join(", ")}: ` +
-        '"Message" is how each message looks, "Composer" the input row, "Voice" the voice status and settings panel, "App" the layout of the whole window.',
+        '"Message" is how each message looks, "Composer" the input card, "Sidebar" the project and thread list, "Voice" the voice panel, "App" the layout of the whole window.',
       arguments: [
         { name: "part", description: SHELL_PARTS.join(" | ") },
         { name: "brief", description: "What should change" },

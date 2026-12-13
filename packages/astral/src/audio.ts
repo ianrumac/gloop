@@ -50,14 +50,19 @@ const MAX_RECORDING_MS = 5 * 60_000;
  * Returns null when this client offers no microphone, so the caller can
  * fall back to a system recorder.
  */
-export function recordFromDevice(device: DeviceMic | undefined): Recording | null {
+export function recordFromDevice(device: DeviceMic | undefined, options: { endOnSilence?: boolean } = {}): Recording | null {
   if (!device?.supports("mic.record")) return null;
   const chunks: Uint8Array[] = [];
+  const listener = options.endOnSilence ? new SilenceDetector(RECORD_RATE) : null;
   let failure: string | null = null;
   let over = false;
   const stream = device.mic.record(
     { sampleRate: RECORD_RATE, format: "pcm16", channels: 1, maxDurationMs: MAX_RECORDING_MS },
-    (chunk) => { chunks.push(chunk.slice()); },
+    (chunk) => {
+      chunks.push(chunk.slice());
+      // Hands-free: the speaker pausing ends the recording, as Stop would.
+      if (listener?.heard(chunk) && !over) stream.cancel();
+    },
   );
   const ended = stream.settled.then((result) => {
     over = true;
@@ -208,6 +213,46 @@ export class CommandAudio implements AudioIO {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+}
+
+/**
+ * Decides when someone has finished speaking, from PCM16 loudness alone:
+ * done after a stretch of quiet that follows some speech, or when nothing
+ * was said for a while.  Crude next to a real voice-activity model, but it
+ * needs nothing installed.
+ */
+export class SilenceDetector {
+  private speechMs = 0;
+  private quietMs = 0;
+  private totalMs = 0;
+
+  constructor(
+    private readonly sampleRate: number,
+    private readonly o = { speechRms: 700, quietRms: 350, endAfterQuietMs: 1400, minSpeechMs: 250, giveUpMs: 8000 },
+  ) {}
+
+  /** Feed mono PCM16; returns true once the utterance is over. */
+  heard(chunk: Uint8Array): boolean {
+    const samples = Math.floor(chunk.length / 2);
+    if (samples === 0) return false;
+    const view = new DataView(chunk.buffer, chunk.byteOffset, samples * 2);
+    let sum = 0;
+    for (let i = 0; i < samples; i++) {
+      const v = view.getInt16(i * 2, true);
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / samples);
+    const ms = (samples / this.sampleRate) * 1000;
+    this.totalMs += ms;
+    if (rms >= this.o.speechRms) {
+      this.speechMs += ms;
+      this.quietMs = 0;
+    } else if (rms < this.o.quietRms) {
+      this.quietMs += ms;
+    }
+    if (this.speechMs >= this.o.minSpeechMs) return this.quietMs >= this.o.endAfterQuietMs;
+    return this.totalMs >= this.o.giveUpMs;
   }
 }
 

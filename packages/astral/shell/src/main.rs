@@ -68,20 +68,22 @@ fn main() -> ExitCode {
     // binary, so the window looks the same on every machine.
     DesktopApp::new()
         .title("Astral")
-        .size(1180, 780)
+        .size(1280, 820)
         .font(include_bytes!("../fonts/Geist-Regular.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-Medium.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-SemiBold.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-Bold.ttf").as_slice())
         .default_font("Geist")
-        // Cmd/Ctrl+D dictates into the composer, Cmd/Ctrl+Shift+D talks
-        // (a spoken turn). Both toggle: press again to finish.
+        // Cmd/Ctrl+D dictates into the composer (press again to finish);
+        // Cmd/Ctrl+Shift+D enters or leaves voice mode; Cmd/Ctrl+N starts
+        // a new thread.
         .shortcut(Shortcut::cmd("d"), "dictate", None)
         .shortcut(
             Shortcut { key: "d".into(), cmd_or_ctrl: true, shift: true, alt: false },
-            "talk",
+            "voiceMode",
             None,
         )
+        .shortcut(Shortcut::cmd("n"), "newThread", None)
         .shortcut(Shortcut::plain("Escape"), "voiceStop", None)
         .connect_with(url, "App", RemoteOptions::default().device(Some(microphone())))
         .run();

@@ -11,26 +11,22 @@
 
 import { DEFAULT_THEME, type Theme } from "./theme.js";
 import { initialVoiceState, type VoiceState } from "./voice.js";
+import { message, type Message, type MessageKind } from "./messages.js";
 
-export type MessageKind = "user" | "assistant" | "tool" | "error" | "app";
-
-export interface Message {
-  id: string;
-  kind: MessageKind;
-  text: string;
-  /** For kind "app": the component to mount. */
-  app: string;
-}
+export type { Message, MessageKind } from "./messages.js";
 
 export interface AstralState {
   title: string;
   status: string;
   busy: boolean;
   input: string;
+  /** The active thread's conversation. */
   messages: Message[];
+  /** True while the active thread has no messages (the welcome screen shows). */
+  empty: boolean;
   /** Apps mounted on the stage, beside the chat. */
   pinned: { id: string; app: string }[];
-  /** Every saved app, for the launcher row. */
+  /** Every saved app, for the launcher. */
   apps: { id: string; name: string; description: string }[];
   /** Per-app data: `data.<AppName>`. */
   data: Record<string, unknown>;
@@ -38,10 +34,31 @@ export interface AstralState {
   theme: Theme;
   /** Voice: what is recording or playing, and the model choices. */
   voice: VoiceState;
+  /** Threads of the open project, most recent first. */
+  threads: { id: string; title: string; when: string; active: boolean; busy: boolean }[];
+  /** The open project and the ones opened before. */
+  project: { name: string; path: string };
+  projects: { id: string; name: string; path: string; active: boolean }[];
+  /** Sidebar chrome: which menus are open, and the path being typed. */
+  nav: { projectsOpen: boolean; settingsOpen: boolean; projectPath: string; error: string; model: string };
+  /** Starters offered on the welcome screen. */
+  suggestions: { id: string; text: string }[];
+}
+
+/** Where messages go: the thread on screen. */
+export interface Transcript {
+  push(kind: MessageKind, text?: string, app?: string): Message;
+  setText(id: string, text: string): void;
 }
 
 export function initialState(title: string): AstralState {
-  return { title, status: "ready", busy: false, input: "", messages: [], pinned: [], apps: [], data: {}, theme: { ...DEFAULT_THEME }, voice: initialVoiceState() };
+  return {
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], apps: [], data: {},
+    theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
+    threads: [], project: { name: "", path: "" }, projects: [],
+    nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },
+    suggestions: [],
+  };
 }
 
 /** Keys that belong to one surface, not to the conversation. */
@@ -58,19 +75,6 @@ export class Store {
 
   id(prefix: string): string {
     return `${prefix}${this.nextId++}`;
-  }
-
-  /** Adopt a saved conversation's transcript (on resume). */
-  load(saved: { messages?: Message[]; pinned?: AstralState["pinned"] }): void {
-    const messages = saved.messages ?? [];
-    for (const m of messages) {
-      const n = Number(/^m(\d+)$/.exec(m.id)?.[1] ?? 0);
-      if (n >= this.nextId) this.nextId = n + 1;
-    }
-    this.mutate((s) => {
-      s.messages = structuredClone(messages);
-      s.pinned = structuredClone(saved.pinned ?? []);
-    });
   }
 
   /** Apply one change to the canonical state and every live session. */
@@ -113,18 +117,19 @@ export class Store {
     }
   }
 
-  push(kind: MessageKind, text: string, app = ""): Message {
-    const message: Message = { id: this.id("m"), kind, text, app };
-    this.mutate((s) => { s.messages.push({ ...message }); });
-    return message;
+  /** The thread on screen; set by whoever owns the threads. */
+  transcript: Transcript | null = null;
+
+  /** Add a message to the thread on screen. */
+  push(kind: MessageKind, text = "", app = ""): Message {
+    if (this.transcript) return this.transcript.push(kind, text, app);
+    const m = message(this.id("m"), kind, text, app);
+    this.mutate((s) => { s.messages.push(structuredClone(m)); s.empty = false; });
+    return m;
   }
 
-  /** Rewrite one message's text (streaming, tool status). */
   setText(id: string, text: string): void {
-    this.mutate((s) => {
-      const m = s.messages.find((x) => x.id === id);
-      if (m) m.text = text;
-    });
+    this.transcript?.setText(id, text);
   }
 }
 

@@ -1,25 +1,29 @@
 /**
- * Astral: one agent, one conversation, rendered as a Hypen app that the
+ * Astral: agents and their conversations, rendered as a Hypen app that the
  * agent can rewrite.
  *
- *   main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen sessions
- *     │   ▲                                                    │ patches
- *     │   └────────── send / emit actions ◀──── any Hypen client (web, native)
+ *   thread agents (code mode) ──events──▶ Thread ──▶ Store ──mirrors──▶ Hypen sessions
+ *     │   ▲                                                                │ patches
+ *     │   └────────────── send / emit actions ◀──── any Hypen client (native window, web)
  *     └─ ui.render(name, brief, data) ──▶ render agent ──▶ .astral/ui/*.hypen
+ *
+ * One process serves one project (a directory): its threads, its cached
+ * apps, its shell and theme.  `startAstral` runs one; `runAstral` keeps one
+ * running and swaps it when the user opens another project.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { HypenApp } from "@hypen-space/core";
 import { RemoteServer } from "@hypen-space/server";
-import {
-  AgentLoop, createJsonlEventStore, isEphemeralEvent,
-  type AIProvider, type AgentLoopOptions, type ToolDefinition,
-} from "@hypen-space/gloop-loop";
+import type { AIProvider, ToolDefinition } from "@hypen-space/gloop-loop";
 import { Store, setPath, type AstralState } from "./store.js";
 import { Workspace } from "./workspace.js";
 import { SEED_SHELL } from "./seed.js";
+import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
+import { Thread, Threads, type ThreadHost } from "./thread.js";
+import { Projects } from "./projects.js";
 import { canvasTools, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
 import { Voice, type VoiceSettings } from "./voice.js";
@@ -35,7 +39,6 @@ export interface AstralOptions {
   renderProvider?: AIProvider;
   port?: number;
   hostname?: string;
-  title?: string;
   /** Replace the project's shell with the stock one. */
   resetShell?: boolean;
   /** Speech models.  Without it the voice controls report that voice is not set up. */
@@ -44,68 +47,71 @@ export interface AstralOptions {
   audio?: AudioIO;
   /** Use the client's microphone (Hypen `mic.record`) when it offers one.  Default true. */
   clientMic?: boolean;
-  /** Continue a conversation: `true` for the most recent, or its id. */
+  /** Open a thread: `true` for the most recent, or its id.  Default: a new one. */
   resume?: boolean | string;
+  /** Where the list of opened projects is kept.  Default `~/.astral/projects.json`. */
+  registryFile?: string;
+  /** The user picked another project in the sidebar (see `runAstral`). */
+  onOpenProject?: (path: string) => void;
 }
 
 export interface Astral {
   store: Store;
   workspace: Workspace;
-  agent: AgentLoop;
+  threads: Threads;
   server: RemoteServer;
-  /** The canvas tools given to the agent (`ui.*` in code mode). */
+  /** The canvas tools of the active thread's agent (`ui.*` in code mode). */
   tools: ToolDefinition[];
   voice: Voice | null;
-  /** This conversation's id; its log and transcript are in `.astral/conversations/<id>`. */
-  conversation: string;
+  projectDir: string;
   port: number;
-  /** Send a user message, as the chat box does. */
+  /** Send a user message to the active thread, as the composer does. */
   send(text: string): void;
-  stop(): Promise<void>;
+  /** Resolves when the active thread's agent has finished. */
+  idle(): Promise<void>;
+  /** `handover`: another Astral is about to take this port — tell clients to reconnect. */
+  stop(options?: { handover?: boolean }): Promise<void>;
 }
 
+const SUGGESTIONS = [
+  "Show me what is in this project",
+  "What changed here recently?",
+  "Draw a dashboard of the test results",
+];
+
+function ago(time: number): string {
+  const minutes = Math.round((Date.now() - time) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
 
 export async function startAstral(options: AstralOptions): Promise<Astral> {
   const projectDir = resolve(options.projectDir);
   const port = options.port ?? 4321;
   const workspace = new Workspace(projectDir, SEED_SHELL);
   workspace.init({ resetShell: options.resetShell });
+  const projects = new Projects(options.registryFile);
+  projects.touch(projectDir);
 
-  // ── Conversation ─────────────────────────────────────────────────────
-  // Apps are cached per project (.astral/ui/apps); what a conversation said
-  // and showed is kept per conversation, so it can be picked up again.
-  const conversationsDir = resolve(projectDir, ".astral", "conversations");
-  const latestFile = join(conversationsDir, "latest");
-  let conversation = new Date().toISOString().replace(/[:.]/g, "-");
-  let resuming = false;
-  if (options.resume) {
-    const wanted = options.resume === true
-      ? (existsSync(latestFile) ? readFileSync(latestFile, "utf8").trim() : "")
-      : options.resume;
-    if (wanted && existsSync(join(conversationsDir, wanted, "log.jsonl"))) {
-      conversation = wanted;
-      resuming = true;
-    } else if (options.resume !== true) {
-      throw new Error(`No conversation "${options.resume}" in ${conversationsDir}`);
-    }
-  }
-  const conversationDir = join(conversationsDir, conversation);
-  mkdirSync(conversationDir, { recursive: true });
-  writeFileSync(latestFile, conversation + "\n");
-  const transcriptFile = join(conversationDir, "ui.json");
-
-  const store = new Store(options.title ?? "Astral");
-  const saveTranscript = () => {
-    const { messages, pinned } = store.state;
-    writeFileSync(transcriptFile, JSON.stringify({ messages, pinned }, null, 2) + "\n");
-  };
+  const store = new Store("Astral");
+  store.mutate((s) => {
+    s.project = { name: basename(projectDir) || projectDir, path: projectDir };
+    s.suggestions = SUGGESTIONS.map((text, i) => ({ id: `s${i}`, text }));
+    s.nav.model = options.model.split("/").pop() ?? options.model;
+  });
+  const syncProjects = () => store.mutate((s) => {
+    s.projects = projects.list().map((p) => ({ id: p.path, name: p.name, path: p.path, active: p.path === projectDir }));
+  });
+  syncProjects();
 
   // The theme belongs to the project, like its apps.
   const themeFile = resolve(projectDir, ".astral", "theme.json");
   if (existsSync(themeFile)) {
     try {
-      const saved = JSON.parse(readFileSync(themeFile, "utf8"));
-      const { name, ...tokens } = saved;
+      const { name, ...tokens } = JSON.parse(readFileSync(themeFile, "utf8"));
       const resolved = resolveTheme(DEFAULT_THEME, tokens);
       if ("theme" in resolved) store.mutate((s) => { s.theme = { ...resolved.theme, name: typeof name === "string" ? name : "custom" }; });
     } catch {
@@ -119,103 +125,60 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     model: options.model,
     onStatus: (status) => store.mutate((s) => { s.status = status; }),
   });
-  const host: CanvasHost = {
+  const reload = async () => {
+    await server.reload();
+    claimScopes();
+  };
+  const canvasHost = (thread: Thread): CanvasHost => ({
     store,
     workspace,
     renderer,
+    transcript: thread,
     saveTheme: (theme) => writeFileSync(themeFile, JSON.stringify(theme, null, 2) + "\n"),
-    reload: async () => {
-      await server.reload();
-      claimScopes();
-    },
+    reload,
+  });
+  syncApps({ store, workspace });
+
+  // ── Threads ──────────────────────────────────────────────────────────
+  let voice: Voice | null = null;
+  let threads!: Threads;
+  const syncThreads = () => {
+    if (!threads) return;
+    const active = threads.active;
+    store.mutate((s) => {
+      s.threads = threads.list()
+        .filter((t) => !t.isEmpty || t === active)
+        .map((t) => ({ id: t.id, title: t.title, when: ago(t.updatedAt), active: t === active, busy: t.busy }));
+      s.title = active.title;
+      s.busy = active.busy;
+      s.status = active.status;
+      s.empty = active.isEmpty;
+    });
   };
-  syncApps(host);
-  if (resuming && existsSync(transcriptFile)) {
-    try {
-      store.load(JSON.parse(readFileSync(transcriptFile, "utf8")));
-      syncApps(host);
-    } catch {
-      // An unreadable transcript only costs the scrollback; the agent's log is separate.
-    }
-  }
-
-  // ── Agent ────────────────────────────────────────────────────────────
-  // Code mode: the agent writes programs against an SDK, so it can fetch
-  // data and hand it to `ui.render` in one run without reading it itself.
-  const agentOptions: AgentLoopOptions = {
-    provider: options.provider,
-    model: options.model,
-    system: mainPrompt({ projectDir }),
-    codeMode: { guide: UI_GUIDE },
-    confirm: async () => true,
-    store: createJsonlEventStore(join(conversationDir, "log.jsonl"), { filter: (e) => !isEphemeralEvent(e) }),
+  const threadHost: ThreadHost = {
+    // Code mode: the agent writes programs against an SDK, so it can fetch
+    // data and hand it to `ui.render` in one run without reading it itself.
+    agentOptions: () => ({
+      provider: options.provider,
+      model: options.model,
+      system: mainPrompt({ projectDir }),
+      codeMode: { guide: UI_GUIDE, nativeTools: [] },
+      confirm: async () => true,
+    }),
+    tools: (thread) => canvasTools(canvasHost(thread)),
+    view: (fn) => store.mutate((s) => { fn(s); s.empty = s.messages.length === 0; }),
+    changed: () => syncThreads(),
+    replied: (thread, text) => { if (thread.active) void voice?.onReply(text); },
   };
-  const agent = resuming ? await AgentLoop.resume(agentOptions) : new AgentLoop(agentOptions);
-  const tools = canvasTools(host);
-  for (const tool of tools) agent.addTool(tool);
-  const sdkNames = new Map(tools.map((t) => [t.name, t.sdk ?? t.name]));
-
-  // Set once the voice controller exists (it needs `send`, defined below).
-  let voiceRef: Voice | null = null;
-  // The assistant message currently being streamed into, if any.
-  let streaming: { id: string; text: string } | null = null;
-  // The last thing the agent said in the current turn — what gets read aloud.
-  let lastReply = "";
-  // Tool calls in flight.  A call that starts inside another (a ui.* call
-  // made by a code run) is nested: it gets its own line, but a failure is
-  // reported once, by the run that contains it.
-  const toolLines = new Map<string, { id: string; label: string; nested: boolean }>();
-
-  agent
-    .on("busy", () => store.mutate((s) => { s.busy = true; s.status = "thinking…"; }))
-    .on("idle", () => {
-      store.mutate((s) => { s.busy = false; s.status = "ready"; });
-      saveTranscript();
-      const reply = lastReply;
-      lastReply = "";
-      void voiceRef?.onReply(reply);
-    })
-    .on("stream_chunk", (e) => {
-      if (!streaming) {
-        streaming = { id: store.push("assistant", "").id, text: "" };
-        lastReply = "";
-      }
-      lastReply += e.text;
-      streaming.text += e.text;
-      store.setText(streaming.id, streaming.text);
-    })
-    .on("stream_done", () => { streaming = null; })
-    .on("tool_start", (e) => {
-      streaming = null;
-      const nested = toolLines.size > 0;
-      const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
-      const preview = e.preview.replace(/\s+/g, " ");
-      // A code run is shown by its code; a call it makes, by its SDK name.
-      const label = e.name === "RunCode"
-        ? `run  ${short(e.args?.code?.replace(/\s+/g, " ") ?? preview, 84)}`
-        : `${nested ? "  " : ""}${sdkNames.get(e.name) ?? e.name}(${short(preview, 64)})`;
-      toolLines.set(e.id, { id: store.push("tool", `→ ${label}`).id, label, nested });
-      if (nested) store.mutate((s) => { s.status = `running ${e.name}…`; });
-    })
-    .on("tool_done", (e) => {
-      const line = toolLines.get(e.id);
-      toolLines.delete(e.id);
-      if (line) store.setText(line.id, `${e.ok ? "✓" : "✗"} ${line.label}`);
-      if (!e.ok && !line?.nested) store.push("error", e.output.slice(0, 600));
-      if (toolLines.size > 0) store.mutate((s) => { s.status = "thinking…"; });
-    })
-    .on("llm_error", (e) => { store.push("error", e.error.message); })
-    .on("error", (e) => { store.push("error", e.error.message); })
-    .on("fatal", (e) => { store.push("error", e.error.message); })
-    .on("interrupted", () => { streaming = null; toolLines.clear(); store.push("tool", "interrupted"); });
-
-  const send = (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    store.push("user", trimmed);
-    agent.send(trimmed);
-    agent.start();
+  threads = new Threads(resolve(projectDir, ".astral", "conversations"), threadHost, options.resume);
+  // Messages from outside a thread's own agent (voice, errors) go to the one on screen.
+  store.transcript = {
+    push: (kind, text, app) => threads.active.push(kind, text, app),
+    setText: (id, text) => threads.active.setText(id, text),
   };
+  syncThreads();
+
+  const send = (text: string) => threads.active.send(text);
 
   // ── Voice ────────────────────────────────────────────────────────────
   const voiceFile = resolve(projectDir, ".astral", "voice.json");
@@ -225,7 +188,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   } catch {
     // Unreadable settings fall back to the defaults.
   }
-  const voice = options.voiceApi
+  voice = options.voiceApi
     ? new Voice({
         store,
         api: options.voiceApi,
@@ -237,7 +200,6 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       })
     : null;
   // The catalogue is a network call; the panel works on the shortlist until it lands.
-  voiceRef = voice;
   void voice?.loadCatalog();
   const noVoice = () => { store.push("error", "Voice is not set up for this session."); };
 
@@ -254,24 +216,43 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       state.input = "";
       send(text);
     })
-    .onAction("stop", () => { agent.interrupt(); voice?.stopSpeaking(); })
-    .onAction("dictate", ({ context }) => (voice ? voice.toggle("dictate", context?.device) : noVoice()))
-    .onAction("talk", ({ context }) => (voice ? voice.toggle("talk", context?.device) : noVoice()))
-    .onAction("voicePanel", () => (voice ? voice.togglePanel() : noVoice()))
-    .onAction("voiceSpeak", () => { voice?.toggleSpeak(); })
-    .onAction("voiceStop", () => { voice?.stopSpeaking(); })
-    .onAction<{ id?: string }>("voiceMenu", ({ action }) => { voice?.toggleSelector(String(action.payload?.id ?? "")); })
-    .onAction<{ value?: string; input?: string }>("voiceFilter", ({ action }) => {
-      voice?.filter(String(action.payload?.value ?? action.payload?.input ?? ""));
+    .onAction<{ text?: string }>("suggest", ({ action }) => { send(String(action.payload?.text ?? "")); })
+    .onAction("stop", () => { threads.active.interrupt(); voice?.stopSpeaking(); })
+    // Threads
+    .onAction("newThread", () => { threads.startNew(); })
+    .onAction<{ id?: string }>("openThread", ({ action }) => { threads.open(String(action.payload?.id ?? "")); })
+    .onAction<{ id?: string }>("deleteThread", ({ action }) => { void threads.remove(String(action.payload?.id ?? "")); })
+    .onAction<{ id?: string }>("toggleSteps", ({ action }) => { threads.active.toggleSteps(String(action.payload?.id ?? "")); })
+    // Projects
+    .onAction("projectsMenu", () => {
+      syncProjects();
+      store.mutate((s) => { s.nav.projectsOpen = !s.nav.projectsOpen; s.nav.error = ""; });
     })
-    .onAction<{ id?: string }>("voicePick", ({ action }) => { voice?.pick(String(action.payload?.id ?? "")); })
+    .onAction<{ path?: string }>("openProject", ({ action, state }) => {
+      const typed = String(action.payload?.path ?? state.nav.projectPath ?? "");
+      const problem = Projects.problem(typed);
+      if (problem) {
+        store.mutate((s) => { s.nav.error = problem; });
+        return;
+      }
+      const path = Projects.resolve(typed);
+      state.nav.projectPath = "";
+      store.mutate((s) => { s.nav.projectsOpen = false; s.nav.error = ""; });
+      if (path === projectDir) return;
+      if (!options.onOpenProject) {
+        store.mutate((s) => { s.nav.error = "This session cannot switch projects."; s.nav.projectsOpen = true; });
+        return;
+      }
+      options.onOpenProject(path);
+    })
+    // Apps
     .onAction<{ name?: string }>("openApp", ({ action }) => {
       const name = action.payload?.name;
-      if (name && workspace.read(name)) showApp(store, name, "stage");
+      if (name && workspace.read(name)) showApp(threads.active, name, "stage");
     })
     .onAction<{ name?: string }>("closeApp", ({ action }) => {
       const name = action.payload?.name;
-      store.mutate((s) => { s.pinned = s.pinned.filter((p) => p.app !== name); });
+      threads.active.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
     })
     .onAction<{ path?: string; value?: unknown }>("set", ({ action }) => {
       const path = action.payload?.path;
@@ -282,10 +263,20 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     })
     .onAction<Record<string, unknown>>("emit", ({ action }) => {
       const payload = action.payload ?? {};
-      store.push("tool", `ui event ${JSON.stringify(payload)}`);
-      agent.send(`[ui event] ${JSON.stringify(payload)}`);
-      agent.start();
+      threads.active.send(`[ui event] ${JSON.stringify(payload)}`, false);
     })
+    // Voice
+    .onAction("dictate", ({ context }) => (voice ? voice.toggle("dictate", context?.device) : noVoice()))
+    .onAction("voiceMode", ({ context }) => (voice ? voice.toggleMode(context?.device) : noVoice()))
+    .onAction("voiceTap", ({ context }) => { void voice?.tap(context?.device); })
+    .onAction("voicePanel", () => (voice ? voice.togglePanel() : noVoice()))
+    .onAction("voiceSpeak", () => { voice?.toggleSpeak(); })
+    .onAction("voiceStop", () => { voice?.stopSpeaking(); })
+    .onAction<{ id?: string }>("voiceMenu", ({ action }) => { voice?.toggleSelector(String(action.payload?.id ?? "")); })
+    .onAction<{ value?: string; input?: string }>("voiceFilter", ({ action }) => {
+      voice?.filter(String(action.payload?.value ?? action.payload?.input ?? ""));
+    })
+    .onAction<{ id?: string }>("voicePick", ({ action }) => { voice?.pick(String(action.payload?.id ?? "")); })
     .build();
 
   // Discovery builds a stateless module for every .hypen file, App.hypen
@@ -307,6 +298,7 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     .app(registry)
     .module("App", module)
     .source(workspace.uiDir)
+    .resources(ICONS)
     .config({
       port,
       hostname: options.hostname ?? "127.0.0.1",
@@ -328,13 +320,57 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   claimScopes();
   await server.listen();
 
+  // "3m" labels in the sidebar age without anyone touching a thread.
+  const clock = setInterval(syncThreads, 60_000);
+
   return {
-    store, workspace, agent, server, tools, voice, conversation, port, send,
-    stop: async () => {
+    store, workspace, threads, server, voice, projectDir, port, send,
+    get tools() { return canvasTools(canvasHost(threads.active)); },
+    idle: () => threads.active.idle(),
+    stop: async (stopOptions) => {
+      clearInterval(clock);
       voice?.dispose();
+      // Closing as a reload makes clients reconnect on their own; they find
+      // whatever is listening on the port next.
+      if (stopOptions?.handover) await server.reload().catch(() => {});
       server.stop();
-      await agent.stop();
-      saveTranscript();
+      await threads.stop();
     },
+  };
+}
+
+/**
+ * Keep Astral running, on whichever project the user has open.  Opening
+ * another project stops this one and starts the next on the same port;
+ * connected windows reconnect and find the new project.
+ */
+export async function runAstral(options: Omit<AstralOptions, "onOpenProject">): Promise<{ current(): Astral; stop(): Promise<void> }> {
+  let astral!: Astral;
+  let switching: Promise<void> = Promise.resolve();
+  const start = (projectDir: string, first: boolean) =>
+    startAstral({
+      ...options,
+      projectDir,
+      // Flags that describe how this run was launched apply to the first project only.
+      resetShell: first ? options.resetShell : false,
+      resume: first ? options.resume : true,
+      onOpenProject: (path) => {
+        switching = switching.then(async () => {
+          const previous = astral;
+          await previous.stop({ handover: true });
+          try {
+            astral = await start(path, false);
+          } catch (err) {
+            // Never leave the user with no interface: go back to where they were.
+            astral = await start(previous.projectDir, false);
+            astral.store.push("error", `Could not open ${path}: ${err instanceof Error ? err.message : err}`);
+          }
+        });
+      },
+    });
+  astral = await start(options.projectDir, true);
+  return {
+    current: () => astral,
+    stop: async () => { await switching; await astral.stop(); },
   };
 }

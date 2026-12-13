@@ -1,58 +1,78 @@
-// The Astral shell: the layout of the whole window. Three parts, each a file
-// the render agent can rewrite:
-//   App.hypen       this file — where the conversation, launcher, composer and stage sit
-//   Message.hypen   what one conversation entry looks like (the chat bubbles)
-//   Composer.hypen  the input row, with the dictate / talk buttons
+// The Astral shell: the layout of the whole window. Each part is a file the
+// render agent can rewrite:
+//   App.hypen       this file — sidebar, conversation, composer, stage
+//   Sidebar.hypen   project switcher, threads, apps
+//   Message.hypen   what one conversation entry looks like
+//   Composer.hypen  the input card (and the voice-mode bar)
 //   Voice.hypen     voice status and the model settings panel
 //
-// State: @state.messages [{ id, kind, text, app }], @state.pinned [{ id, app }],
-//        @state.apps [{ id, name, description }], @state.data.<App>,
-//        @state.input, @state.busy, @state.status, @state.title,
-//        @state.theme.<token> — colours, radius and fonts; use these, not literals
-// Actions: @actions.send, @actions.stop, @actions.openApp(name), @actions.closeApp(name),
-//          @actions.emit(event, ...) -> forwarded to the agent, @actions.set(path, value)
+// State: @state.messages (see Message.hypen), @state.empty, @state.busy, @state.status,
+//        @state.title, @state.pinned [{ id, app }], @state.apps [{ id, name, description }],
+//        @state.data.<App>, @state.threads [{ id, title, when, active, busy }],
+//        @state.project { name, path }, @state.projects, @state.nav, @state.suggestions [{ id, text }],
+//        @state.input, @state.voice, @state.theme.<token> — use theme tokens, not literal colours
+// Actions: send, stop, suggest(text), newThread, openThread(id), deleteThread(id), toggleSteps(id),
+//          projectsMenu, openProject(path), openApp(name), closeApp(name),
+//          emit(event, ...) -> forwarded to the agent, set(path, value)
 Row {
+  Sidebar()
+
   Column {
     Row {
-      Text("✦").fontSize(18).color(@state.theme.accent)
-      Text("@{state.title}").fontSize(15).fontWeight(600).color(@state.theme.text)
+      Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text)
       Spacer()
-      Text("@{state.status}").fontSize(12).color(@state.theme.textMuted)
+      If(@state.busy) {
+        Row {
+          Spinner().width(12).height(12)
+          Text("@{state.status}").fontSize(12).color(@state.theme.textDim)
+        }.gap(8).alignItems("center")
+      }
     }
-      .gap(8).alignItems("center").padding(14).borderBottom("1px solid @{state.theme.border}")
+      .alignItems("center").height(48).paddingLeft(24).paddingRight(24)
+      .borderBottom("1px solid @{state.theme.border}")
 
     Column {
       Column {
+        If(@state.empty) {
+          Column {
+            Icon(@resources.sparkle, size: 28)
+            Text("What are we working on?").fontSize(22).fontWeight(600).color(@state.theme.text)
+            Text("@{state.project.path}").fontSize(12).color(@state.theme.textMuted).fontFamily(@state.theme.mono)
+            Column {
+              ForEach(items: @state.suggestions, key: "id") {
+                Button { Text("@{item.text}").fontSize(13).color(@state.theme.textDim) }
+                  .onClick(@actions.suggest, text: @item.text)
+                  .padding(10).paddingLeft(14).paddingRight(14).backgroundColor(@state.theme.panel)
+                  .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
+                  .cursor("pointer").textAlign("left")
+              }
+            }.gap(8).marginTop(14)
+          }.gap(10).alignItems("flex-start").paddingTop(72).paddingBottom(48)
+        }
         ForEach(items: @state.messages, key: "id") {
           Message()
         }
-      }.gap(14).padding(18)
+      }.gap(18).width("100%").maxWidth(780).alignSelf("center").padding(24)
     }
       .flex(1).overflow("auto").flexDirection("column-reverse").minHeight(0)
 
-    Row {
-      ForEach(items: @state.apps, key: "id") {
-        Button { Text("@{item.name}").fontSize(12).color(@state.theme.accent) }
-          .onClick(@actions.openApp, name: @item.name)
-          .padding(4).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.accentSoft)
-          .border("1px solid @{state.theme.accentBorder}").borderRadius(999).cursor("pointer")
-      }
-    }.gap(6).paddingLeft(18).paddingRight(18).flexWrap("wrap")
-
-    Voice()
-    Composer()
+    Column {
+      Voice()
+      Composer()
+    }.gap(8).width("100%").maxWidth(780).alignSelf("center").padding(24).paddingTop(0)
   }
-    .flex(1).minWidth(360).height("100vh")
+    .flex(1).minWidth(380).height("100vh").backgroundColor(@state.theme.bg)
 
   ForEach(items: @state.pinned, key: "id") {
     Column {
       Row {
+        Icon(@resources.app, size: 15)
         Text("@{item.app}").fontSize(13).fontWeight(600).color(@state.theme.text)
         Spacer()
-        Button { Text("✕").color(@state.theme.textDim).fontSize(12) }
+        Button { Icon(@resources.close, size: 14) }
           .onClick(@actions.closeApp, name: @item.app)
-          .backgroundColor("transparent").border("none").cursor("pointer")
-      }.alignItems("center").padding(14).borderBottom("1px solid @{state.theme.border}")
+          .padding(6).backgroundColor("transparent").border("none").borderRadius(6).cursor("pointer")
+      }.gap(8).alignItems("center").height(48).paddingLeft(18).paddingRight(12).borderBottom("1px solid @{state.theme.border}")
       Column { AppHost() }.padding(18).overflow("auto").flex(1).minHeight(0)
     }
       .flex(1).minWidth(380).height("100vh").borderLeft("1px solid @{state.theme.border}").backgroundColor(@state.theme.panel)

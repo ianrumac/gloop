@@ -30,7 +30,7 @@ export interface SavedApp {
 }
 
 /** The files that make up the shell, each replaceable on its own. */
-export const SHELL_PARTS = ["App", "Message", "Composer", "Voice"] as const;
+export const SHELL_PARTS = ["App", "Sidebar", "Message", "Composer", "Voice"] as const;
 export type ShellPart = (typeof SHELL_PARTS)[number];
 
 export function isShellPart(name: string): name is ShellPart {
@@ -49,7 +49,7 @@ const SHELL_CONTRACT: { needle: RegExp; missing: string }[] = [
 
 /** Names an app may not take: they would shadow the shell or a built-in. */
 const RESERVED = new Set([
-  "app", "apphost", "message", "composer", "voice", "column", "row", "box", "container", "center", "stack", "grid", "list", "spacer",
+  "app", "apphost", "sidebar", "message", "composer", "voice", "column", "row", "box", "container", "center", "stack", "grid", "list", "spacer",
   "divider", "text", "heading", "paragraph", "image", "icon", "button", "input", "textarea", "checkbox",
   "switch", "select", "slider", "link", "card", "badge", "avatar", "spinner", "progressbar", "chart",
   "line", "area", "bars", "points", "axis", "rule", "marker", "path", "video", "audio", "router", "route",

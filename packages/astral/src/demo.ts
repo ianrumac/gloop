@@ -128,7 +128,15 @@ export class DemoProvider implements AIProvider {
         `return await ui.render("ExperimentTree", ${JSON.stringify(EXPERIMENT_BRIEF)}, data);`,
       );
     }
-    return say('This is demo mode (no model attached). Try: "show me a tree of all the experiments we are running", then "make my chat bubbles green".');
+    return say(
+      "This is **demo mode** — no model is attached, so I only know a few tricks:\n\n" +
+      "## Things to try\n" +
+      "- `show me a tree of all the experiments we are running` draws an app inline\n" +
+      "- `switch to the paper theme` restyles everything\n" +
+      "- `make my chat bubbles green` rewrites part of this interface\n\n" +
+      "Start with a key to talk to a real agent:\n" +
+      "```bash\nOPENROUTER_API_KEY=… astral\n```",
+    );
   }
 
   /** The render agent: turns a job into Hypen source and saves it. */
@@ -141,7 +149,7 @@ export class DemoProvider implements AIProvider {
     }
     const shell = /Current source of Message\.hypen:\n([\s\S]*?)\n\nThe other parts/.exec(content);
     if (shell) {
-      const green = shell[1]!.replace(".backgroundColor(@state.theme.userBubble).borderRadius(@state.theme.radius)", '.backgroundColor("#065f46").borderRadius(4)');
+      const green = shell[1]!.replace(".backgroundColor(@state.theme.userBubble).borderRadius(18)", '.backgroundColor("#065f46").borderRadius(4)');
       return { text: "", toolCalls: [call("Save", { source: green })] };
     }
     return say("The demo render agent only knows the experiment tree and the message bubbles.");

@@ -1,35 +1,111 @@
 // One entry of the conversation. Mounted inside the shell's ForEach, so
-// @item is the message: { id, kind: "user" | "assistant" | "tool" | "error" | "app", text, app }.
-// AppHost() mounts the saved app named by @item.app.
+// @item is the message: { id, kind, text, app, blocks, steps, state, open }
+//   user       text
+//   assistant  blocks [{ id, type: "p" | "h" | "li" | "code" | "quote", text }]
+//   steps      a run of tool calls: text (summary), state ("running" | "ok" | "failed"),
+//              open, steps [{ id, label, state, nested }]; @actions.toggleSteps(id) expands it
+//   app        AppHost() mounts the saved app named by @item.app
+//   error      text        note  text (a quiet line)
 When(@item.kind) {
   Case("user") {
     Row {
-      Text("@{item.text}").color(@state.theme.userText).fontSize(14).lineHeight(1.5).whiteSpace("pre-wrap")
+      Text("@{item.text}").color(@state.theme.userText).fontSize(14).lineHeight(1.55).whiteSpace("pre-wrap")
     }
-      .alignSelf("flex-end").maxWidth("80%").padding(10).paddingLeft(14).paddingRight(14)
-      .backgroundColor(@state.theme.userBubble).borderRadius(@state.theme.radius)
+      .alignSelf("flex-end").maxWidth("78%").padding(10).paddingLeft(15).paddingRight(15)
+      .backgroundColor(@state.theme.userBubble).borderRadius(18)
   }
   Case("assistant") {
-    Text("@{item.text}").color(@state.theme.text).fontSize(14).lineHeight(1.6).whiteSpace("pre-wrap").maxWidth("90%")
+    Column {
+      ForEach(items: @item.blocks, key: "id") {
+        When(@item.type) {
+          Case("p") {
+            Text("@{item.text}").color(@state.theme.text).fontSize(14).lineHeight(1.65).whiteSpace("pre-wrap")
+          }
+          Case("h") {
+            Text("@{item.text}").color(@state.theme.text).fontSize(15).fontWeight(600).lineHeight(1.5).marginTop(6)
+          }
+          Case("li") {
+            Row {
+              Text("•").color(@state.theme.textMuted).fontSize(14).lineHeight(1.65)
+              Text("@{item.text}").color(@state.theme.text).fontSize(14).lineHeight(1.65).flex(1).minWidth(0)
+            }.gap(10).paddingLeft(4)
+          }
+          Case("quote") {
+            Text("@{item.text}").color(@state.theme.textDim).fontSize(14).lineHeight(1.65)
+              .paddingLeft(12).borderLeft("2px solid @{state.theme.border}")
+          }
+          Case("code") {
+            Column {
+              Text("@{item.text}").color(@state.theme.text).fontSize(12).lineHeight(1.6)
+                .fontFamily(@state.theme.mono).whiteSpace("pre")
+            }
+              .padding(12).backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}")
+              .borderRadius(@state.theme.radius).overflow("auto")
+          }
+        }
+      }
+    }.gap(10).maxWidth("100%")
   }
-  Case("tool") {
-    Text("@{item.text}").color(@state.theme.textMuted).fontSize(12).fontFamily(@state.theme.mono)
-  }
-  Case("error") {
-    Text("@{item.text}").color(@state.theme.danger).fontSize(13).whiteSpace("pre-wrap")
+  Case("steps") {
+    Column {
+      Button {
+        Row {
+          When(@item.state) {
+            Case("running") { Spinner().width(12).height(12) }
+            Case("ok") { Icon(@resources.check, size: 13) }
+            Case("failed") { Icon(@resources.alert, size: 13) }
+          }
+          Text("@{item.text}").fontSize(12).color(@state.theme.textDim).fontFamily(@state.theme.mono)
+            .flex(1).minWidth(0).overflow("hidden").textOverflow("ellipsis").whiteSpace("nowrap").textAlign("left")
+          Text("@{item.open ? '▾' : '▸'}").fontSize(11).color(@state.theme.textMuted)
+        }.gap(9).alignItems("center").width("100%")
+      }
+        .onClick(@actions.toggleSteps, id: @item.id)
+        .width("100%").padding(7).paddingLeft(10).paddingRight(10).backgroundColor("transparent")
+        .border("none").cursor("pointer")
+      If(@item.open) {
+        Column {
+          ForEach(items: @item.steps, key: "id") {
+            Row {
+              Text("@{item.state == 'failed' ? '✕' : item.state == 'running' ? '…' : '✓'}")
+                .fontSize(11).width(12).color("@{item.state == 'failed' ? state.theme.danger : state.theme.textMuted}")
+              Text("@{item.label}").fontSize(12).lineHeight(1.5).color(@state.theme.textDim)
+                .fontFamily(@state.theme.mono).flex(1).minWidth(0).wordBreak("break-word")
+            }.gap(8).paddingLeft("@{item.nested ? 18 : 0}")
+          }
+        }.gap(5).padding(10).paddingTop(8).borderTop("1px solid @{state.theme.border}")
+      }
+    }
+      .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}")
+      .borderRadius(@state.theme.radius).overflow("hidden")
   }
   Case("app") {
     Column {
       Row {
-        Text("@{item.app}").fontSize(11).fontWeight(600).color(@state.theme.accent).letterSpacing(0.5)
+        Icon(@resources.app, size: 14)
+        Text("@{item.app}").fontSize(12).fontWeight(600).color(@state.theme.textDim)
         Spacer()
-        Button { Text("pin →").fontSize(11).color(@state.theme.textDim) }
+        Button {
+          Row { Icon(@resources.pin, size: 13) Text("Pin").fontSize(12).color(@state.theme.textDim) }.gap(5).alignItems("center")
+        }
           .onClick(@actions.openApp, name: @item.app)
-          .backgroundColor("transparent").border("none").cursor("pointer")
-      }.alignItems("center")
-      AppHost()
+          .padding(4).paddingLeft(8).paddingRight(8).backgroundColor("transparent")
+          .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+      }.gap(8).alignItems("center").padding(10).paddingLeft(14).paddingRight(10).borderBottom("1px solid @{state.theme.border}")
+      Column { AppHost() }.padding(16)
     }
-      .gap(10).padding(14).backgroundColor(@state.theme.panel)
+      .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}")
+      .borderRadius(@state.theme.radius).overflow("hidden")
+  }
+  Case("error") {
+    Row {
+      Icon(@resources.alert, size: 14)
+      Text("@{item.text}").color(@state.theme.danger).fontSize(13).lineHeight(1.55).whiteSpace("pre-wrap").flex(1).minWidth(0)
+    }
+      .gap(10).padding(10).paddingLeft(12).paddingRight(12)
       .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
+  }
+  Case("note") {
+    Text("@{item.text}").color(@state.theme.textMuted).fontSize(12)
   }
 }

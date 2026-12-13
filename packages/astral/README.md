@@ -2,12 +2,14 @@
 
 A canvas for the agent instead of a CLI.
 
-Astral starts as a chat box. The chat is a [Hypen](https://github.com/hypen-lang/hypen)
-app, and the agent on the other end (a [gloop-loop](../gloop-loop) `AgentLoop`) can
-change it: ask *"show me a tree of all the experiments we are running"* and a
-Hypen component is written, cached, and mounted inline in the conversation —
-not an artifact in a side frame, but a live part of the same UI, with its own
-data and buttons that talk back to the agent.
+Astral looks like a modern agent harness — projects and threads in a sidebar,
+a conversation, a composer — but the whole interface is a
+[Hypen](https://github.com/hypen-lang/hypen) app that the agent on the other
+end (a [gloop-loop](../gloop-loop) `AgentLoop`) can change. Ask *"show me a
+tree of all the experiments we are running"* and a Hypen component is written,
+cached, and mounted inline in the conversation — not an artifact in a side
+frame, but a live part of the same UI, with its own data and buttons that talk
+back to the agent.
 
 ```bash
 bun install
@@ -17,12 +19,25 @@ bun run demo                       # no API key: a canned agent that draws an ex
 OPENROUTER_API_KEY=… bun start     # the real thing, in the current project
 ```
 
-![Astral with an experiment tree inline and pinned, after the agent restyled its own chat bubbles](docs/demo.png)
+![Astral: sidebar with threads, a conversation with collapsed tool steps and an inline app, and voice mode](docs/demo.png)
 
-Then open `http://localhost:4321`. `astral --help` lists the flags
-(`--dir`, `--port`, `--model`, `--resume`, `--reset-shell`). In the demo, try
-*"show me a tree of all the experiments we are running"*, then *"make my chat
-bubbles green"*.
+Then open `http://localhost:4321`, or build the native window (below).
+`astral --help` lists the flags (`--dir`, `--port`, `--model`, `--resume`,
+`--reset-shell`).
+
+## Projects and threads
+
+- A **project** is a directory. Its threads, cached apps, shell and theme all
+  live in its `.astral/` folder. The project button in the sidebar lists the
+  ones opened before and takes a path to open another; switching restarts
+  Astral on that directory and every window follows.
+- A **thread** is one conversation with its own agent and history, in
+  `.astral/conversations/<id>/`. Threads keep running when another is on
+  screen. `Cmd/Ctrl+N` starts one.
+- In the conversation, a run of tool calls is one collapsed line
+  ("3 steps") that expands to the calls; replies render markdown as
+  paragraphs, headings, lists and code; a question the agent asks is answered
+  by your next message.
 
 ## How it works
 
@@ -66,16 +81,13 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 - **Apps talk back.** `@actions.emit(event: …)` arrives at the main agent as a
   `[ui event] {…}` message; `@actions.set(path: "data.<Name>.x", value: …)` is
   local state with no round trip.
-- **Conversations.** Each run is a conversation in
-  `.astral/conversations/<id>/` (the agent's event log and the transcript,
-  including which apps were shown). `astral --resume` continues the latest.
-- **One conversation, many surfaces.** State is canonical in the Astral
+- **One state, many surfaces.** State is canonical in the Astral
   process and mirrored into every connected Hypen session, so two windows show
   the same thing and a UI reload loses nothing.
 
 | File | What it is |
 | --- | --- |
-| `ui/{App,Message,Composer,Voice}.hypen` | the stock shell, copied into a project on first run |
+| `ui/{App,Sidebar,Message,Composer,Voice}.hypen` | the stock shell, copied into a project on first run |
 | `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
 | `src/renderer.ts` | the render agent |
 | `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `setTheme`, `reshape`, `revertShell`, `resetShell` |
@@ -84,6 +96,10 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `src/voice.ts` | dictation, talk, read-aloud, and the model dropdowns |
 | `src/voice-api.ts` | OpenRouter speech-to-text, text-to-speech, speech-to-speech and catalogue |
 | `src/audio.ts` | microphone and speaker through system commands |
+| `src/thread.ts` | threads: one agent, log and transcript each |
+| `src/messages.ts` | the message model: markdown blocks, tool-step runs |
+| `src/projects.ts` | the list of opened projects |
+| `src/icons.ts` | the shell's icon set |
 | `src/store.ts` | canonical state and session mirroring |
 | `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
 | `src/seed.ts` | the stock shell embedded as text, so a compiled server carries it |
@@ -94,9 +110,13 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 
 Speech models come from OpenRouter.
 
-- **Dictate** (`Cmd/Ctrl+D` in the native window, or the button): record,
-  transcribe, and the text lands in the composer. Press again to finish.
-- **Talk** (`Cmd/Ctrl+Shift+D`, or the button): a spoken turn. Two modes:
+- **Dictate** (`Cmd/Ctrl+D`, or the button in the composer): the microphone
+  as a keyboard. Record, press again, and the text lands in the composer for
+  you to edit and send.
+- **Voice mode** (`Cmd/Ctrl+Shift+D`, or the button): a conversation out loud.
+  The composer becomes a listening bar; what you say is sent when you stop
+  speaking (or tap the button), the answer is spoken, and it listens again
+  until you end it. Two ways it can run, chosen in the voice settings:
   - *Agent, spoken* — speech to text → the agent, with all its tools and apps
     → its reply read aloud. This is the default.
   - *Speech-to-speech model* — the audio goes straight to an audio-in /
@@ -104,13 +124,13 @@ Speech models come from OpenRouter.
     played back. More natural, but it is a separate model: it does not see the
     conversation and cannot use tools or draw apps.
 - **Read replies aloud** speaks every reply; `Esc` stops speech.
-- The **▴** button opens the voice panel: dropdowns (with a filter) for the
+- The sliders button at the bottom of the sidebar opens the voice settings: dropdowns (with a filter) for the
   speech-to-text model, the text-to-speech model and voice, the talk mode,
   and the speech-to-speech model and voice. The lists are fetched live from
   OpenRouter's catalogue, with a built-in shortlist offline. Choices are kept
   per project in `.astral/voice.json`.
 
-![The voice panel in the native window with a model dropdown open](docs/voice.png)
+![Voice mode in the native window](docs/voice.png)
 
 The **microphone** is the window's own. The native app records through
 Hypen's `mic.record` (built into the binary, no extra tools) and streams the
@@ -145,7 +165,7 @@ cargo build --release
 ./target/release/astral --demo          # same flags as the server, plus --connect <ws url>
 ```
 
-![The native Astral window with the experiment tree pinned to the stage](docs/native.png)
+![The native Astral window](docs/native.png)
 
 The window finds its server in this order: an `astral-server` executable next
 to it, `ASTRAL_SERVER`, then this checkout's `bin/astral.ts` run with `bun`.
@@ -176,8 +196,8 @@ and `ui.setTheme`. Known gaps:
 - **Free-form drawing.** Hypen has layout, controls and charts (`Path` takes
   SVG path data in chart units), but no general canvas primitive, so a
   node-link graph with edges has to be built from chart marks today.
-- **A real model.** Everything here has been exercised with the demo provider
-  only; how well a model writes Hypen from the one-page reference is untested.
+- **Voice end to end.** A real model has driven the agent and the render
+  agent; speech models and audio hardware have not been exercised.
 - **Render agent visibility.** Its work shows only as a status line; its own
   event log is not kept or linked to the main conversation's.
 - **Permissions.** Tool calls are auto-approved and there is no confirm

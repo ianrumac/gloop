@@ -1,17 +1,20 @@
 /**
- * Voice: dictation, spoken replies and spoken conversation.
+ * Voice, in two clearly different shapes:
  *
- *   dictate  record → transcribe → the text lands in the composer
- *   talk     record → either
- *              "agent":  transcribe → the agent answers (tools, apps and all)
- *                        → its reply is read aloud
- *              "direct": the audio goes to a speech-to-speech model, which
- *                        answers in audio — faster and more natural, but it
- *                        is a different model and cannot use the agent's tools
- *   speak    read every reply aloud
+ *   Dictation    the microphone as a keyboard.  Record → transcribe → the
+ *                text lands in the composer for you to edit and send.
  *
- * Which models do the work is the user's choice, from OpenRouter's
- * catalogue, in the voice panel.
+ *   Voice mode   a conversation out loud.  The composer gives way to a
+ *                listening bar; what you say is sent as soon as you stop
+ *                speaking, the answer is spoken, and it listens again.  It
+ *                runs either through the agent (speech to text → the agent,
+ *                tools and apps included → text to speech) or straight
+ *                through a speech-to-speech model (faster and more natural,
+ *                but a different model with no tools).
+ *
+ * Separately, "read replies aloud" speaks answers to typed messages too.
+ * Which models do the work is chosen in the voice panel, from OpenRouter's
+ * catalogue.
  */
 
 import { pcm16ToWav, recordFromDevice, type AudioIO, type DeviceMic, type Recording } from "./audio.js";
@@ -37,6 +40,18 @@ export interface VoiceState extends VoiceSettings {
   recording: "" | "dictate" | "talk";
   speaking: boolean;
   status: string;
+  /** Voice mode is on: the composer is replaced by the listening bar. */
+  mode: boolean;
+  /** Where a voice-mode turn is. */
+  phase: "idle" | "listening" | "thinking" | "speaking";
+  /** The phase in words, for the bar. */
+  phaseLabel: string;
+  /** Which path voice mode is using, in words. */
+  modeHint: string;
+  /** Not in voice mode: the composer is the text card. */
+  typing: boolean;
+  /** Dictation is recording. */
+  dictating: boolean;
   selectors: { id: SelectorId; label: string; value: string; open: boolean }[];
   /** Choices for the open selector, filtered by `query`. */
   options: { id: string; name: string; detail: string; selected: boolean }[];
@@ -71,7 +86,11 @@ const ENGINES: { id: VoiceSettings["engine"]; name: string; detail: string }[] =
 const S2S_SAMPLE_RATE = 24000;
 
 export function initialVoiceState(settings: VoiceSettings = DEFAULT_VOICE): VoiceState {
-  return { ...settings, open: false, recording: "", speaking: false, status: "", selectors: [], options: [], query: "" };
+  return {
+    ...settings, open: false, recording: "", speaking: false, status: "", mode: false, phase: "idle", phaseLabel: "",
+    modeHint: "", typing: true, dictating: false,
+    selectors: [], options: [], query: "",
+  };
 }
 
 /** Markdown and tool noise read badly aloud; keep the words. */
@@ -125,7 +144,15 @@ export class Voice {
   }
 
   private set(patch: Partial<VoiceState>): void {
-    this.o.store.mutate((s) => { Object.assign(s.voice, structuredClone(patch)); });
+    this.o.store.mutate((s) => {
+      Object.assign(s.voice, structuredClone(patch));
+      // Derived flags the templates branch on.
+      s.voice.typing = !s.voice.mode;
+      s.voice.dictating = s.voice.recording === "dictate";
+      s.voice.modeHint = s.voice.engine === "direct"
+        ? "Speech-to-speech model · no tools"
+        : "Through the agent · tools and apps available";
+    });
   }
 
   /** Fetch the model catalogue; the built-in shortlist stays if that fails. */
@@ -231,6 +258,63 @@ export class Voice {
     this.o.saveSettings(this.settings());
   }
 
+  // ── Voice mode ─────────────────────────────────────────────────────
+
+  private device: DeviceMic | undefined;
+
+  private setPhase(phase: VoiceState["phase"]): void {
+    if (!this.v.mode) return;
+    const direct = this.v.engine === "direct";
+    const label = {
+      idle: "Tap to speak",
+      listening: "Listening…",
+      thinking: direct ? "Thinking…" : "Working…",
+      speaking: "Speaking…",
+    }[phase];
+    this.set({ phase, phaseLabel: label });
+  }
+
+  /** Enter or leave voice mode.  Entering starts listening straight away. */
+  async toggleMode(device?: DeviceMic): Promise<void> {
+    if (this.v.mode) {
+      this.cancelRecording();
+      this.stopSpeaking();
+      this.speakNextReply = false;
+      this.set({ mode: false, phase: "idle", phaseLabel: "", status: "" });
+      return;
+    }
+    this.device = device;
+    this.cancelRecording();
+    this.set({ mode: true, open: false });
+    this.setPhase("idle");
+    await this.listen();
+  }
+
+  /** The bar's button: start speaking, finish speaking, or cut the answer short. */
+  async tap(device?: DeviceMic): Promise<void> {
+    if (!this.v.mode) return;
+    if (device) this.device = device;
+    if (this.recording) return this.finish("talk");
+    if (this.v.speaking) {
+      this.stopSpeaking();
+      return this.listen();
+    }
+    if (this.v.phase === "idle") return this.listen();
+  }
+
+  private async listen(): Promise<void> {
+    if (!this.v.mode || this.recording) return;
+    await this.toggle("talk", this.device, true);
+    this.setPhase(this.recording ? "listening" : "idle");
+  }
+
+  /** A voice-mode turn is over: listen for the next one. */
+  private async nextTurn(): Promise<void> {
+    if (!this.v.mode) return;
+    this.setPhase("idle");
+    await this.listen();
+  }
+
   // ── Microphone ─────────────────────────────────────────────────────
 
   /** Start recording for `purpose`, or finish the recording under way. */
@@ -238,7 +322,7 @@ export class Voice {
    * `device` is the acting client's device plane (`context.device`): its own
    * microphone is used when it offers one, else the system recorder.
    */
-  async toggle(purpose: "dictate" | "talk", device?: DeviceMic): Promise<void> {
+  async toggle(purpose: "dictate" | "talk", device?: DeviceMic, handsFree = false): Promise<void> {
     if (this.recording) {
       // Whichever control ends it, the recording is used for what it was started for.
       await this.finish(this.v.recording || purpose);
@@ -247,7 +331,7 @@ export class Voice {
     this.stopSpeaking();
     let recording: Recording | null = null;
     try {
-      recording = this.o.clientMic === false ? null : recordFromDevice(device);
+      recording = this.o.clientMic === false ? null : recordFromDevice(device, { endOnSilence: handsFree });
       if (!recording) {
         const problem = this.o.audio.recordProblem();
         if (problem) {
@@ -266,7 +350,7 @@ export class Voice {
     void recording.ended?.then(() => {
       if (this.recording === recording) void this.finish(this.v.recording || purpose);
     });
-    this.set({ recording: purpose, status: purpose === "dictate" ? "listening — press again to finish" : "listening — press again to send" });
+    this.set({ recording: purpose, status: purpose === "dictate" ? "Listening — press again when you are done" : "" });
   }
 
   cancelRecording(): void {
@@ -278,7 +362,8 @@ export class Voice {
   private async finish(purpose: "dictate" | "talk"): Promise<void> {
     const recording = this.recording!;
     this.recording = null;
-    this.set({ recording: "", status: "transcribing…" });
+    this.set({ recording: "", status: purpose === "dictate" ? "Transcribing…" : "" });
+    this.setPhase("thinking");
     try {
       const wav = await recording.stop();
       if (purpose === "talk" && this.v.engine === "direct") {
@@ -287,7 +372,9 @@ export class Voice {
       }
       const text = await this.o.api.transcribe(wav, this.v.stt);
       if (!text) {
-        this.set({ status: "heard nothing" });
+        this.set({ status: purpose === "dictate" ? "Heard nothing" : "" });
+        // Silence in voice mode waits for a tap rather than looping on an empty room.
+        this.setPhase("idle");
         return;
       }
       this.set({ status: "" });
@@ -299,12 +386,12 @@ export class Voice {
       }
     } catch (err) {
       this.set({ status: "" });
+      this.setPhase("idle");
       this.o.store.push("error", `Voice: ${err instanceof Error ? err.message : err}`);
     }
   }
 
   private async converse(wav: Uint8Array): Promise<void> {
-    this.set({ status: "thinking…" });
     if (this.history.length === 0) {
       this.history.push({ role: "system", content: "You are Astral's voice. Answer in a sentence or two, conversationally." });
     }
@@ -316,28 +403,28 @@ export class Voice {
       this.o.store.push("assistant", reply.transcript);
       this.history.push({ role: "assistant", content: reply.transcript });
     }
-    this.set({ status: "" });
     await this.playAudio(pcm16ToWav(reply.pcm, S2S_SAMPLE_RATE), "wav", reply.pcm.length === 0);
+    await this.nextTurn();
   }
 
   // ── Speaker ────────────────────────────────────────────────────────
 
   /** Called when the agent finishes a turn, with what it said. */
   async onReply(text: string): Promise<void> {
-    const wanted = this.v.speak || this.speakNextReply;
+    const spokenTurn = this.speakNextReply;
+    const wanted = this.v.speak || spokenTurn;
     this.speakNextReply = false;
     if (!wanted) return;
     const words = speakable(text);
-    if (!words) return;
     try {
-      this.set({ status: "preparing speech…" });
-      const mp3 = await this.o.api.speak(words, this.v.tts, this.v.ttsVoice || undefined);
-      this.set({ status: "" });
-      await this.playAudio(mp3, "mp3", mp3.length === 0);
+      if (words) {
+        const mp3 = await this.o.api.speak(words, this.v.tts, this.v.ttsVoice || undefined);
+        await this.playAudio(mp3, "mp3", mp3.length === 0);
+      }
     } catch (err) {
-      this.set({ status: "" });
       this.o.store.push("error", `Voice: ${err instanceof Error ? err.message : err}`);
     }
+    if (spokenTurn) await this.nextTurn();
   }
 
   private async playAudio(audio: Uint8Array, format: "wav" | "mp3", silent: boolean): Promise<void> {
@@ -350,6 +437,7 @@ export class Voice {
     this.stopSpeaking();
     const playback = (this.playback = new AbortController());
     this.set({ speaking: true });
+    this.setPhase("speaking");
     try {
       await this.o.audio.play(audio, format, playback.signal);
     } finally {

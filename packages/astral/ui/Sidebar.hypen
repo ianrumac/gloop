@@ -1,0 +1,111 @@
+// The sidebar: which project is open, its threads, and its saved apps.
+// State: @state.project { name, path }, @state.projects [{ id, name, path, active }],
+//        @state.nav { projectsOpen, projectPath, error, model },
+//        @state.threads [{ id, title, when, active, busy }], @state.apps [{ id, name, description }]
+// Actions: projectsMenu, openProject(path), newThread, openThread(id), openApp(name), voicePanel
+Column {
+  Row {
+    Icon(@resources.sparkle, size: 16)
+    Text("Astral").fontSize(14).fontWeight(600).color(@state.theme.text)
+  }.gap(8).alignItems("center").height(48).paddingLeft(16)
+
+  Column {
+    Button {
+      Row {
+        Icon(@resources.folder, size: 15)
+        Text("@{state.project.name}").fontSize(13).fontWeight(500).color(@state.theme.text)
+        Spacer()
+        Icon(@resources.chevronDown, size: 14)
+      }.gap(8).alignItems("center").width("100%")
+    }
+      .onClick(@actions.projectsMenu)
+      .width("100%").padding(9).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.bg)
+      .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
+
+    If(@state.nav.projectsOpen) {
+      Column {
+        ForEach(items: @state.projects, key: "id") {
+          Button {
+            Column {
+              Text("@{item.name}").fontSize(13).color("@{item.active ? state.theme.accent : state.theme.text}")
+              Text("@{item.path}").fontSize(11).color(@state.theme.textMuted)
+            }.gap(2).alignItems("flex-start").width("100%")
+          }
+            .onClick(@actions.openProject, path: @item.path)
+            .width("100%").padding(7).paddingLeft(9).paddingRight(9)
+            .backgroundColor("@{item.active ? state.theme.accentSoft : 'transparent'}")
+            .border("none").borderRadius(6).cursor("pointer").textAlign("left")
+        }
+        Row {
+          Input(placeholder: "Open a folder: ~/code/project")
+            .bind(@state.nav.projectPath)
+            .onKey(@actions.openProject)
+            .flex(1).minWidth(0).padding(7).paddingLeft(9).paddingRight(9).fontSize(12).color(@state.theme.text)
+            .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}")
+            .borderRadius(6).outline("none")
+          Button { Text("Open").fontSize(12).color(@state.theme.accent) }
+            .onClick(@actions.openProject)
+            .padding(7).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.accentSoft)
+            .border("1px solid @{state.theme.accentBorder}").borderRadius(6).cursor("pointer")
+        }.gap(6).marginTop(4)
+        Text("@{state.nav.error}").fontSize(11).color(@state.theme.danger)
+      }
+        .gap(2).padding(6).backgroundColor(@state.theme.bg)
+        .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
+    }
+
+    Button {
+      Row {
+        Icon(@resources.plus, size: 15)
+        Text("New thread").fontSize(13).color(@state.theme.text)
+      }.gap(8).alignItems("center").width("100%")
+    }
+      .onClick(@actions.newThread)
+      .width("100%").padding(9).paddingLeft(10).paddingRight(10).backgroundColor("transparent")
+      .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
+  }.gap(8).paddingLeft(12).paddingRight(12)
+
+  Text("THREADS").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted)
+    .paddingLeft(18).marginTop(18).marginBottom(6)
+  Column {
+    ForEach(items: @state.threads, key: "id") {
+      Button {
+        Row {
+          Text("@{item.title}").fontSize(13).color("@{item.active ? state.theme.text : state.theme.textDim}")
+            .flex(1).minWidth(0).overflow("hidden").textOverflow("ellipsis").whiteSpace("nowrap").textAlign("left")
+          If(@item.busy) { Spinner().width(10).height(10) }
+          Text("@{item.when}").fontSize(11).color(@state.theme.textMuted)
+        }.gap(8).alignItems("center").width("100%")
+      }
+        .onClick(@actions.openThread, id: @item.id)
+        .width("100%").padding(8).paddingLeft(10).paddingRight(10)
+        .backgroundColor("@{item.active ? state.theme.accentSoft : 'transparent'}")
+        .border("none").borderRadius(8).cursor("pointer")
+    }
+  }.gap(2).paddingLeft(8).paddingRight(8).flex(1).minHeight(0).overflow("auto")
+
+  Text("APPS").fontSize(10).fontWeight(600).letterSpacing(0.8).color(@state.theme.textMuted)
+    .paddingLeft(18).marginTop(12).marginBottom(6)
+  Column {
+    ForEach(items: @state.apps, key: "id") {
+      Button {
+        Row {
+          Icon(@resources.app, size: 14)
+          Text("@{item.name}").fontSize(13).color(@state.theme.textDim)
+        }.gap(8).alignItems("center").width("100%")
+      }
+        .onClick(@actions.openApp, name: @item.name)
+        .width("100%").padding(7).paddingLeft(10).paddingRight(10).backgroundColor("transparent")
+        .border("none").borderRadius(8).cursor("pointer")
+    }
+  }.gap(2).paddingLeft(8).paddingRight(8).maxHeight(180).overflow("auto")
+
+  Row {
+    Text("@{state.nav.model}").fontSize(11).color(@state.theme.textMuted).fontFamily(@state.theme.mono)
+    Spacer()
+    Button { Icon(@resources.settings, size: 15) }
+      .onClick(@actions.voicePanel)
+      .padding(6).backgroundColor("transparent").border("none").borderRadius(6).cursor("pointer")
+  }.alignItems("center").padding(10).paddingLeft(16).marginTop(8).borderTop("1px solid @{state.theme.border}")
+}
+  .width(264).height("100vh").backgroundColor(@state.theme.panel).borderRight("1px solid @{state.theme.border}")
