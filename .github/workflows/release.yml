@@ -1,0 +1,32 @@
+name: Release
+
+# Creates a GitHub release for each package version on main that does not
+# have one yet — the gloop CLI, @hypen-space/gloop-loop and
+# @hypen-space/gloop-effect — with that version's CHANGELOG section as the
+# notes.  Bump the version + changelog in the PR; the merge does the release.
+#
+# Independent of the Publish workflow: a release records the version in the
+# repository, whether or not the npm upload has been approved yet.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: GitHub releases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release.sh
