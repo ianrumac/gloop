@@ -11,26 +11,41 @@
 
 import { DEFAULT_THEME, type Theme } from "./theme.js";
 import { initialVoiceState, type VoiceState } from "./voice.js";
+import { message, type Message, type MessageKind } from "./messages.js";
 
-export type MessageKind = "user" | "assistant" | "tool" | "error" | "app";
-
-export interface Message {
-  id: string;
-  kind: MessageKind;
-  text: string;
-  /** For kind "app": the component to mount. */
-  app: string;
-}
+export type { Message, MessageKind } from "./messages.js";
 
 export interface AstralState {
   title: string;
   status: string;
   busy: boolean;
   input: string;
+  /** The active thread's conversation. */
   messages: Message[];
-  /** Apps mounted on the stage, beside the chat. */
-  pinned: { id: string; app: string }[];
-  /** Every saved app, for the launcher row. */
+  /** True while the active thread has no messages (the welcome screen shows). */
+  empty: boolean;
+  /** Apps open on the active thread's board (last on top), and where its chat card sits. */
+  pinned: { id: string; app: string; x: number; y: number; w: number }[];
+  chatAt: { x: number; y: number };
+  /** Cards on the board, in drawing order: apps, and the chat when it shares the board. */
+  cards: { id: string; kind: "chat" | "app"; app: string; x: number; y: number; w: number }[];
+  /** What the window is showing: which panes. */
+  view: {
+    chat: boolean; chatHidden: boolean;
+    sidebar: boolean; sidebarHidden: boolean;
+    /** The board is showing: something is open on it, or the chat is hidden so it is all there is. */
+    canvas: boolean;
+    /** The chat is showing and has the window to itself (nothing on the board). */
+    chatWide: boolean;
+    /** Nothing is open in the canvas. */
+    canvasEmpty: boolean;
+    /** Space kept free for the window's own buttons (macOS): above the sidebar, or left of the top bar when it is hidden. */
+    inset: number;
+    barInset: number;
+    /** The window has no system chrome: the top bar is the drag region and shows the window buttons. */
+    chromeless: boolean;
+  };
+  /** Every saved app, for the launcher. */
   apps: { id: string; name: string; description: string }[];
   /** Per-app data: `data.<AppName>`. */
   data: Record<string, unknown>;
@@ -38,14 +53,58 @@ export interface AstralState {
   theme: Theme;
   /** Voice: what is recording or playing, and the model choices. */
   voice: VoiceState;
+  /** Threads of the open project, most recent first. */
+  threads: { id: string; title: string; when: string; active: boolean; busy: boolean; badge: string }[];
+  /** The agent the thread on screen runs on, and whether that can still be changed. */
+  engine: { id: string; label: string; locked: boolean };
+  /** The settings screen.  Never holds a key: only whether one is set. */
+  settings: {
+    open: boolean;
+    engines: { id: string; label: string; active: boolean; hint: string }[];
+    keySet: boolean; keyHint: string;
+    model: string; claudeModel: string; codexModel: string;
+    claudeOpenRouter: boolean; codexOpenRouter: boolean;
+    importClaude: boolean; importCodex: boolean;
+    imported: string;
+    themes: { id: string; active: boolean }[];
+    notice: string;
+  };
+  /** What is being typed into settings fields — each window's own, like `input`. */
+  draft: { key: string; model: string; claudeModel: string; codexModel: string };
+  /** The open project and the ones opened before. */
+  project: { name: string; path: string };
+  projects: { id: string; name: string; path: string; active: boolean }[];
+  /** Sidebar chrome: which menus are open, and the path being typed. */
+  nav: { projectsOpen: boolean; settingsOpen: boolean; projectPath: string; error: string; model: string };
+  /** Starters offered on the welcome screen. */
+  suggestions: { id: string; text: string }[];
+}
+
+/** Where messages go: the thread on screen. */
+export interface Transcript {
+  push(kind: MessageKind, text?: string, app?: string): Message;
+  setText(id: string, text: string): void;
 }
 
 export function initialState(title: string): AstralState {
-  return { title, status: "ready", busy: false, input: "", messages: [], pinned: [], apps: [], data: {}, theme: { ...DEFAULT_THEME }, voice: initialVoiceState() };
+  return {
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24 }, cards: [], apps: [], data: {},
+    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, inset: 0, barInset: 0, chromeless: false },
+    theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
+    threads: [], project: { name: "", path: "" }, projects: [],
+    nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },
+    suggestions: [],
+    engine: { id: "gloop", label: "Gloop", locked: false },
+    settings: {
+      open: false, engines: [], keySet: false, keyHint: "", model: "", claudeModel: "", codexModel: "",
+      claudeOpenRouter: false, codexOpenRouter: false, importClaude: true, importCodex: true, imported: "", themes: [], notice: "",
+    },
+    draft: { key: "", model: "", claudeModel: "", codexModel: "" },
+  };
 }
 
 /** Keys that belong to one surface, not to the conversation. */
-const LOCAL_KEYS = new Set<keyof AstralState>(["input"]);
+const LOCAL_KEYS = new Set<keyof AstralState>(["input", "draft"]);
 
 export class Store {
   readonly state: AstralState;
@@ -58,19 +117,6 @@ export class Store {
 
   id(prefix: string): string {
     return `${prefix}${this.nextId++}`;
-  }
-
-  /** Adopt a saved conversation's transcript (on resume). */
-  load(saved: { messages?: Message[]; pinned?: AstralState["pinned"] }): void {
-    const messages = saved.messages ?? [];
-    for (const m of messages) {
-      const n = Number(/^m(\d+)$/.exec(m.id)?.[1] ?? 0);
-      if (n >= this.nextId) this.nextId = n + 1;
-    }
-    this.mutate((s) => {
-      s.messages = structuredClone(messages);
-      s.pinned = structuredClone(saved.pinned ?? []);
-    });
   }
 
   /** Apply one change to the canonical state and every live session. */
@@ -113,18 +159,19 @@ export class Store {
     }
   }
 
-  push(kind: MessageKind, text: string, app = ""): Message {
-    const message: Message = { id: this.id("m"), kind, text, app };
-    this.mutate((s) => { s.messages.push({ ...message }); });
-    return message;
+  /** The thread on screen; set by whoever owns the threads. */
+  transcript: Transcript | null = null;
+
+  /** Add a message to the thread on screen. */
+  push(kind: MessageKind, text = "", app = ""): Message {
+    if (this.transcript) return this.transcript.push(kind, text, app);
+    const m = message(this.id("m"), kind, text, app);
+    this.mutate((s) => { s.messages.push(structuredClone(m)); s.empty = false; });
+    return m;
   }
 
-  /** Rewrite one message's text (streaming, tool status). */
   setText(id: string, text: string): void {
-    this.mutate((s) => {
-      const m = s.messages.find((x) => x.id === id);
-      if (m) m.text = text;
-    });
+    this.transcript?.setText(id, text);
   }
 }
 

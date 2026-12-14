@@ -1,61 +1,82 @@
-// The Astral shell: the layout of the whole window. Three parts, each a file
-// the render agent can rewrite:
-//   App.hypen       this file — where the conversation, launcher, composer and stage sit
-//   Message.hypen   what one conversation entry looks like (the chat bubbles)
-//   Composer.hypen  the input row, with the dictate / talk buttons
-//   Voice.hypen     voice status and the model settings panel
+// The Astral shell: the layout of the whole window. Each part is a file the
+// render agent can rewrite:
+//   App.hypen       this file — sidebar, top bar, conversation, canvas
+//   Sidebar.hypen   project switcher, threads, apps
+//   Chat.hypen      the conversation pane: messages, welcome screen, composer
+//   Message.hypen   what one conversation entry looks like
+//   Composer.hypen  the input card (and the voice-mode bar)
+//   Canvas.hypen    the board: apps (and the chat, once apps are open) as draggable cards
+//   Voice.hypen     voice status and the voice model panel
+//   Settings.hypen  the settings screen (agent, key, models, import, theme)
 //
-// State: @state.messages [{ id, kind, text, app }], @state.pinned [{ id, app }],
-//        @state.apps [{ id, name, description }], @state.data.<App>,
-//        @state.input, @state.busy, @state.status, @state.title,
-//        @state.theme.<token> — colours, radius and fonts; use these, not literals
-// Actions: @actions.send, @actions.stop, @actions.openApp(name), @actions.closeApp(name),
-//          @actions.emit(event, ...) -> forwarded to the agent, @actions.set(path, value)
+// State: @state.messages (see Message.hypen), @state.empty, @state.busy, @state.status,
+//        @state.title, @state.apps [{ id, name, description }], @state.data.<App>,
+//        @state.view { chat, chatHidden, chatWide, sidebar, sidebarHidden, canvas, cards, canvasEmpty, inset, barInset },
+//        @state.threads, @state.project, @state.projects, @state.nav, @state.suggestions [{ id, text }],
+//        @state.input, @state.voice, @state.theme.<token> — use theme tokens, not literal colours
+// Actions: send, stop, suggest(text), newThread, openThread(id), toggleSteps(id),
+//          toggleChat, toggleSidebar, openApp(name), closeApp(name), projectsMenu, openProject(path),
+//          emit(event, ...) -> forwarded to the agent, set(path, value)
+// Hover and press feedback: .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+// — a translucent grey that reads on any theme. Do not set backgroundColor on the same node.
 Row {
+  If(@state.view.sidebar) { Sidebar() }
+
   Column {
     Row {
-      Text("✦").fontSize(18).color(@state.theme.accent)
-      Text("@{state.title}").fontSize(15).fontWeight(600).color(@state.theme.text)
+      Button { Icon(@resources.panel, size: 16) }
+        .onClick(@actions.toggleSidebar)
+        .padding(7).border("none").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+      Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text).marginLeft(6)
       Spacer()
-      Text("@{state.status}").fontSize(12).color(@state.theme.textMuted)
+      If(@state.busy) {
+        Row {
+          Spinner().width(12).height(12)
+          Text("@{state.status}").fontSize(12).color(@state.theme.textDim)
+        }.gap(8).alignItems("center").marginRight(8).enter(fade)
+      }
+      Button {
+        Row {
+          Icon(@resources.chat, size: 15)
+          Text("@{state.view.chat ? 'Hide chat' : 'Show chat'}").fontSize(12).color(@state.theme.textDim)
+        }.gap(6).alignItems("center")
+      }
+        .onClick(@actions.toggleChat)
+        .padding(6).paddingLeft(9).paddingRight(10).border("none").borderRadius(8).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+      // The window's own buttons, when it has no system title bar (the native app).
+      If(@state.view.chromeless) {
+        Row {
+          Button { Icon(@resources.minus, size: 14) }
+            .onClick(@actions.windowMinimize)
+            .padding(7).border("none").borderRadius(8).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+          Button { Icon(@resources.square, size: 13) }
+            .onClick(@actions.windowMaximize)
+            .padding(7).border("none").borderRadius(8).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+          Button { Icon(@resources.close, size: 14) }
+            .onClick(@actions.windowClose)
+            .padding(7).border("none").borderRadius(8).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(232,80,70,0.85)", active: "rgba(200,60,52,0.9)"}).transition(120)
+        }.gap(2).alignItems("center").marginLeft(8)
+      }
     }
-      .gap(8).alignItems("center").padding(14).borderBottom("1px solid @{state.theme.border}")
-
-    Column {
-      Column {
-        ForEach(items: @state.messages, key: "id") {
-          Message()
-        }
-      }.gap(14).padding(18)
-    }
-      .flex(1).overflow("auto").flexDirection("column-reverse").minHeight(0)
+      // The top bar is the window's drag region: press anywhere on it that is not a button.
+      .alignItems("center").height(48).paddingLeft(12).paddingRight(12).marginLeft(@state.view.barInset)
+      .backgroundColor(@state.theme.bg).borderBottom("1px solid @{state.theme.border}").windowDrag(true)
 
     Row {
-      ForEach(items: @state.apps, key: "id") {
-        Button { Text("@{item.name}").fontSize(12).color(@state.theme.accent) }
-          .onClick(@actions.openApp, name: @item.name)
-          .padding(4).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.accentSoft)
-          .border("1px solid @{state.theme.accentBorder}").borderRadius(999).cursor("pointer")
+      // The conversation fills the window on its own; with apps open it is a card on the board.
+      If(@state.view.chatWide) {
+        Column { Chat() }.flex(1).minWidth(0).minHeight(0).alignSelf("stretch")
       }
-    }.gap(6).paddingLeft(18).paddingRight(18).flexWrap("wrap")
-
-    Voice()
-    Composer()
+      If(@state.view.canvas) { Canvas() }
+    }.flex(1).minHeight(0).alignItems("stretch")
   }
-    .flex(1).minWidth(360).height("100vh")
+    .flex(1).minWidth(0).height("100vh").backgroundColor(@state.theme.bg)
 
-  ForEach(items: @state.pinned, key: "id") {
-    Column {
-      Row {
-        Text("@{item.app}").fontSize(13).fontWeight(600).color(@state.theme.text)
-        Spacer()
-        Button { Text("✕").color(@state.theme.textDim).fontSize(12) }
-          .onClick(@actions.closeApp, name: @item.app)
-          .backgroundColor("transparent").border("none").cursor("pointer")
-      }.alignItems("center").padding(14).borderBottom("1px solid @{state.theme.border}")
-      Column { AppHost() }.padding(18).overflow("auto").flex(1).minHeight(0)
-    }
-      .flex(1).minWidth(380).height("100vh").borderLeft("1px solid @{state.theme.border}").backgroundColor(@state.theme.panel)
-  }
+  If(@state.settings.open) { Settings() }
 }
-  .width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)
+  .position("relative").width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)

@@ -1,0 +1,89 @@
+// The board: a pinboard of cards. Apps open as cards; once one is open the
+// chat is a card too, so everything can be arranged freely. Drag a card by
+// its header; the last card touched is on top.
+// State: @state.view.cards [{ id, kind: "chat" | "app", app, x, y, w }] in drawing order,
+//        @state.view.canvasEmpty, @state.view.chatHidden, @state.apps [{ id, name, description }]
+// Actions: cardMoved (fired by the pinboard with { item, x, y }), openApp(name) opens or
+//          raises a card, closeApp(name), toggleChat.
+// AppHost() mounts the saved app named by the surrounding @item.app; Chat() is the conversation.
+Column {
+  Column {
+    Stack {
+      If(@state.view.canvasEmpty) {
+        Column {
+          Icon(@resources.app, size: 26)
+          Text("Nothing on the board").fontSize(16).fontWeight(600).color(@state.theme.text)
+          Text("Ask for a view and it lands here as a card. Saved apps:").fontSize(13).color(@state.theme.textMuted)
+          Column {
+            ForEach(items: @state.apps, key: "id") {
+              Button {
+                Row {
+                  Icon(@resources.app, size: 14)
+                  Text("@{item.name}").fontSize(13).color(@state.theme.text)
+                  Text("@{item.description}").fontSize(12).color(@state.theme.textMuted).flex(1).minWidth(0).textAlign("left")
+                }.gap(10).alignItems("center").width("100%")
+              }
+                .onClick(@actions.openApp, name: @item.name)
+                .width("100%").padding(9).paddingLeft(12).paddingRight(12).border("none").borderRadius(8).cursor("pointer")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+            }
+          }.gap(2).marginTop(8).width(520)
+        }.gap(8).alignItems("flex-start").padding(40)
+      }
+      ForEach(items: @state.cards, key: "id") {
+        Column {
+          Row {
+            Icon(@resources.grip, size: 14)
+            Text("@{item.kind == 'chat' ? 'Chat' : item.app}").fontSize(12).fontWeight(600).color(@state.theme.textDim)
+            Spacer()
+          }
+            .gap(8).alignItems("center").height(36).paddingLeft(12).paddingRight(40)
+            .borderBottom("1px solid @{state.theme.border}").cursor("grab")
+            // The header is the handle: it lights up under the pointer to show it can be grabbed.
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.12)", active: "rgba(128,128,128,0.2)"}).transition(120)
+            .draggable()
+          When(@item.kind) {
+            Case("chat") {
+              Column { Chat() }.height(600)
+            }
+            Case("app") {
+              Column { AppHost() }.padding(16).maxHeight(640).overflow("auto")
+            }
+          }
+          // The close button sits over the header rather than in it, so pressing it never starts a drag.
+          When(@item.kind) {
+            Case("chat") {
+              Button { Icon(@resources.close, size: 12) }
+                .onClick(@actions.toggleChat)
+                .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+            }
+            Case("app") {
+              Button { Icon(@resources.close, size: 12) }
+                .onClick(@actions.closeApp, name: @item.app)
+                .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+            }
+          }
+        }
+          // Placed with left / top rather than a translate: the native renderer clips
+          // the contents of a translated container at its untranslated position.
+          .position("absolute").width(@item.w).left(@item.x).top(@item.y)
+          .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
+          // A faint ring on hover says which card the pointer is over.
+          .boxShadow({default: "0 12px 32px rgba(0,0,0,0.22)", hover: "0 0 0 1px rgba(128,128,128,0.5), 0 14px 36px rgba(0,0,0,0.28)"}).transition(150)
+      }
+    }
+      // The board is the window's own background: cards sit on it, nothing marks its edge.
+      .width(2400).height(1600).position("relative").backgroundColor(@state.theme.bg)
+      .pinboard(x: "x", y: "y").bind(@state.cards).onPin(@actions.cardMoved)
+  }.flex(1).minHeight(0).overflow("auto")
+
+  If(@state.view.chatHidden) {
+    Column {
+      Voice()
+      Composer()
+    }.gap(8).width("100%").maxWidth(780).alignSelf("center").padding(24).paddingTop(8)
+  }
+}
+  .flex(1).minWidth(0).minHeight(0).alignSelf("stretch").backgroundColor(@state.theme.bg)

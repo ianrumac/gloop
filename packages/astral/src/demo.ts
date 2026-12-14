@@ -6,7 +6,7 @@
  */
 
 import type { AudioIO, Recording } from "./audio.js";
-import { FALLBACK_CATALOG, type SpokenReply, type VoiceApi, type VoiceCatalog } from "./voice-api.js";
+import { FALLBACK_CATALOG, type SpeechMessage, type SpokenReply, type VoiceApi, type VoiceCatalog } from "./voice-api.js";
 import type { AIProvider, AIRequestConfig, AIResponse, StreamResult, JsonToolCall } from "@hypen-space/gloop-loop";
 
 export const EXPERIMENT_TREE_SOURCE = `Column {
@@ -27,6 +27,7 @@ export const EXPERIMENT_TREE_SOURCE = `Column {
       }
         .gap(8).alignItems("center").padding(5).paddingLeft(8).paddingRight(8).borderRadius(6).cursor("pointer")
         .backgroundColor("@{item.id == state.data.ExperimentTree.selected ? state.theme.accentSoft : 'transparent'}")
+        .boxShadow({default: "none", hover: "inset 0 0 0 1px rgba(128,128,128,0.35)"}).transition(120)
         .onClick(@actions.set, path: "data.ExperimentTree.selected", value: @item.id)
     }
   }.gap(2)
@@ -100,7 +101,7 @@ export class DemoProvider implements AIProvider {
       if (content.includes("Updated data")) return say("Refreshed.");
       if (content.includes("Theme set") || content.includes('"accentFill"')) return say("Theme changed — the shell and every app follow it.");
       if (content.includes("Reshaped") || content.includes('"part"') || content.includes("Shell reset")) return say("Done — the chat itself just changed.");
-      return say("Done — it's live above. Click a row to select it, or pin it to keep it beside the chat.");
+      return say("Done — it's on the board. Drag cards by their headers; hide the chat if you want the whole board for it.");
     }
     const text = content.toLowerCase();
     if (text.startsWith("[ui event]")) {
@@ -128,7 +129,15 @@ export class DemoProvider implements AIProvider {
         `return await ui.render("ExperimentTree", ${JSON.stringify(EXPERIMENT_BRIEF)}, data);`,
       );
     }
-    return say('This is demo mode (no model attached). Try: "show me a tree of all the experiments we are running", then "make my chat bubbles green".');
+    return say(
+      "This is **demo mode** — no model is attached, so I only know a few tricks:\n\n" +
+      "## Things to try\n" +
+      "- `show me a tree of all the experiments we are running` draws an app onto the board\n" +
+      "- `switch to the paper theme` restyles everything\n" +
+      "- `make my chat bubbles green` rewrites part of this interface\n\n" +
+      "Start with a key to talk to a real agent:\n" +
+      "```bash\nOPENROUTER_API_KEY=… astral\n```",
+    );
   }
 
   /** The render agent: turns a job into Hypen source and saves it. */
@@ -141,7 +150,7 @@ export class DemoProvider implements AIProvider {
     }
     const shell = /Current source of Message\.hypen:\n([\s\S]*?)\n\nThe other parts/.exec(content);
     if (shell) {
-      const green = shell[1]!.replace(".backgroundColor(@state.theme.userBubble).borderRadius(@state.theme.radius)", '.backgroundColor("#065f46").borderRadius(4)');
+      const green = shell[1]!.replace(".backgroundColor(@state.theme.userBubble).borderRadius(18)", '.backgroundColor("#065f46").borderRadius(4)');
       return { text: "", toolCalls: [call("Save", { source: green })] };
     }
     return say("The demo render agent only knows the experiment tree and the message bubbles.");
@@ -185,8 +194,17 @@ export class DemoVoiceApi implements VoiceApi {
   async speak(): Promise<Uint8Array> {
     return new Uint8Array();
   }
-  async converse(): Promise<SpokenReply> {
-    return { pcm: new Uint8Array(), transcript: "This is the demo voice — no speech model is attached, so there is nothing to hear." };
+  /** Plays a speech model that hands the request to the agent, then reports back. */
+  async converse(messages: SpeechMessage[]): Promise<SpokenReply> {
+    const last = messages.at(-1);
+    if (last?.role === "tool") {
+      return { pcm: new Uint8Array(), transcript: "The experiment tree is on screen now.", toolCalls: [] };
+    }
+    return {
+      pcm: new Uint8Array(),
+      transcript: "",
+      toolCalls: [{ id: "demo-call", name: "ask_agent", arguments: JSON.stringify({ request: "show me a tree of all the experiments we are running" }) }],
+    };
   }
 }
 
@@ -195,7 +213,7 @@ export class SilentAudio implements AudioIO {
   recordProblem(): string | null { return null; }
   playProblem(): string | null { return null; }
   record(): Recording {
-    return { stop: async () => new Uint8Array(), cancel: () => {} };
+    return { stop: async () => new Uint8Array(44), cancel: () => {} };
   }
   async play(): Promise<void> {}
 }

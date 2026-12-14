@@ -28,8 +28,9 @@ export interface RenderResult {
 }
 
 export interface RendererOptions {
-  provider: AIProvider;
-  model: string;
+  /** Read at each job, so a key or model changed in settings applies to the next one. */
+  provider: () => AIProvider;
+  model: () => string;
   /** Saves the render agent may attempt before the job is failed.  Default 4. */
   maxAttempts?: number;
   onStatus?: (status: string) => void;
@@ -68,8 +69,8 @@ export class Renderer {
 
     const agent = new AgentLoop({
       id: "render",
-      provider: this.options.provider,
-      model: this.options.model,
+      provider: this.options.provider(),
+      model: this.options.model(),
       system: renderPrompt(),
       tools: [save],
       confirm: async () => true,

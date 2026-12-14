@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-import { OpenRouterProvider } from "@hypen-space/gloop-loop";
-import { startAstral } from "../src/astral.js";
+import { runAstral } from "../src/astral.js";
 import { DemoProvider, DemoVoiceApi, SilentAudio } from "../src/demo.js";
 import { OpenRouterVoice } from "../src/voice-api.js";
+import { SettingsStore } from "../src/settings.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(`--${name}`);
@@ -18,39 +18,44 @@ if (flag("help")) {
 
   --dir <path>      project directory (default: cwd); the UI lives in <dir>/.astral/ui
   --port <n>        port to serve on (default: 4321)
-  --model <id>      OpenRouter model (default: anthropic/claude-sonnet-4.5)
+  --model <id>      OpenRouter model for this run (default: the one in settings)
   --demo            run without a model, with a canned "experiment tree" answer
-  --resume [id]     continue the most recent conversation in this project, or the one named
-  --reset-shell     restore the stock chat shell (apps are kept)`);
+  --resume [id]     open the most recent thread of this project, or the one named
+  --reset-shell     restore the stock chat shell (apps are kept)
+  --say <text>      send this as the first message once Astral is up`);
   process.exit(0);
 }
 
 const demo = flag("demo");
-const apiKey = process.env.OPENROUTER_API_KEY;
-if (!demo && !apiKey) {
-  console.error("OPENROUTER_API_KEY is not set. Set it, or run `astral --demo` to try the canvas without a model.");
-  process.exit(1);
+// Keys, engine and models live in settings (and can be changed from the
+// window); the flags here override them for this run.
+const settings = new SettingsStore(undefined, value("model") ? { model: value("model")! } : {});
+if (!demo && !settings.openrouterKey && settings.current.engine === "gloop") {
+  console.log("  No OpenRouter key yet — Astral will open on its settings screen (or run `astral --demo`).");
 }
 
-const astral = await startAstral({
+const running = await runAstral({
   projectDir: value("dir") ?? process.cwd(),
   port: Number(value("port") ?? process.env.PORT ?? 4321),
-  model: value("model") ?? process.env.ASTRAL_MODEL ?? "anthropic/claude-sonnet-5.5",
-  provider: demo ? new DemoProvider() : new OpenRouterProvider({ apiKey: apiKey! }),
-  voiceApi: demo ? new DemoVoiceApi() : new OpenRouterVoice({ apiKey: apiKey! }),
+  settings,
+  ...(demo ? { provider: new DemoProvider(), model: "demo" } : {}),
+  voiceApi: demo ? new DemoVoiceApi() : new OpenRouterVoice({ apiKey: () => settings.openrouterKey }),
   // The demo never opens a real microphone (ASTRAL_CLIENT_MIC=1 forces it, to try the device path).
   ...(demo ? { audio: new SilentAudio(), clientMic: process.env.ASTRAL_CLIENT_MIC === "1" } : { clientMic: process.env.ASTRAL_CLIENT_MIC !== "0" }),
   resetShell: flag("reset-shell"),
   resume: flag("resume") ? (value("resume") && !value("resume")!.startsWith("--") ? value("resume")! : true) : false,
 });
 
-console.log(`\n  ✦ Astral${demo ? " (demo)" : ""}`);
+const astral = running.current();
 console.log(`    web     http://localhost:${astral.port}`);
 console.log(`    native  ws://localhost:${astral.port}   (astral --connect …)`);
 console.log(`    ui      ${astral.workspace.uiDir}`);
-console.log(`    convo   ${astral.conversation}\n`);
+console.log(`    project ${astral.projectDir}\n`);
 
-const shutdown = async () => { await astral.stop(); process.exit(0); };
+// A first message from the command line: `astral --say "show me the test results"`.
+if (value("say")) astral.send(value("say")!);
+
+const shutdown = async () => { await running.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);
 // Started by the native window: it holds our stdin open, so stdin closing
 // means the window is gone — however it went — and the server follows.

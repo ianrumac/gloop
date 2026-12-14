@@ -1,0 +1,43 @@
+// The conversation pane: the messages (or the welcome screen) and the composer.
+// Mounted full width by App.hypen, or inside a card on the board by Canvas.hypen.
+// State: @state.messages, @state.empty, @state.project, @state.suggestions [{ id, text }]
+// Actions: suggest(text); Message() renders each entry; Voice() and Composer() sit below.
+Column {
+  Column {
+    Column {
+      If(@state.empty) {
+        Column {
+          Icon(@resources.sparkle, size: 28)
+          Text("What are we working on?").fontSize(22).fontWeight(600).color(@state.theme.text)
+          Text("@{state.project.path}").fontSize(12).color(@state.theme.textMuted).fontFamily(@state.theme.mono)
+          Column {
+            ForEach(items: @state.suggestions, key: "id") {
+              Button {
+                Row {
+                  Text("@{item.text}").fontSize(13).color(@state.theme.textDim)
+                  Spacer()
+                  Icon(@resources.arrowRight, size: 14)
+                }.gap(12).alignItems("center").width("100%")
+              }
+                .onClick(@actions.suggest, text: @item.text)
+                .width("100%").padding(11).paddingLeft(14).paddingRight(12)
+                .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius)
+                .cursor("pointer").textAlign("left")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+            }
+          }.gap(8).marginTop(14).width("100%").maxWidth(420)
+        }.gap(10).alignItems("flex-start").paddingTop(72).paddingBottom(48).enter(fade)
+      }
+      ForEach(items: @state.messages, key: "id") {
+        Message()
+      }
+    }.gap(18).width("100%").maxWidth(780).alignSelf("center").padding(24)
+  }
+    .flex(1).overflow("auto").flexDirection("column-reverse").minHeight(0)
+
+  Column {
+    Voice()
+    Composer()
+  }.gap(8).width("100%").maxWidth(780).alignSelf("center").padding(24).paddingTop(0)
+}
+  .flex(1).minWidth(0).minHeight(0).alignSelf("stretch")

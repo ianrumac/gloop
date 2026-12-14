@@ -1,6 +1,6 @@
 // Voice: status while listening or speaking, and the settings panel with
 // the model dropdowns. State is @state.voice:
-//   open, recording ("" | "dictate" | "talk"), speaking, status, speak,
+//   open, speaking, status, speak, mode, typing, dictating, phase, phaseLabel,
 //   selectors [{ id, label, value, open }]   one dropdown each
 //   options   [{ id, name, detail, selected }] choices of the open dropdown
 //   query                                     filter typed into it
@@ -15,12 +15,12 @@ Column {
         .padding(2).paddingLeft(8).paddingRight(8).backgroundColor("transparent")
         .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
     }
-  }.alignItems("center").paddingLeft(18).paddingRight(18)
+  }.alignItems("center").paddingLeft(4).paddingRight(4)
 
   If(@state.voice.open) {
     Column {
       Row {
-        Text("Voice").fontSize(13).fontWeight(600).color(@state.theme.text)
+        Text("Voice settings").fontSize(13).fontWeight(600).color(@state.theme.text)
         Spacer()
         Text("Read replies aloud").fontSize(12).color(@state.theme.textDim)
         Button { Text("@{state.voice.speak ? 'On' : 'Off'}").fontSize(12).fontWeight(600).color("@{state.voice.speak ? state.theme.accentText : state.theme.textDim}") }
@@ -75,8 +75,8 @@ Column {
         }.gap(5)
       }.gridColumns(2).gap(12)
     }
-      .gap(12).padding(14).marginLeft(18).marginRight(18)
+      .gap(12).padding(14)
       .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}")
       .borderRadius(@state.theme.radius).maxHeight("60vh").overflow("auto")
   }
-}.gap(8)
+}.gap(6)

@@ -2,27 +2,92 @@
 
 A canvas for the agent instead of a CLI.
 
-Astral starts as a chat box. The chat is a [Hypen](https://github.com/hypen-lang/hypen)
-app, and the agent on the other end (a [gloop-loop](../gloop-loop) `AgentLoop`) can
-change it: ask *"show me a tree of all the experiments we are running"* and a
-Hypen component is written, cached, and mounted inline in the conversation —
-not an artifact in a side frame, but a live part of the same UI, with its own
-data and buttons that talk back to the agent.
+Astral looks like a modern agent harness — projects and threads in a sidebar,
+a conversation, a composer — but the whole interface is a
+[Hypen](https://github.com/hypen-lang/hypen) app that the agent on the other
+end can change. Ask *"show me a tree of all the experiments we are running"*
+and a Hypen component is written, cached, and dropped onto a board as a card —
+a live part of the same UI, with its own data and buttons that talk back to
+the agent. The agent can be Astral's own (gloop-loop), Claude Code or Codex.
 
 ```bash
 bun install
 cd packages/astral
 
-bun run demo                       # no API key: a canned agent that draws an experiment tree
-OPENROUTER_API_KEY=… bun start     # the real thing, in the current project
+bun run demo      # no key needed: a canned agent that draws an experiment tree
+bun start         # the real thing, in the current project; add a key in Settings
 ```
 
-![Astral with an experiment tree inline and pinned, after the agent restyled its own chat bubbles](docs/demo.png)
+![Astral: threads in the sidebar, and a board with the chat and an app as cards](docs/demo.png)
 
-Then open `http://localhost:4321`. `astral --help` lists the flags
-(`--dir`, `--port`, `--model`, `--resume`, `--reset-shell`). In the demo, try
-*"show me a tree of all the experiments we are running"*, then *"make my chat
-bubbles green"*.
+Then open `http://localhost:4321`, or build the native window (below).
+`astral --help` lists the flags (`--dir`, `--port`, `--model`, `--resume`,
+`--reset-shell`).
+
+## Settings
+
+The gear at the bottom of the sidebar (`Cmd/Ctrl+,`) opens settings, kept in
+`~/.astral/settings.json` (readable only by you):
+
+- **Agent** — which engine new threads run on (see Engines). A thread that has
+  not started can be moved to another engine from the composer.
+- **OpenRouter key** — for the Gloop engine, the render agent and voice.
+  Astral starts without one and opens on this screen. The key is never sent to
+  a window; the interface is told only that one is set and its last four
+  characters. `OPENROUTER_API_KEY` in the environment is used when none is saved.
+- **Models** — one per engine. Claude Code and Codex can each run on their own
+  login, or "via OpenRouter" with the key above.
+- **Import**, **Appearance** (theme) and **Voice models**.
+
+![The settings screen in the native window](docs/voice.png)
+
+## Engines
+
+A thread runs on one of three agents, behind one interface (`src/engine.ts`):
+
+| Engine | What runs | Draws apps | Needs |
+| --- | --- | --- | --- |
+| Gloop | gloop-loop's `AgentLoop` in code mode | yes (`ui.*` SDK) | OpenRouter key |
+| Claude Code | the Claude Agent SDK | yes (the same tools, as in-process MCP tools) | your Claude login or key, or OpenRouter |
+| Codex | the Codex SDK | yes (the same tools, served to it over MCP) | your Codex login or key, or OpenRouter |
+
+The two SDKs are optional dependencies (each ships a large native binary) and
+are loaded the first time a thread uses them. Codex takes tools only from MCP
+servers, so Astral runs one on loopback (`src/mcp.ts`) and gives each Codex
+thread its own endpoint, pre-approved since nobody can answer an approval
+prompt in that mode. All three run tools without asking, as the gloop engine
+does.
+
+## Import
+
+Claude Code and Codex sessions of the open project are brought in as threads
+on start (and with "Import now"): Claude Code from
+`~/.claude/projects/<project>/`, Codex from `~/.codex/sessions/`. A thread
+shows the session's prompts, replies and tool runs, carries the tool's own
+session id, and continues that very session on the matching engine when you
+send a message. A session is imported once; later changes made to it outside
+Astral are not pulled in. Projects Claude Code has been used in are offered in
+the project switcher.
+
+## Projects and threads
+
+- A **project** is a directory. Its threads, cached apps, shell and theme all
+  live in its `.astral/` folder. The project button in the sidebar lists the
+  ones opened before and takes a path to open another; switching restarts
+  Astral on that directory and every window follows.
+- A **thread** is one conversation with its own agent and history, in
+  `.astral/conversations/<id>/`. Threads keep running when another is on
+  screen. `Cmd/Ctrl+N` starts one.
+- **The board** is a pinboard. An app opens on it as a card; once one is open
+  the chat is a card there too, and everything is arranged by dragging cards
+  by their headers (positions are kept per thread). `Hide chat` removes the
+  chat card and leaves a composer under the board; the sidebar hides too. Apps
+  are not part of the chat unless the agent places one inline on purpose
+  (`ui.show(name, "inline")`).
+- In the conversation, a run of tool calls is one collapsed line
+  ("3 steps") that expands to the calls; replies render markdown as
+  paragraphs, headings, lists and code; a question the agent asks is answered
+  by your next message.
 
 ## How it works
 
@@ -66,16 +131,13 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 - **Apps talk back.** `@actions.emit(event: …)` arrives at the main agent as a
   `[ui event] {…}` message; `@actions.set(path: "data.<Name>.x", value: …)` is
   local state with no round trip.
-- **Conversations.** Each run is a conversation in
-  `.astral/conversations/<id>/` (the agent's event log and the transcript,
-  including which apps were shown). `astral --resume` continues the latest.
-- **One conversation, many surfaces.** State is canonical in the Astral
+- **One state, many surfaces.** State is canonical in the Astral
   process and mirrored into every connected Hypen session, so two windows show
   the same thing and a UI reload loses nothing.
 
 | File | What it is |
 | --- | --- |
-| `ui/{App,Message,Composer,Voice}.hypen` | the stock shell, copied into a project on first run |
+| `ui/{App,Sidebar,Chat,Message,Composer,Canvas,Voice,Settings}.hypen` | the stock shell, copied into a project on first run |
 | `src/astral.ts` | wiring: agents ⇄ store ⇄ Hypen `RemoteServer`, conversations |
 | `src/renderer.ts` | the render agent |
 | `src/tools.ts` | the `ui.*` SDK: `render`, `setData`, `show`, `list`, `setTheme`, `reshape`, `revertShell`, `resetShell` |
@@ -84,6 +146,14 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 | `src/voice.ts` | dictation, talk, read-aloud, and the model dropdowns |
 | `src/voice-api.ts` | OpenRouter speech-to-text, text-to-speech, speech-to-speech and catalogue |
 | `src/audio.ts` | microphone and speaker through system commands |
+| `src/thread.ts` | threads: one engine, session and transcript each |
+| `src/engine.ts` | the gloop, Claude Code and Codex engines |
+| `src/mcp.ts` | the canvas tools served over MCP, for Codex |
+| `src/settings.ts` | the user's settings and key |
+| `src/import.ts` | reading Claude Code and Codex session files |
+| `src/messages.ts` | the message model: markdown blocks, tool-step runs |
+| `src/projects.ts` | the list of opened projects |
+| `src/icons.ts` | the shell's icon set |
 | `src/store.ts` | canonical state and session mirroring |
 | `src/workspace.ts` | the `.astral/ui` directory, app cache, shell parts, validation |
 | `src/seed.ts` | the stock shell embedded as text, so a compiled server carries it |
@@ -94,23 +164,26 @@ main agent (code mode) ──events──▶ Store ──mirrors──▶ Hypen 
 
 Speech models come from OpenRouter.
 
-- **Dictate** (`Cmd/Ctrl+D` in the native window, or the button): record,
-  transcribe, and the text lands in the composer. Press again to finish.
-- **Talk** (`Cmd/Ctrl+Shift+D`, or the button): a spoken turn. Two modes:
-  - *Agent, spoken* — speech to text → the agent, with all its tools and apps
-    → its reply read aloud. This is the default.
-  - *Speech-to-speech model* — the audio goes straight to an audio-in /
-    audio-out model (`openai/gpt-audio`, `gpt-audio-mini`) and its audio is
-    played back. More natural, but it is a separate model: it does not see the
-    conversation and cannot use tools or draw apps.
-- **Read replies aloud** speaks every reply; `Esc` stops speech.
-- The **▴** button opens the voice panel: dropdowns (with a filter) for the
-  speech-to-text model, the text-to-speech model and voice, the talk mode,
-  and the speech-to-speech model and voice. The lists are fetched live from
+- **Dictate** (`Cmd/Ctrl+D`, or the button in the composer): the microphone
+  as a keyboard. Record, press again, and the text lands in the composer for
+  you to edit and send.
+- **Voice mode** (`Cmd/Ctrl+Shift+D`, or the button): a spoken conversation.
+  Your audio goes to a model that hears audio directly — there is no
+  transcription step — and its answer is spoken; then it listens again. That
+  model is not the agent: it has one tool, `ask_agent`, which hands a request
+  to the thread's agent, and it then tells you the gist. Small talk it answers
+  itself. The default pair is inexpensive: `google/gemini-2.5-flash-lite`
+  listening and `hexgrad/kokoro-82m` speaking. Any audio-hearing model with
+  tool calls can be chosen (listed cheapest first); one that also answers in
+  audio (`openai/gpt-audio-mini`, `gpt-audio`) is played directly.
+- **Read replies aloud** speaks replies to typed messages with a text-to-speech
+  model; `Esc` stops speech.
+- The sliders button at the bottom of the sidebar opens the voice settings: dropdowns (with a filter) for the
+  voice-mode model, the voice model and voice, and the dictation model. The
+  lists are fetched live from
   OpenRouter's catalogue, with a built-in shortlist offline. Choices are kept
   per project in `.astral/voice.json`.
 
-![The voice panel in the native window with a model dropdown open](docs/voice.png)
 
 The **microphone** is the window's own. The native app records through
 Hypen's `mic.record` (built into the binary, no extra tools) and streams the
@@ -126,11 +199,13 @@ on the server's machine: `rec` (sox), `pw-record`, `parecord`, `arecord` or
 **Playback** is a command-line player on the server's machine: `afplay`
 (built into macOS), `ffplay`, `mpv`, `play` and others, or `ASTRAL_PLAY_CMD`.
 
-Untested against real hardware and real speech models: the request and
-response shapes follow OpenRouter's documentation and are covered by tests
-with a fake transport, and the UI flows run in demo mode, but no audio has
-been recorded, transcribed or played end to end. The speech-to-speech reply
-is assumed to be 24 kHz PCM, which OpenRouter does not document.
+Checked against real models through OpenRouter, with synthesized speech
+standing in for a microphone, on both routes (Gemini + Kokoro, and GPT Audio
+mini): dictation transcribes correctly; a turn the voice model answers itself
+takes about two seconds; a turn handed to the agent took 8–40 seconds, most of
+it the agent; follow-up questions used the earlier turns. The spoken summary
+of the agent's answer is a paraphrase and can be loose. Not yet exercised: a
+physical microphone and speaker, and the end-of-speech detection.
 
 ## Native app
 
@@ -145,7 +220,7 @@ cargo build --release
 ./target/release/astral --demo          # same flags as the server, plus --connect <ws url>
 ```
 
-![The native Astral window with the experiment tree pinned to the stage](docs/native.png)
+![The native Astral window: no system chrome, the chat and an app as cards on the board](docs/native.png)
 
 The window finds its server in this order: an `astral-server` executable next
 to it, `ASTRAL_SERVER`, then this checkout's `bin/astral.ts` run with `bun`.
@@ -159,7 +234,13 @@ Both files can then be copied anywhere together. The window is only a
 renderer: the interface is still `.hypen` source parsed at runtime, so it
 changes without rebuilding either binary.
 
-Checked under Xvfb with software Vulkan: typing and Enter to send, apps
+The window has no system title bar or buttons on any platform: the top bar
+is the drag region and carries Astral's own minimise / maximise / close
+buttons. On Linux this was checked under a window manager (dragging by the
+top bar moves the window; the buttons work; closing stops the server). The
+macOS side — hiding the system buttons while keeping the rounded, resizable
+window — is written but has never been compiled or run, since there is no Mac
+here. Also checked on Linux under Xvfb with software Vulkan: typing and Enter to send, apps
 mounting after a live reload, clicks inside apps, pin to stage, `ui.reshape`
 and `ui.setTheme`. Known gaps:
 
@@ -176,8 +257,8 @@ and `ui.setTheme`. Known gaps:
 - **Free-form drawing.** Hypen has layout, controls and charts (`Path` takes
   SVG path data in chart units), but no general canvas primitive, so a
   node-link graph with edges has to be built from chart marks today.
-- **A real model.** Everything here has been exercised with the demo provider
-  only; how well a model writes Hypen from the one-page reference is untested.
+- **Audio hardware.** Real models have driven the agent, the render agent and
+  voice; a physical microphone and speaker have not been exercised.
 - **Render agent visibility.** Its work shows only as a status line; its own
   event log is not kept or linked to the main conversation's.
 - **Permissions.** Tool calls are auto-approved and there is no confirm

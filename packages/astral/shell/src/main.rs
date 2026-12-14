@@ -68,20 +68,27 @@ fn main() -> ExitCode {
     // binary, so the window looks the same on every machine.
     DesktopApp::new()
         .title("Astral")
-        .size(1180, 780)
+        // No system title bar or buttons, on any platform: the interface
+        // draws its own (the top bar is the drag region, with close /
+        // minimise / maximise buttons), told to by ASTRAL_CHROMELESS below.
+        .chromeless(true)
+        .size(1280, 820)
         .font(include_bytes!("../fonts/Geist-Regular.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-Medium.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-SemiBold.ttf").as_slice())
         .font(include_bytes!("../fonts/Geist-Bold.ttf").as_slice())
         .default_font("Geist")
-        // Cmd/Ctrl+D dictates into the composer, Cmd/Ctrl+Shift+D talks
-        // (a spoken turn). Both toggle: press again to finish.
+        // Cmd/Ctrl+D dictates into the composer (press again to finish);
+        // Cmd/Ctrl+Shift+D enters or leaves voice mode; Cmd/Ctrl+N starts
+        // a new thread.
         .shortcut(Shortcut::cmd("d"), "dictate", None)
         .shortcut(
             Shortcut { key: "d".into(), cmd_or_ctrl: true, shift: true, alt: false },
-            "talk",
+            "voiceMode",
             None,
         )
+        .shortcut(Shortcut::cmd("n"), "newThread", None)
+        .shortcut(Shortcut::cmd(","), "settings", None)
         .shortcut(Shortcut::plain("Escape"), "voiceStop", None)
         .connect_with(url, "App", RemoteOptions::default().device(Some(microphone())))
         .run();
@@ -135,6 +142,8 @@ fn start_server(args: &[String]) -> Result<(String, Server), String> {
     // `Child` for as long as this process does, so the server also stops if
     // the window is killed and `Server::drop` never runs.
     command.env("ASTRAL_EXIT_WITH_PARENT", "1").stdin(Stdio::piped());
+    // Tell the interface it owns the window chrome: it shows its own buttons.
+    command.env("ASTRAL_CHROMELESS", "1");
 
     let child = command
         .spawn()

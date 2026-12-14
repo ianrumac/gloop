@@ -7,6 +7,7 @@
 
 import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
+import { APP_CARD, CHAT_CARD, type TranscriptData } from "./thread.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
@@ -14,6 +15,8 @@ import { checkAppName, isShellPart, sampleOf, shapeOf, SHELL_PARTS, type Workspa
 
 export interface CanvasHost {
   store: Store;
+  /** The thread these tools draw into — the one whose agent calls them. */
+  transcript: TranscriptData & { mutate(fn: (d: TranscriptData) => void): void; push(kind: "app" | "ref", text: string, app: string): unknown };
   workspace: Workspace;
   renderer: Renderer;
   /** Persist the theme for the project. */
@@ -22,7 +25,7 @@ export interface CanvasHost {
   reload(): Promise<void>;
 }
 
-type Placement = "inline" | "stage";
+type Placement = "inline" | "canvas";
 
 function parseData(raw: string | undefined): { data: unknown } | { error: string } {
   if (raw === undefined || raw.trim() === "") return { data: {} };
@@ -33,19 +36,58 @@ function parseData(raw: string | undefined): { data: unknown } | { error: string
   }
 }
 
-/** Put an app on screen. */
-export function showApp(store: Store, name: string, placement: Placement): void {
+type Surface = CanvasHost["transcript"];
+
+/**
+ * Put an app on screen for a thread.  "canvas" opens it as a card on the
+ * board (and leaves a one-line pointer in the conversation the first time),
+ * or brings its card to the front; "inline" embeds it in the conversation.
+ */
+export function showApp(thread: Surface, name: string, placement: Placement, announce = true): void {
   if (placement === "inline") {
-    store.push("app", "", name);
-  } else {
-    store.mutate((s) => {
-      if (!s.pinned.some((p) => p.app === name)) s.pinned.push({ id: `pin-${name}`, app: name });
-    });
+    thread.push("app", "", name);
+    return;
   }
+  const isOpen = thread.pinned.some((p) => p.app === name);
+  thread.mutate((d) => {
+    const open = d.pinned.find((p) => p.app === name);
+    if (open) {
+      // Already there: on top (last is drawn last).
+      d.pinned = [...d.pinned.filter((p) => p !== open), open];
+      return;
+    }
+    // A free spot: to the right of the chat card, stepping down and across.
+    const n = d.pinned.length;
+    d.pinned.push({
+      id: `card-${name}`, app: name, w: APP_CARD.w,
+      x: CHAT_CARD.x + CHAT_CARD.w + APP_CARD.gap + (n % 6) * APP_CARD.step,
+      y: CHAT_CARD.y + (n % 6) * APP_CARD.step,
+    });
+  });
+  if (announce && !isOpen) thread.push("ref", "", name);
 }
 
-function isVisible(store: Store, name: string): boolean {
-  return store.state.messages.some((m) => m.app === name) || store.state.pinned.some((p) => p.app === name);
+export function closeApp(thread: Surface, name: string): void {
+  thread.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
+}
+
+/** A card was dropped somewhere on the board. */
+export function moveCard(thread: Surface, id: string, x: number, y: number): void {
+  const at = { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
+  thread.mutate((d) => {
+    if (id === "chat") {
+      d.chatAt = at;
+      return;
+    }
+    const card = d.pinned.find((p) => p.id === id);
+    if (!card) return;
+    Object.assign(card, at);
+    d.pinned = [...d.pinned.filter((p) => p !== card), card];
+  });
+}
+
+function isVisible(thread: Surface, name: string): boolean {
+  return thread.messages.some((m) => m.kind === "app" && m.app === name) || thread.pinned.some((p) => p.app === name);
 }
 
 /** Bring the launcher, and data for apps not yet loaded, in line with the cache on disk. */
@@ -54,19 +96,18 @@ export function syncApps(host: Pick<CanvasHost, "store" | "workspace">): void {
   host.store.mutate((s) => {
     s.apps = apps.map((a) => ({ id: a.name, name: a.name, description: a.description }));
     for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = structuredClone(a.data);
-    s.pinned = s.pinned.filter((p) => apps.some((a) => a.name === p.app));
   });
 }
 
 export function canvasTools(host: CanvasHost): ToolDefinition[] {
-  const { store, workspace, renderer } = host;
+  const { store, workspace, renderer, transcript } = host;
 
   return [
     {
       name: "RenderApp",
       sdk: "ui.render",
       description:
-        "Build an app from a brief and show it inline in the conversation. A render agent writes the UI; you supply what to show and the data. " +
+        "Build an app from a brief and open it as a card on the board beside the conversation. A render agent writes the UI; you supply what to show and the data. " +
         "The app is saved in the project's cache under `name`; calling again with the same name changes it.",
       arguments: [
         { name: "name", description: "PascalCase name, e.g. ExperimentTree" },
@@ -108,8 +149,9 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         store.mutate((s) => { s.data[name] = structuredClone(data); });
         syncApps(host);
         await host.reload();
-        // An app already on screen changes in place; a new one is mounted.
-        if (!isVisible(store, name)) showApp(store, name, "inline");
+        // An app already on screen changes in place; a new one opens in the canvas.
+        if (!isVisible(transcript, name)) showApp(transcript, name, "canvas");
+        else if (transcript.pinned.some((p) => p.app === name)) showApp(transcript, name, "canvas");
         ctx?.setData?.({ name, shape, summary: result.summary });
         return `${existing ? "Updated" : "Built"} ${name} and showed it. ${result.summary}\nData shape: ${shape}`;
       },
@@ -136,15 +178,15 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
     {
       name: "ShowApp",
       sdk: "ui.show",
-      description: 'Show a cached app again: "inline" in the conversation (default) or on the "stage" beside it.',
+      description: 'Show a cached app again: in the "canvas" beside the conversation (default), or "inline" inside the conversation when it belongs in the flow of the answer.',
       arguments: [
         { name: "name", description: "App name" },
-        { name: "placement", description: '"inline" or "stage"', optional: true },
+        { name: "placement", description: '"canvas" or "inline"', optional: true },
       ],
       execute: async (args) => {
         const name = (args.name ?? "").trim();
         if (!workspace.read(name)) return `Error: no app named "${name}". ui.list() shows what exists.`;
-        showApp(store, name, args.placement === "stage" ? "stage" : "inline");
+        showApp(transcript, name, args.placement === "inline" ? "inline" : "canvas");
         return `Showing ${name}.`;
       },
     },
@@ -161,7 +203,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
           description: a.description,
           brief: a.brief ?? "",
           shape: shapeOf(store.state.data[a.name] ?? a.data),
-          visible: isVisible(store, a.name),
+          visible: isVisible(transcript, a.name),
         }));
         ctx?.setData?.(apps);
         if (apps.length === 0) return "No apps cached yet.";
@@ -209,7 +251,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
       sdk: "ui.reshape",
       description:
         `Change the chat interface itself. part is one of ${SHELL_PARTS.map((p) => `"${p}"`).join(", ")}: ` +
-        '"Message" is how each message looks, "Composer" the input row, "Voice" the voice status and settings panel, "App" the layout of the whole window.',
+        '"Message" is how each message looks, "Composer" the input card, "Sidebar" the project and thread list, "Chat" the conversation pane, "Canvas" the app tabs, "Voice" the voice panel, "App" the layout of the whole window.',
       arguments: [
         { name: "part", description: SHELL_PARTS.join(" | ") },
         { name: "brief", description: "What should change" },

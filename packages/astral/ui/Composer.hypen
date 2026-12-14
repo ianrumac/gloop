@@ -1,31 +1,90 @@
-// Where the user types. Must keep the input bound to @state.input and a way
-// to fire @actions.send, or the user cannot talk to the agent.
-// Voice: @actions.dictate (speech into the input), @actions.talk (spoken turn),
-// @actions.voicePanel (settings); @state.voice.recording is "", "dictate" or "talk".
-Row {
-  Input(placeholder: "Ask, or ask for a view…")
-    .bind(@state.input)
-    .onKey(@actions.send)
-    .flex(1).padding(12).fontSize(14).color(@state.theme.text)
-    .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).outline("none")
-  Button { Text("@{state.voice.recording == 'dictate' ? 'Done' : 'Dictate'}").fontSize(13).color("@{state.voice.recording == 'dictate' ? state.theme.accentText : state.theme.textDim}") }
-    .onClick(@actions.dictate)
-    .padding(12).backgroundColor("@{state.voice.recording == 'dictate' ? state.theme.accentFill : state.theme.panel}")
-    .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
-  Button { Text("@{state.voice.recording == 'talk' ? 'Send' : 'Talk'}").fontSize(13).color("@{state.voice.recording == 'talk' ? state.theme.accentText : state.theme.textDim}") }
-    .onClick(@actions.talk)
-    .padding(12).backgroundColor("@{state.voice.recording == 'talk' ? state.theme.accentFill : state.theme.panel}")
-    .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
-  Button { Text("@{state.voice.open ? '▾' : '▴'}").fontSize(11).color(@state.theme.textDim) }
-    .onClick(@actions.voicePanel)
-    .padding(12).paddingLeft(10).paddingRight(10).backgroundColor(@state.theme.panel)
-    .border("1px solid @{state.theme.border}").borderRadius(@state.theme.radius).cursor("pointer")
-  If(@state.busy) {
-    Button { Text("Stop").color(@state.theme.danger).fontSize(13) }
-      .onClick(@actions.stop)
-      .padding(12).backgroundColor(@state.theme.panel).border("1px solid @{state.theme.danger}").borderRadius(@state.theme.radius).cursor("pointer")
+// Where the user talks to the agent. Two faces:
+//   typing      the input card. Keep the input bound to @state.input and a way to
+//               fire @actions.send, or the user cannot talk to the agent.
+//   voice mode  (@state.voice.mode) a bar with one big button — @actions.voiceTap —
+//               showing @state.voice.phaseLabel; @actions.voiceMode leaves it.
+// Buttons: @actions.dictate (speech into the input; @state.voice.dictating),
+//          @actions.voiceMode, @actions.voicePanel (settings), @actions.stop while @state.busy.
+Column {
+  If(@state.voice.typing) {
+    Column {
+      Input(placeholder: "Ask anything, or ask for a view")
+        .bind(@state.input)
+        .onKey(@actions.send)
+        .width("100%").padding(14).paddingBottom(6).fontSize(14).color(@state.theme.text)
+        .backgroundColor("transparent").border("none").outline("none")
+      Row {
+        Button {
+          Row {
+            Icon(@resources.mic, size: 15)
+            Text("@{state.voice.dictating ? 'Listening — click when done' : 'Dictate'}").fontSize(12)
+              .color("@{state.voice.dictating ? state.theme.accent : state.theme.textDim}")
+          }.gap(6).alignItems("center")
+        }
+          .onClick(@actions.dictate)
+          .padding(6).paddingLeft(9).paddingRight(10)
+          .backgroundColor("@{state.voice.dictating ? state.theme.accentSoft : 'transparent'}")
+          .border("1px solid @{state.voice.dictating ? state.theme.accentBorder : state.theme.border}")
+          .borderRadius(999).cursor("pointer")
+        Button {
+          Row {
+            Icon(@resources.wave, size: 15)
+            Text("Voice mode").fontSize(12).color(@state.theme.textDim)
+          }.gap(6).alignItems("center")
+        }
+          .onClick(@actions.voiceMode)
+          .padding(6).paddingLeft(9).paddingRight(10)
+          .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+        Spacer()
+        // Which agent answers. A thread that has not started yet can be moved to another by clicking.
+        Button { Text("@{state.engine.label}").fontSize(12).color(@state.theme.textMuted) }
+          .onClick(@actions.cycleEngine)
+          .padding(6).paddingLeft(9).paddingRight(9).border("none").borderRadius(999).cursor("pointer")
+          .opacity("@{state.engine.locked ? 0.6 : 1}")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+        If(@state.busy) {
+          Button {
+            Row { Icon(@resources.stop, size: 13) Text("Stop").fontSize(12).color(@state.theme.textDim) }.gap(6).alignItems("center")
+          }
+            .onClick(@actions.stop)
+            .padding(6).paddingLeft(10).paddingRight(12)
+            .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120).enter(fade)
+        }
+        Button { Text("↑").fontSize(16).fontWeight(600).color(@state.theme.accentText) }
+          .onClick(@actions.send)
+          .width(32).height(32).padding(0).display("flex").alignItems("center").justifyContent("center")
+          .backgroundColor(@state.theme.accentFill)
+          .border("none").borderRadius(999).cursor("pointer")
+          .opacity({default: 1, hover: 0.86, active: 0.72}).transition(120)
+      }.gap(8).alignItems("center").padding(10).paddingTop(4)
+    }
+      .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(16)
+      .boxShadow({default: "0 8px 24px rgba(0,0,0,0.12)", hover: "0 0 0 1px rgba(128,128,128,0.4), 0 8px 24px rgba(0,0,0,0.16)"}).transition(150)
   }
-  Button { Text("Send").color(@state.theme.accentText).fontSize(13).fontWeight(600) }
-    .onClick(@actions.send)
-    .padding(12).paddingLeft(18).paddingRight(18).backgroundColor(@state.theme.accentFill).border("none").borderRadius(@state.theme.radius).cursor("pointer")
-}.gap(8).padding(18)
+
+  If(@state.voice.mode) {
+    Row {
+      Button { Icon(@resources.wave, size: 22) }
+        .onClick(@actions.voiceTap)
+        .width(52).height(52).padding(0).display("flex").alignItems("center").justifyContent("center")
+        .backgroundColor("@{state.voice.phase == 'listening' ? state.theme.accentSoft : state.theme.bg}")
+        .border("1px solid @{state.voice.phase == 'listening' ? state.theme.accent : state.theme.border}")
+        .borderRadius(999).cursor("pointer")
+      Column {
+        Text("@{state.voice.phaseLabel}").fontSize(15).fontWeight(600).color(@state.theme.text)
+        Text("@{state.voice.modeHint}").fontSize(12).color(@state.theme.textMuted)
+      }.gap(3)
+      Spacer()
+      Button { Text("End voice mode").fontSize(12).color(@state.theme.textDim) }
+        .onClick(@actions.voiceMode)
+        .padding(8).paddingLeft(14).paddingRight(14)
+        .border("1px solid @{state.theme.border}").borderRadius(999).cursor("pointer")
+        .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+    }
+      .gap(14).alignItems("center").padding(14).paddingLeft(16).paddingRight(16)
+      .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.accentBorder}").borderRadius(16)
+      .enter(fade, slide, from: bottom)
+  }
+}
