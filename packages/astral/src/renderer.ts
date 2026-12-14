@@ -62,7 +62,7 @@ export class Renderer {
           void agent.interrupt();
           return `Error: ${problem}\nNo attempts left.`;
         }
-        this.options.onStatus?.(`fixing (attempt ${attempts + 1})…`);
+        this.options.onStatus?.(`Fixing the drawing (attempt ${attempts + 1})`);
         return `Error: ${problem}\nFix the source and call Save again.`;
       },
     };

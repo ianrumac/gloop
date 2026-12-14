@@ -11,7 +11,7 @@ import { SettingsStore } from "../src/settings.js";
 import { claudeProjectDir } from "../src/import.js";
 import { mkdirSync, statSync } from "node:fs";
 import { toBlocks } from "../src/messages.js";
-import { checkAppName } from "../src/workspace.js";
+import { checkAppName, SHELL_PARTS, Workspace } from "../src/workspace.js";
 
 let astral: Astral | null = null;
 let dirs: string[] = [];
@@ -171,9 +171,12 @@ describe("canvas", () => {
 
     await say(a, "show experiments");
     expect(a.store.state.view).toMatchObject({ canvas: true, chatWide: false, canvasEmpty: false });
-    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([["chat", "chat"], ["card-ExperimentTree", "app"]]);
+    // Each card is followed by the corner handle that resizes it.
+    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([
+      ["chat", "chat"], ["size:chat", "grip"], ["card-ExperimentTree", "app"], ["size:card-ExperimentTree", "grip"],
+    ]);
     expect(kinds(a)).not.toContain("app"); // nothing embedded in the conversation
-    const [chat, app] = a.store.state.cards;
+    const [chat, , app] = a.store.state.cards;
     expect(app!.x).toBeGreaterThan(chat!.x + chat!.w); // placed beside the chat, not on it
 
     // Dropping a card moves it, for good.
@@ -184,9 +187,20 @@ describe("canvas", () => {
     const saved = JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"));
     expect(saved.pinned[0]).toMatchObject({ app: "ExperimentTree", x: 700, y: 310 });
 
+    // Dropping a card's width handle resizes the card (down to a minimum) and keeps it where it is.
+    const grip = a.store.state.cards.find((c) => c.id === "size:card-ExperimentTree")!;
+    act("cardMoved", { item: "size:card-ExperimentTree", x: grip.x + 200, y: grip.y + 150 });
+    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ x: 700, y: 310, w: app!.w + 200 });
+    expect(a.store.state.cards.find((c) => c.id === "size:card-ExperimentTree")!.x).toBe(grip.x + 200);
+    act("cardMoved", { item: "size:chat", x: 0, y: 0 });
+    expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, y: 60, w: 280 });
+    expect(JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"))).toMatchObject({
+      pinned: [{ w: app!.w + 200 }], chatAt: { w: 280 },
+    });
+
     act("toggleChat");
     expect(a.store.state.view).toMatchObject({ chat: false, chatHidden: true, canvas: true });
-    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app"]);
+    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app", "grip"]);
     await say(a, "hello"); // still usable with the chat hidden
     expect(a.store.state.messages.at(-1)!.kind).toBe("assistant");
 
@@ -460,6 +474,37 @@ describe("settings, engines and import", () => {
     act(a, "toggleImport", { source: "codex" });
     act(a, "importNow");
     expect(a.store.state.settings.imported).toBe("1 Claude Code and 0 Codex session for this project.");
+  });
+});
+
+describe("shell upgrades", () => {
+  const seed = (text: string) => Object.fromEntries(SHELL_PARTS.map((p) => [p, `${text} ${p}\n`])) as Record<(typeof SHELL_PARTS)[number], string>;
+  const read = (dir: string, part: string) => readFileSync(join(dir, ".astral", "ui", `${part}.hypen`), "utf8");
+
+  test("an untouched shell part follows the package; a reshaped one is kept", () => {
+    const dir = tmp();
+    const first = new Workspace(dir, seed("// v1"));
+    first.init();
+    first.saveShell("Message", "// mine");
+    new Workspace(dir, seed("// v2")).init();
+    expect(read(dir, "Chat")).toBe("// v2 Chat\n");
+    expect(read(dir, "Message")).toBe("// mine\n");
+    // Reverting brings back the old seed, which then counts as untouched again.
+    const third = new Workspace(dir, seed("// v3"));
+    third.revertShell("Message");
+    third.init();
+    expect(read(dir, "Message")).toBe("// v3 Message\n");
+  });
+
+  test("a workspace from before the record updates what was never reshaped", () => {
+    const dir = tmp();
+    const first = new Workspace(dir, seed("// v1"));
+    first.init();
+    first.saveShell("Composer", "// mine");
+    rmSync(join(dir, ".astral", "shell.json"));
+    new Workspace(dir, seed("// v2")).init();
+    expect(read(dir, "App")).toBe("// v2 App\n");
+    expect(read(dir, "Composer")).toBe("// mine\n");
   });
 });
 

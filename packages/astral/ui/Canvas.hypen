@@ -1,14 +1,16 @@
 // The board: a pinboard of cards. Apps open as cards; once one is open the
 // chat is a card too, so everything can be arranged freely. Drag a card by
 // its header; the last card touched is on top.
-// State: @state.view.cards [{ id, kind: "chat" | "app", app, x, y, w }] in drawing order,
+// State: @state.cards [{ id, kind: "chat" | "app" | "grip", card, app, x, y, w }] in drawing order —
+//        each card is followed by its "grip", the handle in its header that sets its width,
 //        @state.view.canvasEmpty, @state.view.chatHidden, @state.apps [{ id, name, description }]
-// Actions: cardMoved (fired by the pinboard with { item, x, y }), openApp(name) opens or
+// Actions: cardMoved (fired by the pinboard with { item, x, y }; a grip's drop resizes its card), openApp(name) opens or
 //          raises a card, closeApp(name), toggleChat.
 // AppHost() mounts the saved app named by the surrounding @item.app; Chat() is the conversation.
 Column {
   Column {
-    Stack {
+    // A plain positioned container, not a Stack: a Stack keeps its first child in flow.
+    Column {
       If(@state.view.canvasEmpty) {
         Column {
           Icon(@resources.app, size: 26)
@@ -31,56 +33,84 @@ Column {
         }.gap(8).alignItems("flex-start").padding(40)
       }
       ForEach(items: @state.cards, key: "id") {
+        // Every entry is a pin on the board: a card, or the corner handle that follows it.
         Column {
-          Row {
-            Icon(@resources.grip, size: 14)
-            Text("@{item.kind == 'chat' ? 'Chat' : item.app}").fontSize(12).fontWeight(600).color(@state.theme.textDim)
-            Spacer()
+          If(@item.card) {
+            Column {
+              Row {
+                Icon(@resources.grip, size: 14)
+                Text("@{item.kind == 'chat' ? 'Chat' : item.app}").fontSize(12).fontWeight(600).color(@state.theme.textDim)
+                Spacer()
+              }
+                .gap(8).alignItems("center").height(36).flexShrink(0).paddingLeft(12).paddingRight(40)
+                .borderBottom("1px solid @{state.theme.border}").cursor("grab")
+                // The header is the handle: it lights up under the pointer to show it can be grabbed.
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.12)", active: "rgba(128,128,128,0.2)"}).transition(120)
+                .draggable()
+              When(@item.kind) {
+                Case("chat") {
+                  Column { Chat() }.height(620)
+                }
+                Case("app") {
+                  // The card is as tall as the app needs — nothing is cut off or scrolled away.
+                  // Text the app leaves uncoloured takes the theme's.
+                  Column { AppHost() }.padding(16).color(@state.theme.text)
+                }
+              }
+              // The close button sits over the header rather than in it, so pressing it never starts a drag.
+              When(@item.kind) {
+                Case("chat") {
+                  Button { Icon(@resources.close, size: 12) }
+                    .onClick(@actions.toggleChat)
+                    .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
+                    .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+                }
+                Case("app") {
+                  Button { Icon(@resources.close, size: 12) }
+                    .onClick(@actions.closeApp, name: @item.app)
+                    .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
+                    .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+                }
+              }
+            }
+              .position("relative").width("100%").overflow("hidden")
+              .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
+              // A faint ring on hover says which card the pointer is over.
+              .boxShadow({default: "0 12px 32px rgba(0,0,0,0.22)", hover: "0 0 0 1px rgba(128,128,128,0.5), 0 14px 36px rgba(0,0,0,0.28)"}).transition(150)
           }
-            .gap(8).alignItems("center").height(36).paddingLeft(12).paddingRight(40)
-            .borderBottom("1px solid @{state.theme.border}").cursor("grab")
-            // The header is the handle: it lights up under the pointer to show it can be grabbed.
-            .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.12)", active: "rgba(128,128,128,0.2)"}).transition(120)
-            .draggable()
           When(@item.kind) {
-            Case("chat") {
-              Column { Chat() }.height(600)
-            }
-            Case("app") {
-              Column { AppHost() }.padding(16).maxHeight(640).overflow("auto")
-            }
-          }
-          // The close button sits over the header rather than in it, so pressing it never starts a drag.
-          When(@item.kind) {
-            Case("chat") {
-              Button { Icon(@resources.close, size: 12) }
-                .onClick(@actions.toggleChat)
-                .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
-                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
-            }
-            Case("app") {
-              Button { Icon(@resources.close, size: 12) }
-                .onClick(@actions.closeApp, name: @item.app)
-                .position("absolute").top(6).right(8).padding(6).border("none").borderRadius(6).cursor("pointer")
-                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+            Case("grip") {
+              // Width handle, in the card's header: drag it sideways and the card's edge follows on drop.
+              Column {
+                Icon(@resources.resize, size: 13)
+              }
+                .width(20).height(20).alignItems("center").justifyContent("center").borderRadius(6).cursor("ew-resize")
+                .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.3)", active: "rgba(128,128,128,0.45)"}).transition(120)
+                .draggable()
             }
           }
         }
-          // Placed with left / top rather than a translate: the native renderer clips
-          // the contents of a translated container at its untranslated position.
-          .position("absolute").width(@item.w).left(@item.x).top(@item.y)
-          .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
-          // A faint ring on hover says which card the pointer is over.
-          .boxShadow({default: "0 12px 32px rgba(0,0,0,0.22)", hover: "0 0 0 1px rgba(128,128,128,0.5), 0 14px 36px rgba(0,0,0,0.28)"}).transition(150)
+          // Placed with a translate: that is what the pinboard moves while dragging
+          // and what it waits for after a drop.
+          .position("absolute").left(0).top(0).width(@item.w).translateX(@item.x).translateY(@item.y)
       }
     }
       // The board is the window's own background: cards sit on it, nothing marks its edge.
       .width(2400).height(1600).position("relative").backgroundColor(@state.theme.bg)
-      .pinboard(x: "x", y: "y").bind(@state.cards).onPin(@actions.cardMoved)
+      // Bound to @state.pins, a scratch copy of the positions, not to @state.cards: the
+      // pinboard's own write lands there, and cardMoved then moves the real card, so the
+      // card's new place always reaches the screen as an ordinary state change.
+      .pinboard(x: "x", y: "y").bind(@state.pins).onPin(@actions.cardMoved)
   }.flex(1).minHeight(0).overflow("auto")
 
   If(@state.view.chatHidden) {
     Column {
+      If(@state.busy) {
+        Row {
+          Column {}.width(7).height(7).borderRadius(4).backgroundColor(@state.theme.textMuted)
+          Text("@{state.status}…").fontSize(13).color(@state.theme.textMuted)
+        }.gap(10).alignItems("center").animate(pulse)
+      }
       Voice()
       Composer()
     }.gap(8).width("100%").maxWidth(780).alignSelf("center").padding(24).paddingTop(8)

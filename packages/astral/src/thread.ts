@@ -19,7 +19,15 @@ export interface Pin { id: string; app: string; x: number; y: number; w: number 
 
 /** Where the chat card sits when it shares the board with apps. */
 export const CHAT_CARD = { x: 24, y: 24, w: 460 };
-export const APP_CARD = { w: 560, gap: 24, step: 36 };
+export const APP_CARD = { w: 620, gap: 24, step: 36 };
+/** The narrowest a card can be made. */
+export const CARD_MIN_W = 280;
+/**
+ * A card's width handle: a small pin of its own that sits in the card's
+ * header, `inset` px in from the right edge and `top` px down.
+ */
+export const GRIP = { size: 20, inset: 58, top: 8 };
+export type ChatAt = { x: number; y: number; w: number };
 
 /** The two lists a thread owns; the store's state has the same two fields. */
 export interface TranscriptData {
@@ -27,7 +35,7 @@ export interface TranscriptData {
   /** Apps open on the board; the last one is on top. */
   pinned: Pin[];
   /** Where the chat card sits on the board. */
-  chatAt: { x: number; y: number };
+  chatAt: ChatAt;
 }
 
 export interface ThreadMeta {
@@ -59,7 +67,7 @@ const NEW_TITLE = "New thread";
 export class Thread implements TranscriptData {
   messages: Message[] = [];
   pinned: Pin[] = [];
-  chatAt = { x: CHAT_CARD.x, y: CHAT_CARD.y };
+  chatAt: ChatAt = { ...CHAT_CARD };
   busy = false;
   status = "ready";
   title = NEW_TITLE;
@@ -112,7 +120,7 @@ export class Thread implements TranscriptData {
         id: p.id ?? `card-${p.app}`, app: p.app ?? "",
         x: p.x ?? CHAT_CARD.x + CHAT_CARD.w + APP_CARD.gap + i * APP_CARD.step, y: p.y ?? CHAT_CARD.y + i * APP_CARD.step, w: p.w ?? APP_CARD.w,
       }));
-      if (saved.chatAt) this.chatAt = saved.chatAt;
+      if (saved.chatAt) this.chatAt = { ...CHAT_CARD, ...saved.chatAt };
       this.title = saved.title ?? NEW_TITLE;
       if (saved.engine) this.engine = saved.engine;
       this.sessionId = saved.sessionId ?? "";

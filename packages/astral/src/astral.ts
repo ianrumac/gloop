@@ -22,14 +22,14 @@ import { Workspace } from "./workspace.js";
 import { SEED_SHELL } from "./seed.js";
 import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
-import { CHAT_CARD, Thread, Threads, type ThreadHost } from "./thread.js";
+import { GRIP, Thread, Threads, type ThreadHost } from "./thread.js";
 import { ClaudeEngine, CodexEngine, ENGINE_KINDS, ENGINE_LABELS, gloopEngine, type EngineKind } from "./engine.js";
 import { SettingsStore } from "./settings.js";
 import { claudeProjects, claudeSessions, codexSessions, type ImportedSession } from "./import.js";
 import { PRESETS } from "./theme.js";
 import { McpServer } from "./mcp.js";
 import { Projects } from "./projects.js";
-import { canvasTools, closeApp, moveCard, showApp, syncApps, type CanvasHost } from "./tools.js";
+import { canvasTools, closeApp, gripId, moveCard, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
 import { Voice, type VoiceSettings } from "./voice.js";
 import type { VoiceApi } from "./voice-api.js";
@@ -168,9 +168,15 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     const open = s.pinned.length > 0;
     // With apps open, the chat is one more card on the board; alone, it fills the window.
     const chatCard = panes.chat && open
-      ? [{ id: "chat", kind: "chat" as const, app: "", x: s.chatAt.x, y: s.chatAt.y, w: CHAT_CARD.w }]
+      ? [{ id: "chat", kind: "chat" as const, app: "", ...s.chatAt }]
       : [];
-    s.cards = [...chatCard, ...s.pinned.map((p) => ({ ...p, kind: "app" as const }))];
+    // Each card is followed by its width handle: a small pin of its own that
+    // the user drags sideways to resize the card (the pinboard only knows how to move).
+    s.cards = [...chatCard, ...s.pinned.map((p) => ({ ...p, kind: "app" as const }))].flatMap((card) => [
+      { ...card, card: true },
+      { id: gripId(card.id), kind: "grip" as const, app: "", card: false, x: card.x + card.w - GRIP.inset, y: card.y + GRIP.top, w: GRIP.size },
+    ]);
+    s.pins = s.cards.map((c) => ({ id: c.id, x: c.x, y: c.y }));
     s.view = {
       chat: panes.chat, chatHidden: !panes.chat,
       sidebar: panes.sidebar, sidebarHidden: !panes.sidebar,

@@ -19,6 +19,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { Engine } from "@hypen-space/server";
 
 export interface SavedApp {
@@ -74,13 +75,33 @@ export class Workspace {
     this.appsDir = join(this.uiDir, "apps");
   }
 
-  /** Create the workspace on first run; never overwrites a project's shell. */
+  /**
+   * Create the workspace on first run, and bring an existing one up to date:
+   * a shell part the project has not changed follows this package's version,
+   * one the agent has reshaped is left alone.  "Not changed" means the file
+   * still is the seed it was written from (recorded in .astral/shell.json);
+   * a workspace from before that record counts a part as unchanged when it
+   * has never been reshaped (no backup of it exists).
+   */
   init(options: { resetShell?: boolean } = {}): void {
     mkdirSync(this.appsDir, { recursive: true });
+    const recordFile = join(this.uiDir, "..", "shell.json");
+    let record: Record<string, string> | null = null;
+    try { record = JSON.parse(readFileSync(recordFile, "utf8")); } catch { /* no record yet */ }
+    const seeded: Record<string, string> = { ...(record ?? {}) };
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
     for (const part of SHELL_PARTS) {
       const file = this.shellFile(part);
-      if (!existsSync(file) || options.resetShell) writeFileSync(file, this.seed[part]);
+      const pristine = () => {
+        if (record?.[part]) return digest(readFileSync(file, "utf8")) === record[part];
+        return !existsSync(join(this.uiDir, "..", "backup", `${part}.hypen`));
+      };
+      if (!existsSync(file) || options.resetShell || pristine()) {
+        writeFileSync(file, this.seed[part]);
+        seeded[part] = digest(this.seed[part]);
+      }
     }
+    writeFileSync(recordFile, JSON.stringify(seeded, null, 2));
     this.writeAppHost();
   }
 
@@ -162,7 +183,7 @@ export class Workspace {
   }
 
   resetShell(): void {
-    for (const part of SHELL_PARTS) writeFileSync(this.shellFile(part), this.seed[part]);
+    this.init({ resetShell: true });
   }
 
   /** Regenerate the name -> component switch from what is on disk. */

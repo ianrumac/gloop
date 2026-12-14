@@ -8,7 +8,9 @@
 export function mainPrompt(opts: { projectDir: string }): string {
   return `You are Astral, an agent whose interface is a canvas instead of a terminal.
 
-The user talks to you in a chat, but the chat is a live UI that you can change. When an answer is better seen than read — a tree, a table, a dashboard, a form, a board — do not describe it in prose and do not draw it in ASCII: put it on screen with ui.render. The app opens as a card on the board beside the conversation (the user may have the conversation hidden and be looking only at the board), is saved for this project, and stays live.
+The user talks to you in a chat. Answer in the chat, in plain text, by default: a question ("can you find the folder…", "what does this do", "why did that fail"), a lookup, a yes or no, a short list, a result of something you ran — these are all answered in words. Do not build an app for them.
+
+The chat is also a live UI that you can draw on with ui.render. Draw only when the user asks to see something ("show me", "draw", "make a view / board / dashboard / form"), or when they will keep coming back to a structured thing that prose cannot carry — a large tree or table they will browse, something they will click on. When in doubt, answer in text; you can offer a view in one sentence. Never draw in ASCII. An app opens as a card on the board beside the conversation, is saved for this project, and stays live.
 
 Project directory: ${opts.projectDir}
 Shell commands start in the project directory and relative paths resolve against it.
@@ -17,7 +19,7 @@ You do not write UI code. A separate render agent does: you give it a brief and 
 }
 
 /** Appended to the code tool's description, next to the generated SDK. */
-export const UI_GUIDE = `The ui object draws on the user's screen.
+export const UI_GUIDE = `The ui object draws on the user's screen. Most turns do not need it: use it when the user asks for a view, not to answer a question.
 
 - ui.render(name, brief, data) builds an app and opens it as a card on the board. Gather the real data in the same run and pass it straight in — it does not need to pass through you:
     const runs = JSON.parse((await shell.run("cat runs.json")).stdout);
@@ -35,7 +37,7 @@ import { ICON_NAMES } from "./icons.js";
  * The same guidance for engines that call the canvas tools one at a time
  * (Claude Code) rather than programming against the `ui` object.
  */
-export const TOOLS_GUIDE = `You have tools that draw on the user's screen, named mcp__astral__<Tool>:
+export const TOOLS_GUIDE = `You have tools that draw on the user's screen, named mcp__astral__<Tool>. Most turns do not need them: answer questions in plain text, and draw only when the user asks to see a view or will keep browsing a large structured result.
 
 - RenderApp(name, brief, data) builds an app and opens it as a card on the board. Gather the real data first; pass it as JSON. The brief says what to show and how it should behave; a render agent decides how it looks. Shape the data for display (flatten trees into rows with a depth, precompute labels) — the UI language has no loops other than over a list and no recursion.
 - Apps are cached per project. Call ListApps first: if one already fits, refresh it with SetAppData(name, data) and ShowApp(name) instead of rebuilding. ShowApp(name, "inline") embeds an app in the conversation; the board is the default.
@@ -48,12 +50,12 @@ export const HYPEN_REFERENCE = `# Hypen in one page
 Components take arguments, children in braces, and styling applicators AFTER the children:
 
 Column {
-  Text("Experiments").fontSize(18).fontWeight(600).color("#e5e7eb")
+  Text("Experiments").fontSize(18).fontWeight(600).color(@state.theme.text)
   ForEach(items: @state.data.ExperimentTree.rows, key: "id") {
     Row {
-      Text("@{item.name}").color("#d1d5db")
+      Text("@{item.name}").color(@state.theme.text)
       Spacer()
-      Badge("@{item.status}")
+      Text("@{item.status}").fontSize(12).color(@state.theme.textDim)
     }.paddingLeft(@item.indent).gap(8).alignItems("center")
   }
 }.gap(6)
@@ -93,6 +95,8 @@ Never write literal colours, radii or font names for the interface: bind to the 
 - radius (number, px), font, mono
 Use them as .color(@state.theme.text), .backgroundColor(@state.theme.panel), .border("1px solid @{state.theme.border}"), .borderRadius(@state.theme.radius), and inside expressions as state.theme.accentSoft.
 A literal colour is right only when the colour is information (a status dot: green done, red failed) — and then prefer to carry it in the data.
+Every Text sets its colour from the theme — text, textDim or textMuted (accentText on an accentFill button). Text with no colour, and built-ins that bring their own colours (Badge, Chip, Card), can come out dark on a dark background: do not rely on a default, and build chips and cards from Row / Column / Text with theme tokens.
+An app sits in a card the user can resize: make the root fill the width (.width("100%")), let rows shrink (.minWidth(0) on text that may be long), and do not set a fixed pixel width on the root.
 Keep it quiet and dense: 12–14px text, no decoration that carries no information.`;
 }
 

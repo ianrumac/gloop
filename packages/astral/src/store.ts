@@ -26,9 +26,11 @@ export interface AstralState {
   empty: boolean;
   /** Apps open on the active thread's board (last on top), and where its chat card sits. */
   pinned: { id: string; app: string; x: number; y: number; w: number }[];
-  chatAt: { x: number; y: number };
+  chatAt: { x: number; y: number; w: number };
   /** Cards on the board, in drawing order: apps, and the chat when it shares the board. */
-  cards: { id: string; kind: "chat" | "app"; app: string; x: number; y: number; w: number }[];
+  /** Scratch list the board's pinboard writes drops into; one entry per card, same order. */
+  pins: { id: string; x: number; y: number }[];
+  cards: { id: string; kind: "chat" | "app" | "grip"; app: string; card: boolean; x: number; y: number; w: number }[];
   /** What the window is showing: which panes. */
   view: {
     chat: boolean; chatHidden: boolean;
@@ -88,7 +90,7 @@ export interface Transcript {
 
 export function initialState(title: string): AstralState {
   return {
-    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24 }, cards: [], apps: [], data: {},
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24, w: 460 }, cards: [], pins: [], apps: [], data: {},
     view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, inset: 0, barInset: 0, chromeless: false },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],
