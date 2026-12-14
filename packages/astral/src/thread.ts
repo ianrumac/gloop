@@ -15,20 +15,16 @@ import type { Engine, EngineContext, EngineEvents, EngineKind } from "./engine.j
 import { message, stepsState, summarizeSteps, toBlocks, type Message, type MessageKind, type Step } from "./messages.js";
 
 /** An app open on the board, and where its card sits. */
-export interface Pin { id: string; app: string; x: number; y: number; w: number }
+/** `h` is set once the user has resized the card; until then it is as tall as its app. */
+export interface Pin { id: string; app: string; x: number; y: number; w: number; h?: number }
 
 /** Where the chat card sits when it shares the board with apps. */
 // Sized so that a chat card and a first app card fit side by side in the default window.
-export const CHAT_CARD = { x: 24, y: 24, w: 420 };
+export const CHAT_CARD = { x: 24, y: 24, w: 420, h: 656 };
 export const APP_CARD = { w: 520, gap: 24, step: 36 };
-/** The narrowest a card can be made. */
-export const CARD_MIN_W = 280;
-/**
- * A card's width handle: a small pin of its own that sits in the card's
- * header, `inset` px in from the right edge and `top` px down.
- */
-export const GRIP = { size: 20, inset: 58, top: 8 };
-export type ChatAt = { x: number; y: number; w: number };
+/** The smallest a card can be made. */
+export const CARD_MIN = { w: 280, h: 160 };
+export type ChatAt = { x: number; y: number; w: number; h: number };
 
 /** The two lists a thread owns; the store's state has the same two fields. */
 export interface TranscriptData {

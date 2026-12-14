@@ -89,6 +89,9 @@ fn main() -> ExitCode {
     // binary, so the window looks the same on every machine.
     DesktopApp::new()
         .title("Astral")
+        // The default theme's background, so the window never flashes white
+        // where the interface has not been drawn yet.
+        .background(15, 15, 14)
         // No system title bar or buttons, on any platform: the interface
         // draws its own (the top bar is the drag region, with close /
         // minimise / maximise buttons), told to by ASTRAL_CHROMELESS below.
@@ -110,6 +113,9 @@ fn main() -> ExitCode {
         )
         .shortcut(Shortcut::cmd("n"), "newThread", None)
         .shortcut(Shortcut::cmd(","), "settings", None)
+        .shortcut(Shortcut::cmd("="), "zoomIn", None)
+        .shortcut(Shortcut::cmd("-"), "zoomOut", None)
+        .shortcut(Shortcut::cmd("0"), "zoomReset", None)
         .shortcut(Shortcut::plain("Escape"), "voiceStop", None)
         .connect_with(url, "App", RemoteOptions::default().device(Some(microphone())))
         .run();

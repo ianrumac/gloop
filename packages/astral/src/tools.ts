@@ -7,7 +7,7 @@
 
 import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
-import { APP_CARD, CARD_MIN_W, CHAT_CARD, GRIP, type TranscriptData } from "./thread.js";
+import { APP_CARD, CARD_MIN, CHAT_CARD, type TranscriptData } from "./thread.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
@@ -71,25 +71,23 @@ export function closeApp(thread: Surface, name: string): void {
   thread.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
 }
 
-/** The id of the handle that resizes a card. */
-export const gripId = (card: string): string => `size:${card}`;
+/** A card's corner was dragged: it takes that size, and keeps it. */
+export function resizeCard(thread: Surface, id: string, w: number, h: number): void {
+  const size = { w: Math.max(CARD_MIN.w, Math.round(w)), h: Math.max(CARD_MIN.h, Math.round(h)) };
+  thread.mutate((d) => {
+    if (id === "chat") {
+      d.chatAt = { ...d.chatAt, ...size };
+      return;
+    }
+    const card = d.pinned.find((p) => p.id === id);
+    if (!card) return;
+    Object.assign(card, size);
+    d.pinned = [...d.pinned.filter((p) => p !== card), card];
+  });
+}
 
-/**
- * Something was dropped on the board: a card (it moves there and comes to
- * the front) or a card's width handle (the card becomes as wide as where the
- * handle landed says; its height always follows its content).
- */
+/** A card was dropped somewhere on the board: it moves there and comes to the front. */
 export function moveCard(thread: Surface, id: string, x: number, y: number): void {
-  if (id.startsWith("size:")) {
-    const target = id.slice("size:".length);
-    thread.mutate((d) => {
-      const card = target === "chat" ? d.chatAt : d.pinned.find((p) => p.id === target);
-      if (!card) return;
-      card.w = Math.max(CARD_MIN_W, Math.round(x + GRIP.inset - card.x));
-      if (target !== "chat") d.pinned = [...d.pinned.filter((p) => p !== card), card as typeof d.pinned[number]];
-    });
-    return;
-  }
   const at = { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
   thread.mutate((d) => {
     if (id === "chat") {

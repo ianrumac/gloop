@@ -22,14 +22,14 @@ import { Workspace } from "./workspace.js";
 import { SEED_SHELL } from "./seed.js";
 import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
-import { GRIP, Thread, Threads, type ThreadHost } from "./thread.js";
+import { Thread, Threads, type ThreadHost } from "./thread.js";
 import { ClaudeEngine, CodexEngine, ENGINE_KINDS, ENGINE_LABELS, gloopEngine, type EngineKind } from "./engine.js";
 import { SettingsStore } from "./settings.js";
 import { claudeProjects, claudeSessions, codexSessions, type ImportedSession } from "./import.js";
 import { PRESETS } from "./theme.js";
 import { McpServer } from "./mcp.js";
 import { Projects } from "./projects.js";
-import { canvasTools, closeApp, gripId, moveCard, showApp, syncApps, type CanvasHost } from "./tools.js";
+import { canvasTools, closeApp, moveCard, resizeCard, showApp, syncApps, type CanvasHost } from "./tools.js";
 import { DEFAULT_THEME, resolveTheme } from "./theme.js";
 import { Voice, type VoiceSettings } from "./voice.js";
 import type { VoiceApi } from "./voice-api.js";
@@ -166,6 +166,27 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   // its start, so the cards' own coordinates never go negative.
   const pan = { x: 0, y: 0 };
   const PAN_LIMIT = { x: 4800, y: 3200 };
+  // The board's zoom, stepped by the − / + buttons and Cmd/Ctrl −, =, 0.
+  let zoom = 1;
+  const ZOOMS = [0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2];
+  const ZOOM_RANGE = { min: 0.25, max: 2 };
+  const setPan = (x: number, y: number) => {
+    pan.x = Math.min(0, Math.max(-PAN_LIMIT.x, Math.round(x)));
+    pan.y = Math.min(0, Math.max(-PAN_LIMIT.y, Math.round(y)));
+  };
+  /** Zoom to `next`, keeping the board point under (x, y) of the viewport where it is. */
+  const zoomAbout = (next: number, x: number, y: number) => {
+    const to = Math.min(ZOOM_RANGE.max, Math.max(ZOOM_RANGE.min, next));
+    if (!Number.isFinite(to) || to === zoom) return;
+    const bx = (x - pan.x) / zoom, by = (y - pan.y) / zoom;
+    zoom = Math.round(to * 1000) / 1000;
+    setPan(x - bx * zoom, y - by * zoom);
+  };
+  const zoomBy = (step: number) => {
+    const i = ZOOMS.reduce((best, z, k) => (Math.abs(z - zoom) < Math.abs(ZOOMS[best]! - zoom) ? k : best), 0);
+    zoom = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, i + step))]!;
+    store.mutate(layout);
+  };
   // Set by the native window when it draws under a transparent title bar.
   const titlebarInset = Number(process.env.ASTRAL_TITLEBAR_INSET ?? 0) || 0;
   const layout = (s: AstralState) => {
@@ -174,14 +195,16 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     const chatCard = panes.chat && open
       ? [{ id: "chat", kind: "chat" as const, app: "", ...s.chatAt }]
       : [];
-    // Each card is followed by its width handle: a small pin of its own that
-    // the user drags sideways to resize the card (the pinboard only knows how to move).
-    s.cards = [...chatCard, ...s.pinned.map((p) => ({ ...p, kind: "app" as const }))].flatMap((card) => [
-      { ...card, card: true },
-      { id: gripId(card.id), kind: "grip" as const, app: "", card: false, x: card.x + card.w - GRIP.inset, y: card.y + GRIP.top, w: GRIP.size },
-    ]);
+    s.cards = [
+      ...chatCard.map((c) => ({ ...c, height: c.h as number | "auto", sized: true, auto: false })),
+      ...s.pinned.map((p) => ({
+        id: p.id, app: p.app, x: p.x, y: p.y, w: p.w, kind: "app" as const,
+        // An app card is as tall as its app until the user gives it a size.
+        height: p.h ?? ("auto" as const), sized: p.h !== undefined, auto: p.h === undefined,
+      })),
+    ];
     s.pins = s.cards.map((c) => ({ id: c.id, x: c.x, y: c.y }));
-    s.pan = [{ id: "surface", ...pan }];
+    s.pan = [{ id: "surface", ...pan, zoom }];
     s.panPins = [{ id: "surface", ...pan }];
     s.view = {
       chat: panes.chat, chatHidden: !panes.chat,
@@ -191,7 +214,8 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       chatWide: panes.chat && !open,
       canvasEmpty: !open,
       // The board has been dragged away from where it starts.
-      panned: pan.x !== 0 || pan.y !== 0,
+      panned: pan.x !== 0 || pan.y !== 0 || zoom !== 1,
+      zoomLabel: `${Math.round(zoom * 100)}%`,
       inset: titlebarInset,
       // Without the sidebar the window buttons sit over the top bar instead.
       barInset: titlebarInset > 0 && !panes.sidebar ? 78 : 0,
@@ -466,11 +490,34 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     .onAction<{ x?: number; y?: number }>("panMoved", ({ action }) => {
       const { x, y } = action.payload ?? {};
       if (typeof x !== "number" || typeof y !== "number") return;
-      pan.x = Math.min(0, Math.max(-PAN_LIMIT.x, Math.round(x)));
-      pan.y = Math.min(0, Math.max(-PAN_LIMIT.y, Math.round(y)));
+      setPan(x, y);
       store.mutate(layout);
     })
-    .onAction("panReset", () => { pan.x = 0; pan.y = 0; store.mutate(layout); })
+    // Two-finger scroll over the board pans it; with Cmd/Ctrl held it zooms.
+    .onAction<{ dx?: number; dy?: number; x?: number; y?: number; zoom?: boolean }>("canvasWheel", ({ action }) => {
+      const { dx = 0, dy = 0, x = 0, y = 0, zoom: zooming } = action.payload ?? {};
+      if (zooming) zoomAbout(zoom * Math.exp(-dy / 300), x, y);
+      else setPan(pan.x - dx, pan.y - dy);
+      store.mutate(layout);
+    })
+    // A pinch zooms about the pointer.
+    .onAction<{ scale?: number; x?: number; y?: number }>("canvasPinch", ({ action }) => {
+      const { scale = 1, x = 0, y = 0 } = action.payload ?? {};
+      zoomAbout(zoom * scale, x, y);
+      store.mutate(layout);
+    })
+    .onAction("panReset", () => { pan.x = 0; pan.y = 0; zoom = 1; store.mutate(layout); })
+    .onAction("zoomIn", () => zoomBy(1))
+    .onAction("zoomOut", () => zoomBy(-1))
+    .onAction("zoomReset", () => { zoom = 1; store.mutate(layout); })
+    // A card's corner grip was dragged by (dx, dy); `within` is the card's size before.
+    .onAction<{ item?: string; dx?: number; dy?: number; within?: { w?: number; h?: number } }>("cardResized", ({ action }) => {
+      const { item, dx, dy, within } = action.payload ?? {};
+      if (typeof item !== "string" || typeof dx !== "number" || typeof dy !== "number") return;
+      if (typeof within?.w !== "number" || typeof within?.h !== "number") return;
+      resizeCard(threads.active, item, within.w + dx, within.h + dy);
+      threads.active.save();
+    })
     .onAction("toggleChat", () => { panes.chat = !panes.chat; store.mutate(layout); })
     .onAction("toggleSidebar", () => { panes.sidebar = !panes.sidebar; store.mutate(layout); })
     .onAction<{ path?: string; value?: unknown }>("set", ({ action }) => {

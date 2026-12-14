@@ -2,11 +2,12 @@
 // once one is open the chat is a card too, so everything can be arranged freely.
 // Drag a card by its header (the last one touched is on top); drag the surface
 // itself to move around the board.
-// State: @state.cards [{ id, kind: "chat" | "app" | "grip", card, app, x, y, w }] in drawing order —
-//        each card is followed by its "grip", the handle in its header that sets its width,
-//        @state.pan [{ id: "surface", x, y }] where the surface sits (x, y <= 0),
+// State: @state.cards [{ id, kind: "chat" | "app", app, x, y, w, height, sized, auto }] in drawing order —
+//        height is px or "auto" (sized / auto say which); each card has a corner grip that resizes it,
+//        @state.pan [{ id: "surface", x, y, zoom }] where the surface sits (x, y <= 0) and its zoom,
 //        @state.view.canvasEmpty, @state.view.chatHidden, @state.apps [{ id, name, description }]
-// Actions: cardMoved (fired by the pinboard with { item, x, y }; a grip's drop resizes its card),
+// Actions: cardMoved (fired by the pinboard with { item, x, y }), cardResized (the corner grip's
+//          drag ended: { item, dx, dy, within: { w, h } }), zoomIn / zoomOut / zoomReset,
 //          panMoved (the surface was dragged), openApp(name) opens or raises a card,
 //          closeApp(name), toggleChat.
 // AppHost() mounts the saved app named by the surrounding @item.app; Chat() is the conversation.
@@ -28,9 +29,8 @@ Column {
           .backgroundSize("24px 24px")
           .draggable(group: "pan")
         ForEach(items: @state.cards, key: "id") {
-          // Every entry is a pin on the board: a card, or the corner handle that follows it.
+          // Every card is a pin on the board.
           Column {
-            If(@item.card) {
               Column {
                 Row {
                   Icon(@resources.grip, size: 14)
@@ -44,12 +44,17 @@ Column {
                   .draggable(group: "cards")
                 When(@item.kind) {
                   Case("chat") {
-                    Column { Chat() }.height(620)
+                    Column { Chat() }.flex(1).minHeight(0)
                   }
                   Case("app") {
-                    // The card is as tall as the app needs — nothing is cut off or scrolled away.
-                    // Text the app leaves uncoloured takes the theme's.
-                    Column { AppHost() }.padding(16).color(@state.theme.text)
+                    // As tall as the app needs, until the user sizes the card: then the app
+                    // scrolls inside it. Text the app leaves uncoloured takes the theme's.
+                    If(@item.auto) {
+                      Column { AppHost() }.padding(16).color(@state.theme.text)
+                    }
+                    If(@item.sized) {
+                      Column { AppHost() }.padding(16).color(@state.theme.text).flex(1).minHeight(0).overflow("auto")
+                    }
                   }
                 }
                 // The close button sits over the header rather than in it, so pressing it never starts a drag.
@@ -67,23 +72,20 @@ Column {
                       .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
                   }
                 }
+                // The corner grip: drag it to resize the card. Of its own group, so the
+                // drag is nobody's drop — it ends with how far the corner travelled.
+                Column {
+                  Icon(@resources.corner, size: 12)
+                }
+                  .position("absolute").right(2).bottom(2).width(18).height(18)
+                  .alignItems("center").justifyContent("center").borderRadius(5).cursor("nwse-resize")
+                  .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.3)", active: "rgba(128,128,128,0.45)"}).transition(120)
+                  .draggable(group: "size").onDragEnd(@actions.cardResized)
               }
-                .position("relative").width("100%").overflow("hidden")
+                .position("relative").width("100%").height(@item.height).overflow("hidden")
                 .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
                 // A faint ring on hover says which card the pointer is over.
                 .boxShadow({default: "0 12px 32px rgba(0,0,0,0.22)", hover: "0 0 0 1px rgba(128,128,128,0.5), 0 14px 36px rgba(0,0,0,0.28)"}).transition(150)
-            }
-            When(@item.kind) {
-              Case("grip") {
-                // Width handle, in the card's header: drag it sideways and the card's edge follows on drop.
-                Column {
-                  Icon(@resources.resize, size: 13)
-                }
-                  .width(20).height(20).alignItems("center").justifyContent("center").borderRadius(6).cursor("ew-resize")
-                  .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.3)", active: "rgba(128,128,128,0.45)"}).transition(120)
-                  .draggable(group: "cards")
-              }
-            }
           }
             // Placed with a translate: that is what the pinboard moves while dragging
             // and what it waits for after a drop.
@@ -94,7 +96,8 @@ Column {
           .pinboard(group: "cards", x: "x", y: "y", bounds: free).bind(@state.pins).onPin(@actions.cardMoved)
       }
         .position("absolute").left(0).top(0).width(6000).height(4000)
-        .translateX(@item.x).translateY(@item.y)
+        // Zoomed about its top-left corner, so panning and zooming do not fight.
+        .translateX(@item.x).translateY(@item.y).scale(@item.zoom).transformOriginX(0).transformOriginY(0)
     }
       If(@state.view.canvasEmpty) {
         Column {
@@ -120,6 +123,9 @@ Column {
   }
     .flex(1).minHeight(0).width("100%").alignSelf("stretch").position("relative").overflow("hidden")
     .pinboard(group: "pan", x: "x", y: "y", bounds: free).bind(@state.panPins).onPin(@actions.panMoved)
+    // Trackpad: two fingers move around the board, a pinch (or Cmd/Ctrl + scroll) zooms
+    // about the pointer. A card that still has something to scroll takes the scroll first.
+    .onWheel(@actions.canvasWheel).onPinch(@actions.canvasPinch)
 
   If(@state.view.chatHidden) {
     Column {

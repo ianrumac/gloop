@@ -171,12 +171,9 @@ describe("canvas", () => {
 
     await say(a, "show experiments");
     expect(a.store.state.view).toMatchObject({ canvas: true, chatWide: false, canvasEmpty: false });
-    // Each card is followed by the corner handle that resizes it.
-    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([
-      ["chat", "chat"], ["size:chat", "grip"], ["card-ExperimentTree", "app"], ["size:card-ExperimentTree", "grip"],
-    ]);
+    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([["chat", "chat"], ["card-ExperimentTree", "app"]]);
     expect(kinds(a)).not.toContain("app"); // nothing embedded in the conversation
-    const [chat, , app] = a.store.state.cards;
+    const [chat, app] = a.store.state.cards;
     expect(app!.x).toBeGreaterThan(chat!.x + chat!.w); // placed beside the chat, not on it
 
     // Dropping a card moves it, for good.
@@ -187,20 +184,25 @@ describe("canvas", () => {
     const saved = JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"));
     expect(saved.pinned[0]).toMatchObject({ app: "ExperimentTree", x: 700, y: 310 });
 
-    // Dropping a card's width handle resizes the card (down to a minimum) and keeps it where it is.
-    const grip = a.store.state.cards.find((c) => c.id === "size:card-ExperimentTree")!;
-    act("cardMoved", { item: "size:card-ExperimentTree", x: grip.x + 200, y: grip.y + 150 });
-    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ x: 700, y: 310, w: app!.w + 200 });
-    expect(a.store.state.cards.find((c) => c.id === "size:card-ExperimentTree")!.x).toBe(grip.x + 200);
-    act("cardMoved", { item: "size:chat", x: 0, y: 0 });
-    expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, y: 60, w: 280 });
+    // Dragging a card's corner grip resizes it (down to a minimum), for good; an app card
+    // is as tall as its app until then.
+    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ height: "auto", auto: true, sized: false });
+    act("cardResized", { item: "card-ExperimentTree", dx: 200, dy: -50, within: { w: app!.w, h: 400 } });
+    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ x: 700, y: 310, w: app!.w + 200, height: 350, sized: true, auto: false });
+    act("cardResized", { item: "chat", dx: -9999, dy: -9999, within: { w: 420, h: 656 } });
+    expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, y: 60, w: 280, height: 160 });
     expect(JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"))).toMatchObject({
-      pinned: [{ w: app!.w + 200 }], chatAt: { w: 280 },
+      pinned: [{ w: app!.w + 200, h: 350 }], chatAt: { w: 280, h: 160 },
     });
+
+    // The board zooms in steps, and "back to start" undoes it.
+    act("zoomIn"); expect(a.store.state.view.zoomLabel).toBe("125%");
+    act("zoomOut"); act("zoomOut"); expect(a.store.state.pan[0]!.zoom).toBe(0.8);
+    act("panReset"); expect(a.store.state.view).toMatchObject({ zoomLabel: "100%", panned: false });
 
     act("toggleChat");
     expect(a.store.state.view).toMatchObject({ chat: false, chatHidden: true, canvas: true });
-    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app", "grip"]);
+    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app"]);
     await say(a, "hello"); // still usable with the chat hidden
     expect(a.store.state.messages.at(-1)!.kind).toBe("assistant");
 
@@ -564,14 +566,23 @@ describe("panning the board", () => {
     const a = await boot();
     const act = (name: string, payload: unknown = {}) =>
       (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state: a.store.state, context: undefined });
-    expect(a.store.state.pan).toEqual([{ id: "surface", x: 0, y: 0 }]);
+    expect(a.store.state.pan).toEqual([{ id: "surface", x: 0, y: 0, zoom: 1 }]);
     act("panMoved", { item: "surface", x: -240.4, y: -120 });
-    expect(a.store.state.pan).toEqual([{ id: "surface", x: -240, y: -120 }]);
+    expect(a.store.state.pan).toEqual([{ id: "surface", x: -240, y: -120, zoom: 1 }]);
     expect(a.store.state.view.panned).toBe(true);
     act("panMoved", { item: "surface", x: 300, y: -99999 }); // never right of / below its start, never off the end
     expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: -3200 });
     act("panReset");
     expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: 0 });
+    // Trackpad: two fingers pan, a pinch zooms about the pointer.
+    act("canvasWheel", { dx: 120, dy: 40, x: 300, y: 200 });
+    expect(a.store.state.pan[0]).toMatchObject({ x: -120, y: -40, zoom: 1 });
+    act("canvasPinch", { scale: 0.5, x: 300, y: 200 });
+    // The board point under the pointer, (420, 240), is still under it: 300 - 420 * 0.5 = 90 → clamped to 0.
+    expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: 0, zoom: 0.5 });
+    act("canvasPinch", { scale: 4, x: 100, y: 100 });
+    expect(a.store.state.pan[0]).toMatchObject({ x: -300, y: -300, zoom: 2 });
+    act("panReset");
     expect(a.store.state.view.panned).toBe(false);
   });
 });
