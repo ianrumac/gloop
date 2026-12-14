@@ -510,12 +510,12 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     .onAction("zoomIn", () => zoomBy(1))
     .onAction("zoomOut", () => zoomBy(-1))
     .onAction("zoomReset", () => { zoom = 1; store.mutate(layout); })
-    // A card's corner grip was dragged by (dx, dy); `within` is the card's size before.
-    .onAction<{ item?: string; dx?: number; dy?: number; within?: { w?: number; h?: number } }>("cardResized", ({ action }) => {
-      const { item, dx, dy, within } = action.payload ?? {};
+    // One of a card's resize grips was dragged by (dx, dy); `within` is the card's size before.
+    .onAction<{ item?: string; edge?: string; dx?: number; dy?: number; within?: { w?: number; h?: number } }>("cardResized", ({ action }) => {
+      const { item, edge = "se", dx, dy, within } = action.payload ?? {};
       if (typeof item !== "string" || typeof dx !== "number" || typeof dy !== "number") return;
       if (typeof within?.w !== "number" || typeof within?.h !== "number") return;
-      resizeCard(threads.active, item, within.w + dx, within.h + dy);
+      resizeCard(threads.active, item, String(edge), dx, dy, { w: within.w, h: within.h });
       threads.active.save();
     })
     .onAction("toggleChat", () => { panes.chat = !panes.chat; store.mutate(layout); })

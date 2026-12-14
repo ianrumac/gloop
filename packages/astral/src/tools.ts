@@ -71,18 +71,28 @@ export function closeApp(thread: Surface, name: string): void {
   thread.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
 }
 
-/** A card's corner was dragged: it takes that size, and keeps it. */
-export function resizeCard(thread: Surface, id: string, w: number, h: number): void {
-  const size = { w: Math.max(CARD_MIN.w, Math.round(w)), h: Math.max(CARD_MIN.h, Math.round(h)) };
+/**
+ * One of a card's resize grips was dragged by (dx, dy). `edge` says which
+ * ("n", "s", "e", "w" or a corner such as "nw"); `was` is the card's size
+ * before.  The opposite edge stays where it is, so a grip on the top or left
+ * also moves the card.  Only the dimension the grip controls is changed: an
+ * app card resized sideways stays as tall as its app.
+ */
+export function resizeCard(thread: Surface, id: string, edge: string, dx: number, dy: number, was: { w: number; h: number }): void {
   thread.mutate((d) => {
-    if (id === "chat") {
-      d.chatAt = { ...d.chatAt, ...size };
-      return;
-    }
-    const card = d.pinned.find((p) => p.id === id);
+    const card = id === "chat" ? d.chatAt : d.pinned.find((p) => p.id === id);
     if (!card) return;
-    Object.assign(card, size);
-    d.pinned = [...d.pinned.filter((p) => p !== card), card];
+    if (edge.includes("e") || edge.includes("w")) {
+      const w = Math.max(CARD_MIN.w, Math.round(was.w + (edge.includes("w") ? -dx : dx)));
+      if (edge.includes("w")) card.x = Math.max(0, Math.round(card.x + was.w - w));
+      card.w = w;
+    }
+    if (edge.includes("n") || edge.includes("s")) {
+      const h = Math.max(CARD_MIN.h, Math.round(was.h + (edge.includes("n") ? -dy : dy)));
+      if (edge.includes("n")) card.y = Math.max(0, Math.round(card.y + was.h - h));
+      card.h = h;
+    }
+    if (id !== "chat") d.pinned = [...d.pinned.filter((p) => p !== card), card as typeof d.pinned[number]];
   });
 }
 

@@ -184,15 +184,23 @@ describe("canvas", () => {
     const saved = JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"));
     expect(saved.pinned[0]).toMatchObject({ app: "ExperimentTree", x: 700, y: 310 });
 
-    // Dragging a card's corner grip resizes it (down to a minimum), for good; an app card
-    // is as tall as its app until then.
-    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ height: "auto", auto: true, sized: false });
-    act("cardResized", { item: "card-ExperimentTree", dx: 200, dy: -50, within: { w: app!.w, h: 400 } });
-    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ x: 700, y: 310, w: app!.w + 200, height: 350, sized: true, auto: false });
-    act("cardResized", { item: "chat", dx: -9999, dy: -9999, within: { w: 420, h: 656 } });
+    // A card has resize grips on every edge and corner. An app card is as tall as its app
+    // until a grip that controls its height is used.
+    const size = () => { const c = a.store.state.cards.find((c) => c.kind === "app")!; return [c.x, c.y, c.w, c.height]; };
+    expect(size()).toEqual([700, 310, app!.w, "auto"]);
+    act("cardResized", { item: "card-ExperimentTree", edge: "e", dx: 200, dy: 99, within: { w: app!.w, h: 400 } });
+    expect(size()).toEqual([700, 310, app!.w + 200, "auto"]); // the right edge: width only
+    act("cardResized", { item: "card-ExperimentTree", edge: "se", dx: 0, dy: -50, within: { w: app!.w + 200, h: 400 } });
+    expect(size()).toEqual([700, 310, app!.w + 200, 350]);
+    // The left and top grips move the card so that the opposite edge stays put.
+    act("cardResized", { item: "card-ExperimentTree", edge: "nw", dx: -100, dy: 30, within: { w: app!.w + 200, h: 350 } });
+    expect(size()).toEqual([600, 340, app!.w + 300, 320]);
+    act("cardResized", { item: "chat", edge: "se", dx: -9999, dy: -9999, within: { w: 420, h: 656 } });
     expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, y: 60, w: 280, height: 160 });
+    act("cardResized", { item: "chat", edge: "w", dx: 9999, dy: 0, within: { w: 280, h: 160 } }); // already at its narrowest
+    expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, w: 280 });
     expect(JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"))).toMatchObject({
-      pinned: [{ w: app!.w + 200, h: 350 }], chatAt: { w: 280, h: 160 },
+      pinned: [{ x: 600, y: 340, w: app!.w + 300, h: 320 }], chatAt: { w: 280, h: 160 },
     });
 
     // The board zooms in steps, and "back to start" undoes it.

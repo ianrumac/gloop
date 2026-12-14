@@ -3,11 +3,11 @@
 // Drag a card by its header (the last one touched is on top); drag the surface
 // itself to move around the board.
 // State: @state.cards [{ id, kind: "chat" | "app", app, x, y, w, height, sized, auto }] in drawing order —
-//        height is px or "auto" (sized / auto say which); each card has a corner grip that resizes it,
+//        height is px or "auto" (sized / auto say which); each card has resize grips on its edges and corners,
 //        @state.pan [{ id: "surface", x, y, zoom }] where the surface sits (x, y <= 0) and its zoom,
 //        @state.view.canvasEmpty, @state.view.chatHidden, @state.apps [{ id, name, description }]
-// Actions: cardMoved (fired by the pinboard with { item, x, y }), cardResized (the corner grip's
-//          drag ended: { item, dx, dy, within: { w, h } }), zoomIn / zoomOut / zoomReset,
+// Actions: cardMoved (fired by the pinboard with { item, x, y }), cardResized (a resize grip's
+//          drag ended: { item, edge, dx, dy, within: { w, h } }), zoomIn / zoomOut / zoomReset,
 //          panMoved (the surface was dragged), openApp(name) opens or raises a card,
 //          closeApp(name), toggleChat.
 // AppHost() mounts the saved app named by the surrounding @item.app; Chat() is the conversation.
@@ -72,20 +72,50 @@ Column {
                       .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
                   }
                 }
-                // The corner grip: drag it to resize the card. Of its own group, so the
-                // drag is nobody's drop — it ends with how far the corner travelled.
-                Column {
-                  Icon(@resources.corner, size: 12)
-                }
-                  .position("absolute").right(2).bottom(2).width(18).height(18)
-                  .alignItems("center").justifyContent("center").borderRadius(5).cursor("nwse-resize")
-                  .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.3)", active: "rgba(128,128,128,0.45)"}).transition(120)
-                  .draggable(group: "size").onDragEnd(@actions.cardResized)
               }
                 .position("relative").width("100%").height(@item.height).overflow("hidden")
                 .backgroundColor(@state.theme.panel).border("1px solid @{state.theme.border}").borderRadius(14)
                 // A faint ring on hover says which card the pointer is over.
                 .boxShadow({default: "0 12px 32px rgba(0,0,0,0.22)", hover: "0 0 0 1px rgba(128,128,128,0.5), 0 14px 36px rgba(0,0,0,0.28)"}).transition(150)
+            // Resize grips on every edge and corner: drag one and the card's edge follows
+            // on release. They are of their own group, so the drag is nobody's drop —
+            // it ends with how far the grip travelled ({ dx, dy, within, edge }). They sit beside the
+            // card, not inside it, so the card's clip does not hide one while it is dragged.
+            Column {}
+              .position("absolute").left(14).right(14).top(0).height(5).cursor("ns-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "n")
+            Column {}
+              .position("absolute").left(14).right(14).bottom(0).height(5).cursor("ns-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "s")
+            Column {}
+              .position("absolute").left(0).top(14).bottom(14).width(5).cursor("ew-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "w")
+            Column {}
+              .position("absolute").right(0).top(14).bottom(14).width(5).cursor("ew-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "e")
+            Column {}
+              .position("absolute").left(0).top(0).width(14).height(14).borderRadius(7).cursor("nwse-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "nw")
+            Column {}
+              .position("absolute").right(0).top(0).width(14).height(14).borderRadius(7).cursor("nesw-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "ne")
+            Column {}
+              .position("absolute").left(0).bottom(0).width(14).height(14).borderRadius(7).cursor("nesw-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "sw")
+            Column {
+              Icon(@resources.corner, size: 12)
+            }
+              .position("absolute").right(2).bottom(2).width(18).height(18)
+              .alignItems("center").justifyContent("center").borderRadius(5).cursor("nwse-resize")
+              .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.35)", active: "rgba(128,128,128,0.6)"}).transition(120)
+              .draggable(group: "size").onDragEnd(@actions.cardResized, edge: "se")
           }
             // Placed with a translate: that is what the pinboard moves while dragging
             // and what it waits for after a drop.
