@@ -18,8 +18,9 @@ import { message, stepsState, summarizeSteps, toBlocks, type Message, type Messa
 export interface Pin { id: string; app: string; x: number; y: number; w: number }
 
 /** Where the chat card sits when it shares the board with apps. */
-export const CHAT_CARD = { x: 24, y: 24, w: 460 };
-export const APP_CARD = { w: 620, gap: 24, step: 36 };
+// Sized so that a chat card and a first app card fit side by side in the default window.
+export const CHAT_CARD = { x: 24, y: 24, w: 420 };
+export const APP_CARD = { w: 520, gap: 24, step: 36 };
 /** The narrowest a card can be made. */
 export const CARD_MIN_W = 280;
 /**

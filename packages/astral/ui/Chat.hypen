@@ -39,6 +39,8 @@ Column {
         }.gap(10).alignItems("center").animate(pulse)
       }
     }.gap(18).width("100%").maxWidth(780).alignSelf("center").padding(24)
+      // Never squeezed to the pane: what does not fit is what scrolls.
+      .flexShrink(0)
   }
     .flex(1).overflow("auto").flexDirection("column-reverse").minHeight(0)
 

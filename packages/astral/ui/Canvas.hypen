@@ -18,15 +18,15 @@ Column {
   Column {
     ForEach(items: @state.pan, key: "id") {
       Column {
-        // The backdrop is what is dragged to pan. A grid of dots, so movement shows.
+        // The board of cards covers the whole surface, so a card can be dropped anywhere on it.
+        Column {
+        // Its backdrop is what is dragged to pan: a grid of dots, so movement shows. It is
+        // of group "pan", so the drag belongs to the viewport's board, not to this one.
         Column {}
           .position("absolute").left(0).top(0).width("100%").height("100%").cursor("grab")
           .backgroundImage("radial-gradient(1.2px at 50% 50%, rgba(128,128,128,0.34) 0%, rgba(128,128,128,0.34) 70%, transparent 100%)")
           .backgroundSize("24px 24px")
-          .draggable()
-        // The cards. A plain positioned container of no size, so that only the cards
-        // themselves cover the backdrop.
-        Column {
+          .draggable(group: "pan")
         ForEach(items: @state.cards, key: "id") {
           // Every entry is a pin on the board: a card, or the corner handle that follows it.
           Column {
@@ -41,7 +41,7 @@ Column {
                   .borderBottom("1px solid @{state.theme.border}").cursor("grab")
                   // The header is the handle: it lights up under the pointer to show it can be grabbed.
                   .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.12)", active: "rgba(128,128,128,0.2)"}).transition(120)
-                  .draggable()
+                  .draggable(group: "cards")
                 When(@item.kind) {
                   Case("chat") {
                     Column { Chat() }.height(620)
@@ -81,7 +81,7 @@ Column {
                 }
                   .width(20).height(20).alignItems("center").justifyContent("center").borderRadius(6).cursor("ew-resize")
                   .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.3)", active: "rgba(128,128,128,0.45)"}).transition(120)
-                  .draggable()
+                  .draggable(group: "cards")
               }
             }
           }
@@ -90,8 +90,8 @@ Column {
             .position("absolute").left(0).top(0).width(@item.w).translateX(@item.x).translateY(@item.y)
         }
         }
-          .position("absolute").left(0).top(0).width(0).height(0)
-          .pinboard(x: "x", y: "y", bounds: free).bind(@state.pins).onPin(@actions.cardMoved)
+          .position("absolute").left(0).top(0).width("100%").height("100%")
+          .pinboard(group: "cards", x: "x", y: "y", bounds: free).bind(@state.pins).onPin(@actions.cardMoved)
       }
         .position("absolute").left(0).top(0).width(6000).height(4000)
         .translateX(@item.x).translateY(@item.y)
@@ -119,7 +119,7 @@ Column {
       }
   }
     .flex(1).minHeight(0).width("100%").alignSelf("stretch").position("relative").overflow("hidden")
-    .pinboard(x: "x", y: "y", bounds: free).bind(@state.panPins).onPin(@actions.panMoved)
+    .pinboard(group: "pan", x: "x", y: "y", bounds: free).bind(@state.panPins).onPin(@actions.panMoved)
 
   If(@state.view.chatHidden) {
     Column {

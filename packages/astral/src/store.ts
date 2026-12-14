@@ -96,7 +96,7 @@ export interface Transcript {
 
 export function initialState(title: string): AstralState {
   return {
-    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24, w: 460 }, cards: [], pins: [], pan: [{ id: "surface", x: 0, y: 0 }], panPins: [{ id: "surface", x: 0, y: 0 }], apps: [], data: {}, shaders: {},
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24, w: 420 }, cards: [], pins: [], pan: [{ id: "surface", x: 0, y: 0 }], panPins: [{ id: "surface", x: 0, y: 0 }], apps: [], data: {}, shaders: {},
     view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, panned: false, inset: 0, barInset: 0, chromeless: false },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],
