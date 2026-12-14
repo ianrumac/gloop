@@ -78,12 +78,31 @@ the project switcher.
 - A **thread** is one conversation with its own agent and history, in
   `.astral/conversations/<id>/`. Threads keep running when another is on
   screen. `Cmd/Ctrl+N` starts one.
-- **The board** is a pinboard. An app opens on it as a card; once one is open
-  the chat is a card there too, and everything is arranged by dragging cards
-  by their headers (positions are kept per thread). `Hide chat` removes the
-  chat card and leaves a composer under the board; the sidebar hides too. Apps
-  are not part of the chat unless the agent places one inline on purpose
-  (`ui.show(name, "inline")`).
+- **The board** is a dotted surface with cards on it. An app opens as a card;
+  once one is open the chat is a card there too. Drag a card by its header to
+  move it, drag the `↔` handle in its header to change its width (an app's card
+  is always as tall as the app needs), and drag the surface itself to move
+  around the board — `Back to start` returns. Positions and widths are kept per
+  thread. `Hide chat` removes the chat card and leaves a composer under the
+  board; the sidebar hides too. Apps are not part of the chat unless the agent
+  places one inline on purpose (`ui.show(name, "inline")`).
+- The agent answers questions in text and draws only when asked for a view.
+  What it is doing shows as the last line of the conversation.
+- **GPU canvas — the escape hatch.** When no component fits, an app can run
+  its own shader on the GPU and draw anything, every frame: `GpuCanvas` takes a
+  WGSL program (written by the render agent, saved beside the app as
+  `<Name>.wgsl`) and the app's numbers as a flat array. A fragment-only shader
+  shades every pixel; one with its own vertex stage draws instanced geometry.
+  It gets time, canvas size and the pointer, so it can animate and react. The
+  native window compiles the shader when the agent saves it, so a compile error
+  goes back to the agent with line numbers instead of leaving a blank card.
+  Native window only — the web client does not draw it. It draws no text;
+  labels are ordinary components around it.
+- **Other custom rendering.** For labelled diagrams (a node graph, a timeline)
+  the agent computes the geometry and the app draws it with Hypen's `Chart` in
+  a fixed coordinate space — `Path` for shapes, `Marker` to pin components at
+  points. A picture made by any tool (matplotlib, graphviz, …) is shown by
+  passing `{ "$image": "plots/loss.png" }` anywhere in an app's data.
 - In the conversation, a run of tool calls is one collapsed line
   ("3 steps") that expands to the calls; replies render markdown as
   paragraphs, headings, lists and code; a question the agent asks is answered

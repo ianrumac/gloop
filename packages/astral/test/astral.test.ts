@@ -11,7 +11,7 @@ import { SettingsStore } from "../src/settings.js";
 import { claudeProjectDir } from "../src/import.js";
 import { mkdirSync, statSync } from "node:fs";
 import { toBlocks } from "../src/messages.js";
-import { checkAppName } from "../src/workspace.js";
+import { checkAppName, SHELL_PARTS, Workspace } from "../src/workspace.js";
 
 let astral: Astral | null = null;
 let dirs: string[] = [];
@@ -171,9 +171,12 @@ describe("canvas", () => {
 
     await say(a, "show experiments");
     expect(a.store.state.view).toMatchObject({ canvas: true, chatWide: false, canvasEmpty: false });
-    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([["chat", "chat"], ["card-ExperimentTree", "app"]]);
+    // Each card is followed by the corner handle that resizes it.
+    expect(a.store.state.cards.map((c) => [c.id, c.kind])).toEqual([
+      ["chat", "chat"], ["size:chat", "grip"], ["card-ExperimentTree", "app"], ["size:card-ExperimentTree", "grip"],
+    ]);
     expect(kinds(a)).not.toContain("app"); // nothing embedded in the conversation
-    const [chat, app] = a.store.state.cards;
+    const [chat, , app] = a.store.state.cards;
     expect(app!.x).toBeGreaterThan(chat!.x + chat!.w); // placed beside the chat, not on it
 
     // Dropping a card moves it, for good.
@@ -184,9 +187,20 @@ describe("canvas", () => {
     const saved = JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"));
     expect(saved.pinned[0]).toMatchObject({ app: "ExperimentTree", x: 700, y: 310 });
 
+    // Dropping a card's width handle resizes the card (down to a minimum) and keeps it where it is.
+    const grip = a.store.state.cards.find((c) => c.id === "size:card-ExperimentTree")!;
+    act("cardMoved", { item: "size:card-ExperimentTree", x: grip.x + 200, y: grip.y + 150 });
+    expect(a.store.state.cards.find((c) => c.kind === "app")).toMatchObject({ x: 700, y: 310, w: app!.w + 200 });
+    expect(a.store.state.cards.find((c) => c.id === "size:card-ExperimentTree")!.x).toBe(grip.x + 200);
+    act("cardMoved", { item: "size:chat", x: 0, y: 0 });
+    expect(a.store.state.cards.find((c) => c.kind === "chat")).toMatchObject({ x: 40, y: 60, w: 280 });
+    expect(JSON.parse(readFileSync(join(a.threads.active.dir, "ui.json"), "utf8"))).toMatchObject({
+      pinned: [{ w: app!.w + 200 }], chatAt: { w: 280 },
+    });
+
     act("toggleChat");
     expect(a.store.state.view).toMatchObject({ chat: false, chatHidden: true, canvas: true });
-    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app"]);
+    expect(a.store.state.cards.map((c) => c.kind)).toEqual(["app", "grip"]);
     await say(a, "hello"); // still usable with the chat hidden
     expect(a.store.state.messages.at(-1)!.kind).toBe("assistant");
 
@@ -463,6 +477,37 @@ describe("settings, engines and import", () => {
   });
 });
 
+describe("shell upgrades", () => {
+  const seed = (text: string) => Object.fromEntries(SHELL_PARTS.map((p) => [p, `${text} ${p}\n`])) as Record<(typeof SHELL_PARTS)[number], string>;
+  const read = (dir: string, part: string) => readFileSync(join(dir, ".astral", "ui", `${part}.hypen`), "utf8");
+
+  test("an untouched shell part follows the package; a reshaped one is kept", () => {
+    const dir = tmp();
+    const first = new Workspace(dir, seed("// v1"));
+    first.init();
+    first.saveShell("Message", "// mine");
+    new Workspace(dir, seed("// v2")).init();
+    expect(read(dir, "Chat")).toBe("// v2 Chat\n");
+    expect(read(dir, "Message")).toBe("// mine\n");
+    // Reverting brings back the old seed, which then counts as untouched again.
+    const third = new Workspace(dir, seed("// v3"));
+    third.revertShell("Message");
+    third.init();
+    expect(read(dir, "Message")).toBe("// v3 Message\n");
+  });
+
+  test("a workspace from before the record updates what was never reshaped", () => {
+    const dir = tmp();
+    const first = new Workspace(dir, seed("// v1"));
+    first.init();
+    first.saveShell("Composer", "// mine");
+    rmSync(join(dir, ".astral", "shell.json"));
+    new Workspace(dir, seed("// v2")).init();
+    expect(read(dir, "App")).toBe("// v2 App\n");
+    expect(read(dir, "Composer")).toBe("// mine\n");
+  });
+});
+
 describe("store", () => {
   test("mirrors mutations into attached sessions and hydrates late joiners", () => {
     const store = new Store("t");
@@ -489,5 +534,76 @@ describe("store", () => {
     expect(checkAppName("tree")).not.toBeNull();
     expect(checkAppName("Sidebar")).not.toBeNull();
     expect(checkAppName("../Evil")).not.toBeNull();
+  });
+});
+
+describe("pictures in app data", () => {
+  test("an $image reference becomes the picture on screen and stays a reference on disk", async () => {
+    const { resolveImages, shapeOf, sampleOf } = await import("../src/workspace.js");
+    const dir = tmp();
+    writeFileSync(join(dir, "plot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(dir, "notes.txt"), "not a picture");
+    const data = { title: "Loss", plot: { $image: "plot.png" }, rows: [{ thumb: { $image: "plot.png" } }] };
+    expect(resolveImages(data, dir)).toEqual({
+      title: "Loss", plot: "data:image/png;base64,iVBORw==", rows: [{ thumb: "data:image/png;base64,iVBORw==" }],
+    });
+    // The render agent is told it is a picture, not handed megabytes of base64.
+    expect(shapeOf(data)).toBe("{ title: string; plot: image; rows: Array<{ thumb: image }> }");
+    expect(sampleOf(data)).toMatchObject({ plot: "data:image/png;base64,…" });
+    // Nothing outside the project, nothing that is not a picture, nothing missing.
+    expect(resolveImages({ $image: "../outside.png" }, dir)).toBe("");
+    expect(resolveImages({ $image: "notes.txt" }, dir)).toBe("");
+    expect(resolveImages({ $image: "gone.png" }, dir)).toBe("");
+    // An object that merely has an $image key among others is ordinary data.
+    expect(resolveImages({ $image: "plot.png", note: "x" }, dir)).toEqual({ $image: "plot.png", note: "x" });
+  });
+});
+
+describe("panning the board", () => {
+  test("dragging the surface moves it, within its limits, and it can be put back", async () => {
+    const a = await boot();
+    const act = (name: string, payload: unknown = {}) =>
+      (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state: a.store.state, context: undefined });
+    expect(a.store.state.pan).toEqual([{ id: "surface", x: 0, y: 0 }]);
+    act("panMoved", { item: "surface", x: -240.4, y: -120 });
+    expect(a.store.state.pan).toEqual([{ id: "surface", x: -240, y: -120 }]);
+    expect(a.store.state.view.panned).toBe(true);
+    act("panMoved", { item: "surface", x: 300, y: -99999 }); // never right of / below its start, never off the end
+    expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: -3200 });
+    act("panReset");
+    expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: 0 });
+    expect(a.store.state.view.panned).toBe(false);
+  });
+});
+
+describe("GPU canvas shaders", () => {
+  test("a shader is checked by the native binary, and its message comes back", async () => {
+    const { checkShader } = await import("../src/workspace.js");
+    const { chmodSync } = await import("node:fs");
+    const dir = tmp();
+    // Stands in for `astral --check-shader <file>`: fails on a shader containing "oops".
+    const shell = join(dir, "astral");
+    writeFileSync(shell, '#!/bin/sh\nif grep -q oops "$2"; then echo "error: unknown identifier oops"; exit 1; fi\nexit 0\n');
+    chmodSync(shell, 0o755);
+    const good = "@fragment fn fs_main(in: VsOut) -> @location(0) vec4f { return vec4f(1.0); }";
+    expect(checkShader(good, shell)).toBeNull();
+    expect(checkShader(good.replace("1.0", "oops"), shell)).toBe("error: unknown identifier oops");
+    // Caught without a compiler: nothing to run.
+    expect(checkShader("", shell)).toContain("empty");
+    expect(checkShader("fn helper() {}", shell)).toContain("fs_main");
+    // No native binary (browser only): the save is not blocked.
+    expect(checkShader(good, undefined)).toBeNull();
+    expect(checkShader(good, join(dir, "missing"))).toBeNull();
+  });
+
+  test("an app's shader is saved beside it, reaches the screen state, and goes when the app drops it", () => {
+    const dir = tmp();
+    const ws = new Workspace(dir, Object.fromEntries(SHELL_PARTS.map((p) => [p, "Column {}\n"])) as any);
+    ws.init();
+    const app = { name: "Field", description: "d", data: {} };
+    ws.save(app, 'GpuCanvas(shader: @state.shaders.Field)', "@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }");
+    expect(ws.shader("Field")).toContain("fs_main");
+    ws.save(app, "Column {}");
+    expect(ws.shader("Field")).toBeNull();
   });
 });

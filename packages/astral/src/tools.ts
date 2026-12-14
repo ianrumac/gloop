@@ -7,11 +7,11 @@
 
 import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
-import { APP_CARD, CHAT_CARD, type TranscriptData } from "./thread.js";
+import { APP_CARD, CARD_MIN_W, CHAT_CARD, GRIP, type TranscriptData } from "./thread.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
-import { checkAppName, isShellPart, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
+import { checkAppName, checkShader, isShellPart, resolveImages, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
 
 export interface CanvasHost {
   store: Store;
@@ -71,12 +71,29 @@ export function closeApp(thread: Surface, name: string): void {
   thread.mutate((d) => { d.pinned = d.pinned.filter((p) => p.app !== name); });
 }
 
-/** A card was dropped somewhere on the board. */
+/** The id of the handle that resizes a card. */
+export const gripId = (card: string): string => `size:${card}`;
+
+/**
+ * Something was dropped on the board: a card (it moves there and comes to
+ * the front) or a card's width handle (the card becomes as wide as where the
+ * handle landed says; its height always follows its content).
+ */
 export function moveCard(thread: Surface, id: string, x: number, y: number): void {
+  if (id.startsWith("size:")) {
+    const target = id.slice("size:".length);
+    thread.mutate((d) => {
+      const card = target === "chat" ? d.chatAt : d.pinned.find((p) => p.id === target);
+      if (!card) return;
+      card.w = Math.max(CARD_MIN_W, Math.round(x + GRIP.inset - card.x));
+      if (target !== "chat") d.pinned = [...d.pinned.filter((p) => p !== card), card as typeof d.pinned[number]];
+    });
+    return;
+  }
   const at = { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
   thread.mutate((d) => {
     if (id === "chat") {
-      d.chatAt = at;
+      d.chatAt = { ...d.chatAt, ...at };
       return;
     }
     const card = d.pinned.find((p) => p.id === id);
@@ -95,7 +112,11 @@ export function syncApps(host: Pick<CanvasHost, "store" | "workspace">): void {
   const apps = host.workspace.list();
   host.store.mutate((s) => {
     s.apps = apps.map((a) => ({ id: a.name, name: a.name, description: a.description }));
-    for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = structuredClone(a.data);
+    for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = resolveImages(structuredClone(a.data), host.workspace.projectDir);
+    s.shaders = Object.fromEntries(apps.flatMap((a) => {
+      const wgsl = host.workspace.shader(a.name);
+      return wgsl === null ? [] : [[a.name, wgsl]];
+    }));
   });
 }
 
@@ -128,25 +149,33 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         const data = args.data === undefined && existing ? existing.data : parsed.data;
         const shape = shapeOf(data);
 
-        store.mutate((s) => { s.status = `drawing ${name}…`; });
+        store.mutate((s) => { s.status = `Drawing ${name}`; });
         const result = await renderer.draw({
           task: appJob({
             name, brief, shape,
             sample: JSON.stringify(sampleOf(data), null, 2),
             existing: workspace.source(name),
+            shader: workspace.shader(name),
           }),
           signal: ctx?.signal,
-          save: async (source) => {
+          save: async (source, shader) => {
             if (source.trim() === "") return "the source is empty";
             const problem = await workspace.check(source);
             if (problem) return `the source does not parse: ${problem}`;
-            workspace.save({ name, description: existing?.description ?? brief.split(/(?<=[.!?])\s/)[0]!.slice(0, 140), data, brief }, source);
+            const drawsOnGpu = /\bGpuCanvas\s*\(/.test(source);
+            if (drawsOnGpu && !shader) return "the source has a GpuCanvas but no shader was given: pass the WGSL in Save's shader argument";
+            if (shader && !drawsOnGpu) return "a shader was given but the source has no GpuCanvas to run it";
+            if (shader) {
+              const wrong = checkShader(shader);
+              if (wrong) return `the shader does not compile:\n${wrong}`;
+            }
+            workspace.save({ name, description: existing?.description ?? brief.split(/(?<=[.!?])\s/)[0]!.slice(0, 140), data, brief }, source, shader);
             return null;
           },
         });
         if (!result.ok) return `Error: ${name} was not built — ${result.summary}`;
 
-        store.mutate((s) => { s.data[name] = structuredClone(data); });
+        store.mutate((s) => { s.data[name] = resolveImages(structuredClone(data), workspace.projectDir); });
         syncApps(host);
         await host.reload();
         // An app already on screen changes in place; a new one opens in the canvas.
@@ -171,7 +200,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         const parsed = parseData(args.data);
         if ("error" in parsed) return `Error: ${parsed.error}`;
         workspace.saveData({ ...app, data: parsed.data });
-        store.mutate((s) => { s.data[name] = structuredClone(parsed.data); });
+        store.mutate((s) => { s.data[name] = resolveImages(structuredClone(parsed.data), workspace.projectDir); });
         return `Updated data for ${name}.`;
       },
     },
@@ -202,7 +231,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
           name: a.name,
           description: a.description,
           brief: a.brief ?? "",
-          shape: shapeOf(store.state.data[a.name] ?? a.data),
+          shape: shapeOf(a.data),
           visible: isVisible(transcript, a.name),
         }));
         ctx?.setData?.(apps);
@@ -263,7 +292,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         const brief = (args.brief ?? "").trim();
         if (!brief) return "Error: brief is empty.";
 
-        store.mutate((s) => { s.status = `reshaping ${part}…`; });
+        store.mutate((s) => { s.status = `Reshaping ${part}`; });
         const result = await renderer.draw({
           task: shellJob({
             part, brief,

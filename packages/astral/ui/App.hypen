@@ -30,11 +30,13 @@ Row {
         .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text).marginLeft(6)
       Spacer()
-      If(@state.busy) {
-        Row {
-          Spinner().width(12).height(12)
-          Text("@{state.status}").fontSize(12).color(@state.theme.textDim)
-        }.gap(8).alignItems("center").marginRight(8).enter(fade)
+      If(@state.view.panned) {
+        Button {
+          Text("Back to start").fontSize(12).color(@state.theme.textDim)
+        }
+          .onClick(@actions.panReset)
+          .padding(6).paddingLeft(10).paddingRight(10).border("none").borderRadius(8).cursor("pointer")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       }
       Button {
         Row {
@@ -79,4 +81,4 @@ Row {
 
   If(@state.settings.open) { Settings() }
 }
-  .position("relative").width("100vw").height("100vh").backgroundColor(@state.theme.bg).fontFamily(@state.theme.font)
+  .position("relative").width("100vw").height("100vh").backgroundColor(@state.theme.bg).color(@state.theme.text).fontFamily(@state.theme.font)

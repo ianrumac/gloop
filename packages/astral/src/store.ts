@@ -26,9 +26,14 @@ export interface AstralState {
   empty: boolean;
   /** Apps open on the active thread's board (last on top), and where its chat card sits. */
   pinned: { id: string; app: string; x: number; y: number; w: number }[];
-  chatAt: { x: number; y: number };
+  chatAt: { x: number; y: number; w: number };
   /** Cards on the board, in drawing order: apps, and the chat when it shares the board. */
-  cards: { id: string; kind: "chat" | "app"; app: string; x: number; y: number; w: number }[];
+  /** Scratch list the board's pinboard writes drops into; one entry per card, same order. */
+  pins: { id: string; x: number; y: number }[];
+  /** Where the board's surface sits under its viewport (one entry; x, y <= 0), and its scratch twin. */
+  pan: { id: string; x: number; y: number }[];
+  panPins: { id: string; x: number; y: number }[];
+  cards: { id: string; kind: "chat" | "app" | "grip"; app: string; card: boolean; x: number; y: number; w: number }[];
   /** What the window is showing: which panes. */
   view: {
     chat: boolean; chatHidden: boolean;
@@ -39,6 +44,7 @@ export interface AstralState {
     chatWide: boolean;
     /** Nothing is open in the canvas. */
     canvasEmpty: boolean;
+    panned: boolean;
     /** Space kept free for the window's own buttons (macOS): above the sidebar, or left of the top bar when it is hidden. */
     inset: number;
     barInset: number;
@@ -49,6 +55,8 @@ export interface AstralState {
   apps: { id: string; name: string; description: string }[];
   /** Per-app data: `data.<AppName>`. */
   data: Record<string, unknown>;
+  /** The WGSL shader of each app that has a GpuCanvas, by app name. */
+  shaders: Record<string, string>;
   /** Style tokens the shell and apps bind to. */
   theme: Theme;
   /** Voice: what is recording or playing, and the model choices. */
@@ -88,8 +96,8 @@ export interface Transcript {
 
 export function initialState(title: string): AstralState {
   return {
-    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24 }, cards: [], apps: [], data: {},
-    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, inset: 0, barInset: 0, chromeless: false },
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24, w: 460 }, cards: [], pins: [], pan: [{ id: "surface", x: 0, y: 0 }], panPins: [{ id: "surface", x: 0, y: 0 }], apps: [], data: {}, shaders: {},
+    view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, panned: false, inset: 0, barInset: 0, chromeless: false },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],
     nav: { projectsOpen: false, settingsOpen: false, projectPath: "", error: "", model: "" },

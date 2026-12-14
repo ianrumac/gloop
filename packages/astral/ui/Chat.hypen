@@ -1,6 +1,6 @@
 // The conversation pane: the messages (or the welcome screen) and the composer.
 // Mounted full width by App.hypen, or inside a card on the board by Canvas.hypen.
-// State: @state.messages, @state.empty, @state.project, @state.suggestions [{ id, text }]
+// State: @state.messages, @state.empty, @state.busy, @state.status (what the agent is doing), @state.project, @state.suggestions [{ id, text }]
 // Actions: suggest(text); Message() renders each entry; Voice() and Composer() sit below.
 Column {
   Column {
@@ -30,6 +30,13 @@ Column {
       }
       ForEach(items: @state.messages, key: "id") {
         Message()
+      }
+      // What the agent is doing right now, as the last line of the conversation.
+      If(@state.busy) {
+        Row {
+          Column {}.width(7).height(7).borderRadius(4).backgroundColor(@state.theme.textMuted)
+          Text("@{state.status}…").fontSize(13).color(@state.theme.textMuted)
+        }.gap(10).alignItems("center").animate(pulse)
       }
     }.gap(18).width("100%").maxWidth(780).alignSelf("center").padding(24)
   }

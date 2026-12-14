@@ -15,7 +15,7 @@ export interface RenderJob {
    * Validate and store the source.  Returns an error for the render agent
    * to fix, or null once it is saved.
    */
-  save: (source: string) => Promise<string | null>;
+  save: (source: string, shader?: string) => Promise<string | null>;
   signal?: AbortSignal;
 }
 
@@ -49,10 +49,13 @@ export class Renderer {
     const save: ToolDefinition = {
       name: "Save",
       description: "Save the Hypen source for this job. Returns an error to fix, or confirms it is saved.",
-      arguments: [{ name: "source", description: "The complete Hypen source: exactly one root element" }],
+      arguments: [
+        { name: "source", description: "The complete Hypen source: exactly one root element" },
+        { name: "shader", description: "Only for an app with a GpuCanvas: the complete WGSL shader it runs", optional: true },
+      ],
       execute: async (args) => {
         attempts += 1;
-        const problem = await job.save(args.source ?? "");
+        const problem = await job.save(args.source ?? "", args.shader?.trim() ? args.shader : undefined);
         if (problem === null) {
           saved = true;
           return "Saved.";
@@ -62,7 +65,7 @@ export class Renderer {
           void agent.interrupt();
           return `Error: ${problem}\nNo attempts left.`;
         }
-        this.options.onStatus?.(`fixing (attempt ${attempts + 1})…`);
+        this.options.onStatus?.(`Fixing the drawing (attempt ${attempts + 1})`);
         return `Error: ${problem}\nFix the source and call Save again.`;
       },
     };

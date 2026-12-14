@@ -8,10 +8,14 @@
 Column {
   If(@state.voice.typing) {
     Column {
-      Input(placeholder: "Ask anything, or ask for a view")
+      // Multi-line: long messages wrap instead of running out of the box.
+      // Enter sends, Shift+Enter starts a new line.
+      Textarea(placeholder: "Ask anything, or ask for a view")
         .bind(@state.input)
         .onKey(@actions.send)
-        .width("100%").padding(14).paddingBottom(6).fontSize(14).color(@state.theme.text)
+        .rows(2).fieldSizing("content").maxHeight(220).resize("none")
+        .width("100%").padding(14).paddingBottom(6).fontSize(14).lineHeight(1.5).color(@state.theme.text)
+        .fontFamily(@state.theme.font)
         .backgroundColor("transparent").border("none").outline("none")
       Row {
         Button {
