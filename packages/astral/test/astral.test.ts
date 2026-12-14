@@ -575,3 +575,35 @@ describe("panning the board", () => {
     expect(a.store.state.view.panned).toBe(false);
   });
 });
+
+describe("GPU canvas shaders", () => {
+  test("a shader is checked by the native binary, and its message comes back", async () => {
+    const { checkShader } = await import("../src/workspace.js");
+    const { chmodSync } = await import("node:fs");
+    const dir = tmp();
+    // Stands in for `astral --check-shader <file>`: fails on a shader containing "oops".
+    const shell = join(dir, "astral");
+    writeFileSync(shell, '#!/bin/sh\nif grep -q oops "$2"; then echo "error: unknown identifier oops"; exit 1; fi\nexit 0\n');
+    chmodSync(shell, 0o755);
+    const good = "@fragment fn fs_main(in: VsOut) -> @location(0) vec4f { return vec4f(1.0); }";
+    expect(checkShader(good, shell)).toBeNull();
+    expect(checkShader(good.replace("1.0", "oops"), shell)).toBe("error: unknown identifier oops");
+    // Caught without a compiler: nothing to run.
+    expect(checkShader("", shell)).toContain("empty");
+    expect(checkShader("fn helper() {}", shell)).toContain("fs_main");
+    // No native binary (browser only): the save is not blocked.
+    expect(checkShader(good, undefined)).toBeNull();
+    expect(checkShader(good, join(dir, "missing"))).toBeNull();
+  });
+
+  test("an app's shader is saved beside it, reaches the screen state, and goes when the app drops it", () => {
+    const dir = tmp();
+    const ws = new Workspace(dir, Object.fromEntries(SHELL_PARTS.map((p) => [p, "Column {}\n"])) as any);
+    ws.init();
+    const app = { name: "Field", description: "d", data: {} };
+    ws.save(app, 'GpuCanvas(shader: @state.shaders.Field)', "@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }");
+    expect(ws.shader("Field")).toContain("fs_main");
+    ws.save(app, "Column {}");
+    expect(ws.shader("Field")).toBeNull();
+  });
+});

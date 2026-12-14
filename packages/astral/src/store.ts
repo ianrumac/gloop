@@ -55,6 +55,8 @@ export interface AstralState {
   apps: { id: string; name: string; description: string }[];
   /** Per-app data: `data.<AppName>`. */
   data: Record<string, unknown>;
+  /** The WGSL shader of each app that has a GpuCanvas, by app name. */
+  shaders: Record<string, string>;
   /** Style tokens the shell and apps bind to. */
   theme: Theme;
   /** Voice: what is recording or playing, and the model choices. */
@@ -94,7 +96,7 @@ export interface Transcript {
 
 export function initialState(title: string): AstralState {
   return {
-    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24, w: 460 }, cards: [], pins: [], pan: [{ id: "surface", x: 0, y: 0 }], panPins: [{ id: "surface", x: 0, y: 0 }], apps: [], data: {},
+    title, status: "ready", busy: false, input: "", messages: [], empty: true, pinned: [], chatAt: { x: 24, y: 24, w: 460 }, cards: [], pins: [], pan: [{ id: "surface", x: 0, y: 0 }], panPins: [{ id: "surface", x: 0, y: 0 }], apps: [], data: {}, shaders: {},
     view: { chat: true, chatHidden: false, sidebar: true, sidebarHidden: false, canvas: false, chatWide: true, canvasEmpty: true, panned: false, inset: 0, barInset: 0, chromeless: false },
     theme: { ...DEFAULT_THEME }, voice: initialVoiceState(),
     threads: [], project: { name: "", path: "" }, projects: [],

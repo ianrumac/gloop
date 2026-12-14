@@ -11,7 +11,7 @@ import { APP_CARD, CARD_MIN_W, CHAT_CARD, GRIP, type TranscriptData } from "./th
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
-import { checkAppName, isShellPart, resolveImages, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
+import { checkAppName, checkShader, isShellPart, resolveImages, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
 
 export interface CanvasHost {
   store: Store;
@@ -113,6 +113,10 @@ export function syncApps(host: Pick<CanvasHost, "store" | "workspace">): void {
   host.store.mutate((s) => {
     s.apps = apps.map((a) => ({ id: a.name, name: a.name, description: a.description }));
     for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = resolveImages(structuredClone(a.data), host.workspace.projectDir);
+    s.shaders = Object.fromEntries(apps.flatMap((a) => {
+      const wgsl = host.workspace.shader(a.name);
+      return wgsl === null ? [] : [[a.name, wgsl]];
+    }));
   });
 }
 
@@ -151,13 +155,21 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
             name, brief, shape,
             sample: JSON.stringify(sampleOf(data), null, 2),
             existing: workspace.source(name),
+            shader: workspace.shader(name),
           }),
           signal: ctx?.signal,
-          save: async (source) => {
+          save: async (source, shader) => {
             if (source.trim() === "") return "the source is empty";
             const problem = await workspace.check(source);
             if (problem) return `the source does not parse: ${problem}`;
-            workspace.save({ name, description: existing?.description ?? brief.split(/(?<=[.!?])\s/)[0]!.slice(0, 140), data, brief }, source);
+            const drawsOnGpu = /\bGpuCanvas\s*\(/.test(source);
+            if (drawsOnGpu && !shader) return "the source has a GpuCanvas but no shader was given: pass the WGSL in Save's shader argument";
+            if (shader && !drawsOnGpu) return "a shader was given but the source has no GpuCanvas to run it";
+            if (shader) {
+              const wrong = checkShader(shader);
+              if (wrong) return `the shader does not compile:\n${wrong}`;
+            }
+            workspace.save({ name, description: existing?.description ?? brief.split(/(?<=[.!?])\s/)[0]!.slice(0, 140), data, brief }, source, shader);
             return null;
           },
         });

@@ -17,7 +17,9 @@
  * message names" is a generated `When` with one `Case` per saved app.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { Engine } from "@hypen-space/server";
@@ -134,8 +136,17 @@ export class Workspace {
     return existsSync(file) ? readFileSync(file, "utf8") : null;
   }
 
-  save(app: SavedApp, source: string): void {
+  /** The WGSL shader an app's GpuCanvas runs, if it has one. */
+  shader(name: string): string | null {
+    const file = join(this.appsDir, `${name}.wgsl`);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  }
+
+  save(app: SavedApp, source: string, shader?: string): void {
     writeFileSync(join(this.appsDir, `${app.name}.hypen`), source.trimEnd() + "\n");
+    const shaderFile = join(this.appsDir, `${app.name}.wgsl`);
+    if (shader) writeFileSync(shaderFile, shader.trimEnd() + "\n");
+    else rmSync(shaderFile, { force: true });
     this.saveData(app);
     this.writeAppHost();
   }
@@ -237,6 +248,29 @@ export class Workspace {
  * A compact TypeScript-ish description of a JSON value: enough for an agent
  * to know what an app's data looks like without reading the data.
  */
+/**
+ * Compile a GpuCanvas shader with the native window's own compiler.
+ * Returns what is wrong with it, or null when it compiles — and also null
+ * when there is no native binary to ask (Astral running in a browser only):
+ * the canvas is native, so there is nothing to draw it there anyway.
+ */
+export function checkShader(wgsl: string, shell = process.env.ASTRAL_SHELL): string | null {
+  if (wgsl.trim() === "") return "the shader is empty";
+  if (!/@fragment\s+fn\s+fs_main\b/.test(wgsl)) return "the shader needs a fragment entry point: @fragment fn fs_main(...) -> @location(0) vec4f";
+  if (!shell || !existsSync(shell)) return null;
+  const dir = mkdtempSync(join(tmpdir(), "astral-wgsl-"));
+  try {
+    const file = join(dir, "shader.wgsl");
+    writeFileSync(file, wgsl);
+    const run = spawnSync(shell, ["--check-shader", file], { encoding: "utf8", timeout: 20_000 });
+    if (run.status === 0) return null;
+    if (run.status === 1) return (run.stdout || "the shader does not compile").trim().slice(0, 2000);
+    return null; // the checker itself failed; do not block the save on it
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const IMAGE_TYPES: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
 };

@@ -53,6 +53,27 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // `astral --check-shader <file>`: compile a GpuCanvas shader exactly as
+    // the window would and print what is wrong with it. The server calls
+    // this when the render agent saves one, so compile errors go back to the
+    // agent instead of leaving a blank canvas.
+    if let Some(path) = value_of(&args, "--check-shader") {
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                eprintln!("cannot read {path}: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        return match hypen_renderer_desktop::gpu_canvas::validate(&source) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                println!("{message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let (url, server) = match value_of(&args, "--connect") {
         Some(url) => (url, None),
         None => match start_server(&args) {
@@ -144,6 +165,10 @@ fn start_server(args: &[String]) -> Result<(String, Server), String> {
     command.env("ASTRAL_EXIT_WITH_PARENT", "1").stdin(Stdio::piped());
     // Tell the interface it owns the window chrome: it shows its own buttons.
     command.env("ASTRAL_CHROMELESS", "1");
+    // And where this binary is, so it can ask it to check a shader.
+    if let Ok(exe) = std::env::current_exe() {
+        command.env("ASTRAL_SHELL", exe);
+    }
 
     let child = command
         .spawn()

@@ -27,7 +27,8 @@ export const UI_GUIDE = `The ui object draws on the user's screen. Most turns do
   The brief says what to show and how it should behave; the render agent decides how it looks. Shape the data for display first (flatten trees into rows with a depth, precompute labels) — the UI language has no loops other than over a list and no recursion.
 - Apps are cached per project. Before building, check ui.list(): if an app already fits, refresh it with ui.setData(name, data) and ui.show(name) instead of rebuilding. ui.show(name, "inline") embeds an app in the conversation itself — only when it is part of the flow of an answer; the board is the default. Call ui.render again with the same name only to change what the app looks like.
 - An app can talk back: describe a button in the brief ("a Refresh button that emits 'refresh'") and its click arrives to you as a message "[ui event] {...}".
-- Anything the built-in components cannot show can still be drawn. Two ways, both through ui.render:
+- Anything the built-in components cannot show can still be drawn. Three ways, all through ui.render:
+  * A GPU canvas — the real escape hatch: the app runs its own shader on the GPU and can draw anything at all, every frame — a simulation, a fractal, a field, 3D, a hundred thousand points, an animated or pointer-reactive visual. Say "GPU canvas" in the brief and describe what it should look like and how it moves; the render agent writes the shader. Numbers reach the shader as one flat list, so pass them as a flat array of numbers in the data (say values: [x0, y0, r0, x1, y1, r1, …]) and say in the brief what each position means. It draws no text: ask for ordinary labels beside or over it. It shows in the native window only.
   * A custom drawing — a graph of nodes and edges, a timeline, a flame chart, a map, a diagram. Work out the geometry yourself and pass it as data: give every element a position in a coordinate space you choose (say 0–1000 by 0–600, y pointing up), and pass shapes as SVG path strings in those coordinates, e.g. { width: 1000, height: 600, edges: [{ id, d: "M 120 80 C 200 80 200 200 280 200" }], nodes: [{ id, x: 120, y: 80, label }] }. Say "custom drawing" in the brief and what is clickable; the render agent draws paths, lines and points in your coordinates and pins ordinary components (labels, buttons) at the points you give.
   * A picture made by any tool you can run — matplotlib, graphviz, a script that writes PNG. Write the file inside the project and pass { "$image": "relative/path.png" } anywhere in the data; it reaches the app as the picture. Call ui.setData again after regenerating the file. Prefer a drawing when the user will click on parts of it; a picture when a library already draws it well.
 - ui.reshape(part, brief) changes the interface itself: "Message" is how each message looks, "Composer" is the input card, "Sidebar" is the project / thread list, "Chat" the conversation pane, "Canvas" the app tabs, "Voice" the voice panel, "App" is the layout of the whole window. Use it when the user asks for the interface, not the content, to change. ui.revertShell(part) undoes the last change to a part; ui.resetShell() restores the original.
@@ -45,7 +46,8 @@ export const TOOLS_GUIDE = `You have tools that draw on the user's screen, named
 - RenderApp(name, brief, data) builds an app and opens it as a card on the board. Gather the real data first; pass it as JSON. The brief says what to show and how it should behave; a render agent decides how it looks. Shape the data for display (flatten trees into rows with a depth, precompute labels) — the UI language has no loops other than over a list and no recursion.
 - Apps are cached per project. Call ListApps first: if one already fits, refresh it with SetAppData(name, data) and ShowApp(name) instead of rebuilding. ShowApp(name, "inline") embeds an app in the conversation; the board is the default.
 - An app can talk back: describe a button in the brief ("a Refresh button that emits 'refresh'") and its click arrives to you as a message "[ui event] {...}".
-- Anything the built-in components cannot show can still be drawn. Two ways, both through RenderApp:
+- Anything the built-in components cannot show can still be drawn. Three ways, all through RenderApp:
+  * A GPU canvas — the real escape hatch: the app runs its own shader on the GPU and can draw anything at all, every frame — a simulation, a fractal, a field, 3D, a hundred thousand points, an animated or pointer-reactive visual. Say "GPU canvas" in the brief and describe what it should look like and how it moves; the render agent writes the shader. Numbers reach the shader as one flat list, so pass them as a flat array of numbers in the data (say values: [x0, y0, r0, x1, y1, r1, …]) and say in the brief what each position means. It draws no text: ask for ordinary labels beside or over it. It shows in the native window only.
   * A custom drawing — a graph of nodes and edges, a timeline, a flame chart, a map, a diagram. Work out the geometry yourself and pass it as data: give every element a position in a coordinate space you choose (say 0–1000 by 0–600, y pointing up), and pass shapes as SVG path strings in those coordinates, e.g. { width: 1000, height: 600, edges: [{ id, d: "M 120 80 C 200 80 200 200 280 200" }], nodes: [{ id, x: 120, y: 80, label }] }. Say "custom drawing" in the brief and what is clickable; the render agent draws paths, lines and points in your coordinates and pins ordinary components (labels, buttons) at the points you give.
   * A picture made by any tool you can run — matplotlib, graphviz, a script that writes PNG. Write the file inside the project and pass { "$image": "relative/path.png" } anywhere in the data; it reaches the app as the picture. Call SetAppData again after regenerating the file. Prefer a drawing when the user will click on parts of it; a picture when a library already draws it well.
 - SetTheme(theme) restyles everything at once. ReshapeShell(part, brief) changes the interface itself; RevertShell(part) and ResetShell undo that.
@@ -79,6 +81,27 @@ Column {
       }
     }.height(360).width("100%")
   Path(d:) takes an SVG path string in the chart's coordinates; Marker pins ordinary components at a point (anchor: bottom, left, right or center — always give one). The range in Chart(x: [..], y: [..]) must be literal numbers: use the width and height from the sample data. The geometry comes in the data — never invent coordinates.
+- GPU canvas — draw anything with your own shader: GpuCanvas(shader: @state.shaders.<Name>, data: @state.data.<Name>.values).height(360).width("100%").borderRadius(@state.theme.radius).onError(@actions.emit, event: "shader_error", app: "<Name>"). Pass the WGSL in Save's shader argument (never inside the Hypen source); it is compiled when you save and errors come back with line numbers. Other props: vertices: 6, instances: 1000, topology: "triangles" | "triangle-strip" | "lines" | "line-strip" | "points", animate: true | false (default: animated when the shader reads frame.time).
+  Declared for you, do not redeclare:
+    struct Frame { size: vec2f, time: f32, scale: f32, mouse: vec2f, pressed: f32, count: f32 }
+    @group(0) @binding(0) var<uniform> frame: Frame;             // size and mouse in pixels (mouse relative to the canvas, y down), time in seconds, count = number of data values
+    @group(0) @binding(1) var<storage, read> data: array<f32>;   // the flat number list from data:
+  Simplest form, one function shading every pixel (uv is 0..1, y down; VsOut is declared for you when you write no vertex stage):
+    @fragment fn fs_main(in: VsOut) -> @location(0) vec4f {
+      let p = (in.uv - 0.5) * vec2f(frame.size.x / frame.size.y, 1.0);
+      let glow = 0.02 / abs(length(p) - 0.3 - 0.05 * sin(frame.time));
+      return vec4f(vec3f(0.95, 0.65, 0.35) * glow, 1.0);
+    }
+  Geometry form, your own vertex stage (no vertex buffers: compute positions from the indices and data; clip space is -1..1, y up). Here one quad per data triple (x, y, radius in pixels), drawn with vertices: 6, instances: <count / 3>:
+    struct V { @builtin(position) pos: vec4f, @location(0) q: vec2f }
+    @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+      var corners = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1));
+      let c = vec2f(data[i * 3u], data[i * 3u + 1u]); let r = data[i * 3u + 2u];
+      let px = c + corners[v] * r;
+      var o: V; o.pos = vec4f(px.x / frame.size.x * 2.0 - 1.0, 1.0 - px.y / frame.size.y * 2.0, 0.0, 1.0); o.q = corners[v]; return o;
+    }
+    @fragment fn fs_main(in: V) -> @location(0) vec4f { let a = 1.0 - smoothstep(0.9, 1.0, length(in.q)); return vec4f(0.95, 0.65, 0.35, a); }
+  Return straight (not premultiplied) alpha; alpha 0 lets the card show through. WGSL is strict: literals must match their type (1.0 for f32, 1u for u32), every vec constructor names its type, no implicit casts (f32(i)). The canvas cannot draw text and theme colours are not available inside the shader — pick colours that read on a dark or light card, and put titles, legends and buttons in ordinary components around it (or over it, in a Stack).
 - Pictures: a data field whose sample value starts with "data:image" is a picture made by a tool. Show it with Image(src: "@{state.data.<Name>.plot}").width("100%").borderRadius(@state.theme.radius).
 - Control flow: ForEach(items: @state..., key: "id") { ... @{item.field} ... }, If(@state.x) { }, When(@item.kind) { Case("a") { } Case("b") { } }.
 - Bindings: "@{state.data.<Name>.title}" inside strings, bare @state.x / @item.x as argument values. Expressions work: "@{item.done ? '#22c55e' : '#6b7280'}", "@{item.id == state.data.<Name>.selected ? '#1e1b4b' : 'transparent'}".
@@ -116,7 +139,7 @@ An app sits in a card the user can resize: make the root fill the width (.width(
 Keep it quiet and dense: 12–14px text, no decoration that carries no information.`;
 }
 
-export function appJob(job: { name: string; brief: string; shape: string; sample: string; existing: string | null }): string {
+export function appJob(job: { name: string; brief: string; shape: string; sample: string; existing: string | null; shader?: string | null }): string {
   return `Build the app "${job.name}".
 
 Brief: ${job.brief}
@@ -126,7 +149,7 @@ ${job.shape}
 
 A sample of the data (arrays and strings cut short):
 ${job.sample}
-${job.existing ? `\nThe app already exists; this is its current source — change it to fit the brief:\n${job.existing}\n` : ""}
+${job.existing ? `\nThe app already exists; this is its current source — change it to fit the brief:\n${job.existing}\n` : ""}${job.existing && job.shader ? `\nAnd the shader its GpuCanvas runs (pass the whole shader again when you save, changed or not):\n${job.shader}\n` : ""}
 Everything that can change belongs in the data, not the template: the same template must keep working when the data is refreshed with the same shape.`;
 }
 
