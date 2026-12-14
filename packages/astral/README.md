@@ -78,12 +78,22 @@ the project switcher.
 - A **thread** is one conversation with its own agent and history, in
   `.astral/conversations/<id>/`. Threads keep running when another is on
   screen. `Cmd/Ctrl+N` starts one.
-- **The board** is a pinboard. An app opens on it as a card; once one is open
-  the chat is a card there too, and everything is arranged by dragging cards
-  by their headers (positions are kept per thread). `Hide chat` removes the
-  chat card and leaves a composer under the board; the sidebar hides too. Apps
-  are not part of the chat unless the agent places one inline on purpose
-  (`ui.show(name, "inline")`).
+- **The board** is a dotted surface with cards on it. An app opens as a card;
+  once one is open the chat is a card there too. Drag a card by its header to
+  move it, drag the `↔` handle in its header to change its width (an app's card
+  is always as tall as the app needs), and drag the surface itself to move
+  around the board — `Back to start` returns. Positions and widths are kept per
+  thread. `Hide chat` removes the chat card and leaves a composer under the
+  board; the sidebar hides too. Apps are not part of the chat unless the agent
+  places one inline on purpose (`ui.show(name, "inline")`).
+- The agent answers questions in text and draws only when asked for a view.
+  What it is doing shows as the last line of the conversation.
+- **Custom rendering.** When no component fits, the agent computes the
+  geometry itself and the app draws it on a free canvas — Hypen's `Chart` with
+  a fixed coordinate space, `Path` for arbitrary shapes and `Marker` to pin
+  ordinary components at points (a node graph, a timeline, a map). A picture
+  made by any tool (matplotlib, graphviz, …) is shown by passing
+  `{ "$image": "plots/loss.png" }` anywhere in an app's data.
 - In the conversation, a run of tool calls is one collapsed line
   ("3 steps") that expands to the calls; replies render markdown as
   paragraphs, headings, lists and code; a question the agent asks is answered

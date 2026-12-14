@@ -11,7 +11,7 @@ import { APP_CARD, CARD_MIN_W, CHAT_CARD, GRIP, type TranscriptData } from "./th
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
 import { PRESETS, resolveTheme, THEME_TOKENS, type Theme } from "./theme.js";
-import { checkAppName, isShellPart, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
+import { checkAppName, isShellPart, resolveImages, sampleOf, shapeOf, SHELL_PARTS, type Workspace } from "./workspace.js";
 
 export interface CanvasHost {
   store: Store;
@@ -112,7 +112,7 @@ export function syncApps(host: Pick<CanvasHost, "store" | "workspace">): void {
   const apps = host.workspace.list();
   host.store.mutate((s) => {
     s.apps = apps.map((a) => ({ id: a.name, name: a.name, description: a.description }));
-    for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = structuredClone(a.data);
+    for (const a of apps) if (!(a.name in s.data)) s.data[a.name] = resolveImages(structuredClone(a.data), host.workspace.projectDir);
   });
 }
 
@@ -163,7 +163,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         });
         if (!result.ok) return `Error: ${name} was not built — ${result.summary}`;
 
-        store.mutate((s) => { s.data[name] = structuredClone(data); });
+        store.mutate((s) => { s.data[name] = resolveImages(structuredClone(data), workspace.projectDir); });
         syncApps(host);
         await host.reload();
         // An app already on screen changes in place; a new one opens in the canvas.
@@ -188,7 +188,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
         const parsed = parseData(args.data);
         if ("error" in parsed) return `Error: ${parsed.error}`;
         workspace.saveData({ ...app, data: parsed.data });
-        store.mutate((s) => { s.data[name] = structuredClone(parsed.data); });
+        store.mutate((s) => { s.data[name] = resolveImages(structuredClone(parsed.data), workspace.projectDir); });
         return `Updated data for ${name}.`;
       },
     },
@@ -219,7 +219,7 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
           name: a.name,
           description: a.description,
           brief: a.brief ?? "",
-          shape: shapeOf(store.state.data[a.name] ?? a.data),
+          shape: shapeOf(a.data),
           visible: isVisible(transcript, a.name),
         }));
         ctx?.setData?.(apps);

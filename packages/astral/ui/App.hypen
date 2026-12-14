@@ -30,6 +30,14 @@ Row {
         .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
       Text("@{state.title}").fontSize(13).fontWeight(600).color(@state.theme.text).marginLeft(6)
       Spacer()
+      If(@state.view.panned) {
+        Button {
+          Text("Back to start").fontSize(12).color(@state.theme.textDim)
+        }
+          .onClick(@actions.panReset)
+          .padding(6).paddingLeft(10).paddingRight(10).border("none").borderRadius(8).cursor("pointer")
+          .backgroundColor({default: "transparent", hover: "rgba(128,128,128,0.16)", active: "rgba(128,128,128,0.26)"}).transition(120)
+      }
       Button {
         Row {
           Icon(@resources.chat, size: 15)

@@ -536,3 +536,42 @@ describe("store", () => {
     expect(checkAppName("../Evil")).not.toBeNull();
   });
 });
+
+describe("pictures in app data", () => {
+  test("an $image reference becomes the picture on screen and stays a reference on disk", async () => {
+    const { resolveImages, shapeOf, sampleOf } = await import("../src/workspace.js");
+    const dir = tmp();
+    writeFileSync(join(dir, "plot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(dir, "notes.txt"), "not a picture");
+    const data = { title: "Loss", plot: { $image: "plot.png" }, rows: [{ thumb: { $image: "plot.png" } }] };
+    expect(resolveImages(data, dir)).toEqual({
+      title: "Loss", plot: "data:image/png;base64,iVBORw==", rows: [{ thumb: "data:image/png;base64,iVBORw==" }],
+    });
+    // The render agent is told it is a picture, not handed megabytes of base64.
+    expect(shapeOf(data)).toBe("{ title: string; plot: image; rows: Array<{ thumb: image }> }");
+    expect(sampleOf(data)).toMatchObject({ plot: "data:image/png;base64,…" });
+    // Nothing outside the project, nothing that is not a picture, nothing missing.
+    expect(resolveImages({ $image: "../outside.png" }, dir)).toBe("");
+    expect(resolveImages({ $image: "notes.txt" }, dir)).toBe("");
+    expect(resolveImages({ $image: "gone.png" }, dir)).toBe("");
+    // An object that merely has an $image key among others is ordinary data.
+    expect(resolveImages({ $image: "plot.png", note: "x" }, dir)).toEqual({ $image: "plot.png", note: "x" });
+  });
+});
+
+describe("panning the board", () => {
+  test("dragging the surface moves it, within its limits, and it can be put back", async () => {
+    const a = await boot();
+    const act = (name: string, payload: unknown = {}) =>
+      (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state: a.store.state, context: undefined });
+    expect(a.store.state.pan).toEqual([{ id: "surface", x: 0, y: 0 }]);
+    act("panMoved", { item: "surface", x: -240.4, y: -120 });
+    expect(a.store.state.pan).toEqual([{ id: "surface", x: -240, y: -120 }]);
+    expect(a.store.state.view.panned).toBe(true);
+    act("panMoved", { item: "surface", x: 300, y: -99999 }); // never right of / below its start, never off the end
+    expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: -3200 });
+    act("panReset");
+    expect(a.store.state.pan[0]).toMatchObject({ x: 0, y: 0 });
+    expect(a.store.state.view.panned).toBe(false);
+  });
+});

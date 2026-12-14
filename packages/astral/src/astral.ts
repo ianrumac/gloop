@@ -162,6 +162,10 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   // Which panes show is the user's choice (hide the chat, hide the sidebar);
   // the rest follows from what is open in the canvas.
   const panes = { chat: true, sidebar: true };
+  // How far the board's surface has been dragged. It only moves up and left of
+  // its start, so the cards' own coordinates never go negative.
+  const pan = { x: 0, y: 0 };
+  const PAN_LIMIT = { x: 4800, y: 3200 };
   // Set by the native window when it draws under a transparent title bar.
   const titlebarInset = Number(process.env.ASTRAL_TITLEBAR_INSET ?? 0) || 0;
   const layout = (s: AstralState) => {
@@ -177,6 +181,8 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       { id: gripId(card.id), kind: "grip" as const, app: "", card: false, x: card.x + card.w - GRIP.inset, y: card.y + GRIP.top, w: GRIP.size },
     ]);
     s.pins = s.cards.map((c) => ({ id: c.id, x: c.x, y: c.y }));
+    s.pan = [{ id: "surface", ...pan }];
+    s.panPins = [{ id: "surface", ...pan }];
     s.view = {
       chat: panes.chat, chatHidden: !panes.chat,
       sidebar: panes.sidebar, sidebarHidden: !panes.sidebar,
@@ -184,6 +190,8 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       canvas: open || !panes.chat,
       chatWide: panes.chat && !open,
       canvasEmpty: !open,
+      // The board has been dragged away from where it starts.
+      panned: pan.x !== 0 || pan.y !== 0,
       inset: titlebarInset,
       // Without the sidebar the window buttons sit over the top bar instead.
       barInset: titlebarInset > 0 && !panes.sidebar ? 78 : 0,
@@ -455,6 +463,14 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     .onAction("windowMinimize", () => {})
     .onAction("windowMaximize", () => {})
     // Panes
+    .onAction<{ x?: number; y?: number }>("panMoved", ({ action }) => {
+      const { x, y } = action.payload ?? {};
+      if (typeof x !== "number" || typeof y !== "number") return;
+      pan.x = Math.min(0, Math.max(-PAN_LIMIT.x, Math.round(x)));
+      pan.y = Math.min(0, Math.max(-PAN_LIMIT.y, Math.round(y)));
+      store.mutate(layout);
+    })
+    .onAction("panReset", () => { pan.x = 0; pan.y = 0; store.mutate(layout); })
     .onAction("toggleChat", () => { panes.chat = !panes.chat; store.mutate(layout); })
     .onAction("toggleSidebar", () => { panes.sidebar = !panes.sidebar; store.mutate(layout); })
     .onAction<{ path?: string; value?: unknown }>("set", ({ action }) => {

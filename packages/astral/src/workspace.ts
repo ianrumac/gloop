@@ -17,8 +17,8 @@
  * message names" is a generated `When` with one `Case` per saved app.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { Engine } from "@hypen-space/server";
 
@@ -70,7 +70,10 @@ export class Workspace {
   readonly appsDir: string;
   private engine: Engine | null = null;
 
+  readonly projectDir: string;
+
   constructor(projectDir: string, private readonly seed: Record<ShellPart, string>) {
+    this.projectDir = resolve(projectDir);
     this.uiDir = resolve(projectDir, ".astral", "ui");
     this.appsDir = join(this.uiDir, "apps");
   }
@@ -234,8 +237,50 @@ export class Workspace {
  * A compact TypeScript-ish description of a JSON value: enough for an agent
  * to know what an app's data looks like without reading the data.
  */
+const IMAGE_TYPES: Record<string, string> = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+};
+const IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+
+/** `{ "$image": "plots/loss.png" }` — a picture on disk that an app shows. */
+function imageRef(value: unknown): string | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  const path = (value as { $image?: unknown }).$image;
+  return keys.length === 1 && typeof path === "string" ? path : null;
+}
+
+/**
+ * App data as the screen needs it: every `{ "$image": path }` becomes the
+ * picture itself (a data URI an Image can show).  The saved data keeps the
+ * reference, so a picture that is regenerated shows its new contents the
+ * next time the data is set.  Only files inside the project are read; one
+ * that is missing, too large or not a picture becomes "".
+ */
+export function resolveImages(value: unknown, projectDir: string): unknown {
+  const path = imageRef(value);
+  if (path !== null) {
+    const root = resolve(projectDir);
+    const file = resolve(root, path);
+    const type = IMAGE_TYPES[extname(file).toLowerCase()];
+    if (!type || !(file === root || file.startsWith(root + sep))) return "";
+    try {
+      if (statSync(file).size > IMAGE_MAX_BYTES) return "";
+      return `data:${type};base64,${readFileSync(file).toString("base64")}`;
+    } catch {
+      return "";
+    }
+  }
+  if (Array.isArray(value)) return value.map((v) => resolveImages(v, projectDir));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveImages(v, projectDir)]));
+  }
+  return value;
+}
+
 export function shapeOf(value: unknown, depth = 0): string {
   if (value === null) return "null";
+  if (imageRef(value) !== null) return "image";
   if (Array.isArray(value)) {
     return value.length === 0 ? "[]" : `Array<${shapeOf(value[0], depth + 1)}>`;
   }
@@ -251,6 +296,7 @@ export function shapeOf(value: unknown, depth = 0): string {
 
 /** A small, representative cut of a JSON value: short arrays, short strings. */
 export function sampleOf(value: unknown, depth = 0): unknown {
+  if (imageRef(value) !== null) return "data:image/png;base64,…";
   if (typeof value === "string") return value.length > 80 ? `${value.slice(0, 80)}…` : value;
   if (Array.isArray(value)) return value.slice(0, 3).map((v) => sampleOf(v, depth + 1));
   if (value !== null && typeof value === "object") {
