@@ -21,7 +21,8 @@ if (flag("help")) {
   --model <id>      OpenRouter model for this run (default: the one in settings)
   --demo            run without a model, with a canned "experiment tree" answer
   --resume [id]     open the most recent thread of this project, or the one named
-  --reset-shell     restore the stock chat shell (apps are kept)`);
+  --reset-shell     restore the stock chat shell (apps are kept)
+  --say <text>      send this as the first message once Astral is up`);
   process.exit(0);
 }
 
@@ -50,6 +51,9 @@ console.log(`    web     http://localhost:${astral.port}`);
 console.log(`    native  ws://localhost:${astral.port}   (astral --connect …)`);
 console.log(`    ui      ${astral.workspace.uiDir}`);
 console.log(`    project ${astral.projectDir}\n`);
+
+// A first message from the command line: `astral --say "show me the test results"`.
+if (value("say")) astral.send(value("say")!);
 
 const shutdown = async () => { await running.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);

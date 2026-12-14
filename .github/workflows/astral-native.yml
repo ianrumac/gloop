@@ -1,0 +1,97 @@
+name: Astral native
+
+# Builds the native Astral window and its standalone server, runs them once,
+# and keeps the binaries (and a screenshot of the running window) as an artifact.
+on:
+  push:
+    branches: [main, ir/adoring-shannon-5n1oz1]
+    paths: ["packages/astral/**", ".github/workflows/astral-native.yml"]
+  pull_request:
+    paths: ["packages/astral/**", ".github/workflows/astral-native.yml"]
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Tests
+        working-directory: packages/astral
+        run: bun test
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/astral/shell/target
+          key: astral-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/astral/shell/Cargo.lock') }}
+
+      - name: Build the window
+        working-directory: packages/astral/shell
+        run: cargo build --release
+
+      - name: Build the standalone server
+        working-directory: packages/astral
+        run: bun build --compile bin/astral.ts --outfile shell/target/release/astral-server
+
+      - name: Package
+        run: |
+          mkdir -p dist/astral-macos-arm64
+          cp packages/astral/shell/target/release/astral packages/astral/shell/target/release/astral-server dist/astral-macos-arm64/
+          # Built here, not downloaded by a browser, but a download will be quarantined: say how to clear it.
+          printf 'Astral — macOS (Apple silicon)\n\n  ./astral --demo     try it with no key\n  ./astral            real use, in the current folder; add a key in Settings\n\nKeep astral and astral-server together. The binaries are not signed: after\ndownloading, run  xattr -dr com.apple.quarantine .  in this folder once.\n' > dist/astral-macos-arm64/README.txt
+          tar -C dist -czf dist/astral-macos-arm64.tar.gz astral-macos-arm64
+
+      # Runs the packaged pair from an empty folder, as a user would: the window
+      # must open, start its server, and draw the demo's app onto the board.
+      - name: Smoke test
+        run: |
+          set -x
+          mkdir -p "$RUNNER_TEMP/project" "$RUNNER_TEMP/home"
+          cd "$RUNNER_TEMP/project"
+          ASTRAL_HOME="$RUNNER_TEMP/home" RUST_LOG=info \
+            "$GITHUB_WORKSPACE/dist/astral-macos-arm64/astral" --demo --port 4321 \
+            --say "show me a tree of all the experiments we are running" > "$RUNNER_TEMP/astral.log" 2>&1 &
+          APP=$!
+          ok=""
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:4321/__hypen__/health > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          test -n "$ok" || { echo "server never came up"; cat "$RUNNER_TEMP/astral.log"; exit 1; }
+          sleep 20
+          screencapture -x "$GITHUB_WORKSPACE/dist/macos-window.png" || true
+          kill -0 "$APP" || { echo "the window exited"; cat "$RUNNER_TEMP/astral.log"; exit 1; }
+          # The demo agent drew its app: the project now has it cached.
+          test -f "$RUNNER_TEMP/project/.astral/ui/apps/ExperimentTree.hypen"
+          # A native client connected to the server (not only the server running).
+          grep -q "Sent initialTree" "$RUNNER_TEMP/astral.log"
+          kill "$APP"; sleep 3
+          # Closing the window takes the server with it.
+          ! curl -sf http://127.0.0.1:4321/__hypen__/health > /dev/null
+          tail -n 40 "$RUNNER_TEMP/astral.log"
+
+      - name: Keep the log on failure
+        if: failure()
+        run: cp "$RUNNER_TEMP/astral.log" dist/astral.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: astral-macos-arm64
+          path: |
+            dist/astral-macos-arm64.tar.gz
+            dist/macos-window.png
+            dist/astral.log
+          if-no-files-found: warn
