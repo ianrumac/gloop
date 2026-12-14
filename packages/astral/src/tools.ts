@@ -7,6 +7,7 @@
 
 import type { ToolDefinition } from "@hypen-space/gloop-loop";
 import type { Store } from "./store.js";
+import { checkLogic } from "./logic.js";
 import { APP_CARD, CARD_MIN, CHAT_CARD, type TranscriptData } from "./thread.js";
 import type { Renderer } from "./renderer.js";
 import { appJob, shellJob } from "./prompt.js";
@@ -164,9 +165,10 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
             sample: JSON.stringify(sampleOf(data), null, 2),
             existing: workspace.source(name),
             shader: workspace.shader(name),
+            logic: workspace.logic(name),
           }),
           signal: ctx?.signal,
-          save: async (source, shader) => {
+          save: async (source, shader, logic) => {
             if (source.trim() === "") return "the source is empty";
             const problem = await workspace.check(source);
             if (problem) return `the source does not parse: ${problem}`;
@@ -177,7 +179,11 @@ export function canvasTools(host: CanvasHost): ToolDefinition[] {
               const wrong = checkShader(shader);
               if (wrong) return `the shader does not compile:\n${wrong}`;
             }
-            workspace.save({ name, description: existing?.description ?? brief.split(/(?<=[.!?])\s/)[0]!.slice(0, 140), data, brief }, source, shader);
+            if (logic) {
+              const wrong = await checkLogic(logic, data);
+              if (wrong) return `the logic does not work: ${wrong}`;
+            }
+            workspace.save({ name, description: existing?.description ?? brief.split(/(?<=[.!?])\s/)[0]!.slice(0, 140), data, brief }, source, shader, logic);
             return null;
           },
         });

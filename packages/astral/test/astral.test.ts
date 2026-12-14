@@ -626,3 +626,41 @@ describe("GPU canvas shaders", () => {
     expect(ws.shader("Field")).toBeNull();
   });
 });
+
+describe("app logic", () => {
+  const LOGIC = `export default {
+  zoom_in(data) { data.zoom = Math.min(2, (data.zoom ?? 1) * 2); data.label = Math.round(data.zoom * 100) + "%"; },
+  pick(data, { id }) { data.selected = id ?? null; },
+};`;
+
+  test("an event the app has a handler for runs in the app; any other goes to the agent", async () => {
+    const a = await boot();
+    const act = (name: string, payload: unknown = {}) =>
+      (a.server as any)._module.handlers.onAction.get(name)({ action: { payload }, state: a.store.state, context: undefined });
+    const ws = new Workspace(dir, Object.fromEntries(SHELL_PARTS.map((p) => [p, "Column {}\n"])) as any);
+    ws.save({ name: "Graph", description: "d", data: { zoom: 1, label: "100%" } }, 'Text("@{state.data.Graph.label}")', undefined, LOGIC);
+    a.store.mutate((s) => { s.data.Graph = { zoom: 1, label: "100%" }; });
+    const before = a.store.state.messages.length;
+
+    await act("emit", { event: "zoom_in", app: "Graph" });
+    expect(a.store.state.data.Graph).toEqual({ zoom: 2, label: "200%" });
+    await act("emit", { event: "pick", app: "Graph", id: "n7" });
+    expect(a.store.state.data.Graph).toMatchObject({ selected: "n7" });
+    expect(a.store.state.messages.length).toBe(before); // the agent heard nothing
+    expect(a.store.state.busy).toBe(false);
+
+    await act("emit", { event: "refresh", app: "Graph" }); // no handler: the agent's
+    await a.idle();
+    expect(a.store.state.messages.length).toBeGreaterThan(before);
+  });
+
+  test("logic is checked when it is saved", async () => {
+    const { checkLogic } = await import("../src/logic.js");
+    expect(await checkLogic(LOGIC, { zoom: 1 })).toBeNull();
+    expect(await checkLogic("export default { a(data) { return data.missing.field; } }", {})).toContain('handler "a" throws');
+    expect(await checkLogic("export default 3", {})).toContain("export default");
+    expect(await checkLogic("export default { a: 1 }", {})).toContain("not a function");
+    expect(await checkLogic("this is not javascript", {})).not.toBeNull();
+    expect(await checkLogic("", {})).toContain("empty");
+  });
+});

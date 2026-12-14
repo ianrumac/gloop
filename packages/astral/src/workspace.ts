@@ -142,7 +142,16 @@ export class Workspace {
     return existsSync(file) ? readFileSync(file, "utf8") : null;
   }
 
-  save(app: SavedApp, source: string, shader?: string): void {
+  /** The handlers an app runs itself (see logic.ts), if it has any. */
+  logic(name: string): string | null {
+    const file = join(this.appsDir, `${name}.mjs`);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  }
+
+  save(app: SavedApp, source: string, shader?: string, logic?: string): void {
+    const logicFile = join(this.appsDir, `${app.name}.mjs`);
+    if (logic) writeFileSync(logicFile, logic.trimEnd() + "\n");
+    else rmSync(logicFile, { force: true });
     writeFileSync(join(this.appsDir, `${app.name}.hypen`), source.trimEnd() + "\n");
     const shaderFile = join(this.appsDir, `${app.name}.wgsl`);
     if (shader) writeFileSync(shaderFile, shader.trimEnd() + "\n");
@@ -310,6 +319,21 @@ export function resolveImages(value: unknown, projectDir: string): unknown {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveImages(v, projectDir)]));
   }
   return value;
+}
+
+/**
+ * `live` is app data as the screen has it (pictures resolved); `saved` is
+ * what is on disk.  Returns `live` with every picture put back as the
+ * `{ "$image": path }` reference `saved` has in the same place.
+ */
+export function keepImageRefs(live: unknown, saved: unknown): unknown {
+  if (imageRef(saved) !== null && typeof live === "string") return saved;
+  if (Array.isArray(live)) return live.map((v, i) => keepImageRefs(v, Array.isArray(saved) ? saved[i] : undefined));
+  if (live !== null && typeof live === "object") {
+    const from = saved !== null && typeof saved === "object" ? (saved as Record<string, unknown>) : {};
+    return Object.fromEntries(Object.entries(live).map(([k, v]) => [k, keepImageRefs(v, from[k])]));
+  }
+  return live;
 }
 
 export function shapeOf(value: unknown, depth = 0): string {

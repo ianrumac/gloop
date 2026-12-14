@@ -15,7 +15,7 @@ export interface RenderJob {
    * Validate and store the source.  Returns an error for the render agent
    * to fix, or null once it is saved.
    */
-  save: (source: string, shader?: string) => Promise<string | null>;
+  save: (source: string, shader?: string, logic?: string) => Promise<string | null>;
   signal?: AbortSignal;
 }
 
@@ -52,10 +52,11 @@ export class Renderer {
       arguments: [
         { name: "source", description: "The complete Hypen source: exactly one root element" },
         { name: "shader", description: "Only for an app with a GpuCanvas: the complete WGSL shader it runs", optional: true },
+        { name: "logic", description: "The app's own event handlers, as a JavaScript module: export default { eventName(data, payload) { ... } }. For every interaction that needs no agent.", optional: true },
       ],
       execute: async (args) => {
         attempts += 1;
-        const problem = await job.save(args.source ?? "", args.shader?.trim() ? args.shader : undefined);
+        const problem = await job.save(args.source ?? "", args.shader?.trim() ? args.shader : undefined, args.logic?.trim() ? args.logic : undefined);
         if (problem === null) {
           saved = true;
           return "Saved.";

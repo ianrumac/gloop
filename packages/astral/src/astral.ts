@@ -18,7 +18,8 @@ import { HypenApp } from "@hypen-space/core";
 import { RemoteServer } from "@hypen-space/server";
 import { OpenRouterProvider, type AIProvider, type ToolDefinition } from "@hypen-space/gloop-loop";
 import { Store, setPath, type AstralState } from "./store.js";
-import { Workspace } from "./workspace.js";
+import { keepImageRefs, Workspace } from "./workspace.js";
+import { AppLogic } from "./logic.js";
 import { SEED_SHELL } from "./seed.js";
 import { ICONS } from "./icons.js";
 import { Renderer } from "./renderer.js";
@@ -161,6 +162,18 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
   // ── Layout ───────────────────────────────────────────────────────────
   // Which panes show is the user's choice (hide the chat, hide the sidebar);
   // the rest follows from what is open in the canvas.
+  // What apps do without the agent, and writing the result back, a moment later.
+  const appLogic = new AppLogic(workspace.appsDir);
+  const pendingSaves = new Map<string, ReturnType<typeof setTimeout>>();
+  const saveAppData = (name: string) => {
+    clearTimeout(pendingSaves.get(name));
+    pendingSaves.set(name, setTimeout(() => {
+      pendingSaves.delete(name);
+      const app = workspace.read(name);
+      // Never a resolved picture: keep any { $image } the saved data has.
+      if (app) workspace.saveData({ ...app, data: keepImageRefs(structuredClone(store.state.data[name]), app.data) });
+    }, 600));
+  };
   const panes = { chat: true, sidebar: true };
   // How far the board's surface has been dragged. It only moves up and left of
   // its start, so the cards' own coordinates never go negative.
@@ -527,9 +540,27 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
       const value = action.payload?.value;
       store.mutate((s) => setPath(s as unknown as Record<string, unknown>, path, structuredClone(value)));
     })
-    .onAction<Record<string, unknown>>("emit", ({ action }) => {
+    // An app's event: run by the app's own logic when it has a handler for it
+    // (instant, no model), otherwise handed to the agent.
+    .onAction<Record<string, unknown>>("emit", async ({ action }) => {
       const payload = action.payload ?? {};
-      threads.active.send(`[ui event] ${JSON.stringify(payload)}`, false);
+      const app = typeof payload.app === "string" ? payload.app : "";
+      const event = typeof payload.event === "string" ? payload.event : "";
+      const handler = app && event ? await appLogic.handler(app, event) : null;
+      if (!handler) {
+        threads.active.send(`[ui event] ${JSON.stringify(payload)}`, false);
+        return;
+      }
+      try {
+        store.mutate((s) => {
+          const next = handler(s.data[app], payload);
+          if (next !== undefined && next !== null && typeof next === "object") s.data[app] = next;
+        });
+      } catch (err) {
+        threads.active.send(`[ui event] ${JSON.stringify(payload)}\nThe app's own handler for it failed: ${err instanceof Error ? err.message : String(err)}`, false);
+        return;
+      }
+      saveAppData(app);
     })
     // Voice
     .onAction("dictate", ({ context }) => (voice ? voice.toggle("dictate", context?.device) : noVoice()))
@@ -595,6 +626,8 @@ export async function startAstral(options: AstralOptions): Promise<Astral> {
     idle: () => threads.active.idle(),
     stop: async (stopOptions) => {
       clearInterval(clock);
+      for (const timer of pendingSaves.values()) clearTimeout(timer);
+      pendingSaves.clear();
       voice?.dispose();
       mcp.stop();
       // Closing as a reload makes clients reconnect on their own; they find
