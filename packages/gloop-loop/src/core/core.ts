@@ -9,7 +9,7 @@
  */
 
 import type { AIConversation } from "../ai/builder.js";
-import type { JsonTool, JsonToolCall, Usage } from "../ai/types.js";
+import type { JsonTool, JsonToolCall, Reasoning, Usage } from "../ai/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { ToolCall, ToolResult } from "../tools/types.js";
 import { jsonToolCallsToToolCalls } from "../tools/parser.js";
@@ -44,6 +44,7 @@ import type {
 } from "../interceptors.js";
 import { chainBoundary } from "../interceptors.js";
 import type { ToolDefinition } from "../tools/types.js";
+import { typedInput } from "../tools/schema.js";
 import type { JobChannel, JobContext, JobManager } from "../jobs.js";
 import type { CodeModeConfig, ResolvedCodeMode } from "../codemode/index.js";
 import {
@@ -173,7 +174,7 @@ export interface World {
    * consumed by `evalInvoke`, which records the assistant `toolCalls`
    * message and its `role: "tool"` responses into history atomically.
    */
-  pendingToolCalls?: { text: string; calls: JsonToolCall[] } | null;
+  pendingToolCalls?: { text: string; calls: JsonToolCall[]; reasoning?: Reasoning } | null;
   signal?: AbortSignal;
   /** Optional tracer. When undefined, every `withSpan` short-circuits. */
   tracer?: Tracer;
@@ -469,6 +470,8 @@ function appendHistory(world: World, fx: Effects, message: Message, partial = fa
       type: "assistant_message",
       content: message.content,
       ...(message.toolCalls?.length && { toolCalls: message.toolCalls }),
+      ...(message.reasoningDetails?.length && { reasoningDetails: message.reasoningDetails }),
+      ...(message.reasoning && { reasoning: message.reasoning }),
       ...(partial && { partial: true }),
     });
   } else if (message.role === "tool") {
@@ -866,7 +869,10 @@ async function evalThink(
                     return undefined;
                   })
                   : undefined;
-                return { text: fullText, toolCalls: calls, finishReason, ...(usage && { usage }) };
+                const reasoning = stream.reasoning
+                  ? await raceIdleTimeout(stream.reasoning, idleMs).catch(() => undefined)
+                  : undefined;
+                return { text: fullText, toolCalls: calls, finishReason, ...(usage && { usage }), ...(reasoning && { reasoning }) };
               } catch (err) {
                 if (streamOpen) {
                   streamOpen = false;
@@ -909,6 +915,7 @@ async function evalThink(
         toolCalls: [...result.toolCalls],
         finishReason: result.finishReason,
         ...(result.usage && { usage: result.usage }),
+        ...(result.reasoning?.text && { reasoning: result.reasoning.text }),
       });
       if (result.usage) world.lastUsage = result.usage;
       span.setAttribute("outputLength", result.text.length);
@@ -921,7 +928,7 @@ async function evalThink(
   // Record the assistant's text.  When tool calls follow, evalInvoke merges
   // them into this same message once the tools have run.
   if (llmResult.text) {
-    appendHistory(world, fx, { role: "assistant", content: llmResult.text });
+    appendHistory(world, fx, { role: "assistant", content: llmResult.text, ...reasoningFields(llmResult.reasoning) });
   }
 
   if (llmResult.toolCalls.length > 0) {
@@ -941,13 +948,23 @@ async function evalThink(
     // and their results natively in history.  Only when every call has a
     // provider id — otherwise there is nothing to correlate results against.
     if (llmResult.toolCalls.every((c) => c.id)) {
-      world.pendingToolCalls = { text: llmResult.text, calls: [...llmResult.toolCalls] };
+      world.pendingToolCalls = {
+        text: llmResult.text,
+        calls: [...llmResult.toolCalls],
+        ...(llmResult.reasoning && { reasoning: llmResult.reasoning }),
+      };
     }
     const nextForm = toolCallsToForm(toolCalls);
     return eval_(nextForm, world, fx, config);
   }
 
   return;
+}
+
+/** A response's reasoning as it is kept on the assistant message that carries it. */
+function reasoningFields(reasoning: Reasoning | undefined): Pick<Message, "reasoningDetails" | "reasoning"> {
+  if (reasoning?.details?.length) return { reasoningDetails: reasoning.details };
+  return reasoning?.text ? { reasoning: reasoning.text } : {};
 }
 
 /**
@@ -980,7 +997,15 @@ function recordNativeToolMessages(
     world.convo.setHistory(h);
     fx.record?.({ type: "assistant_tool_calls", toolCalls: pending.calls });
   } else {
-    appendHistory(world, fx, { role: "assistant", content: pending.text, toolCalls: pending.calls });
+    // No text was recorded for this response, so its reasoning was not
+    // either: it goes on the tool-call message — a reasoning model needs it
+    // back next to the calls it led to.
+    appendHistory(world, fx, {
+      role: "assistant",
+      content: pending.text,
+      toolCalls: pending.calls,
+      ...reasoningFields(pending.reasoning),
+    });
   }
 
   const byId = new Map(results.filter((r) => r.id).map((r) => [r.id!, r]));
@@ -1197,20 +1222,24 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
           tools: () => world.registry.getAll(),
           skills: () => config?.skills ?? [],
           state: (world.codeState ??= {}),
-          invoke: async (name, toolArgs, job) => {
-            if (job) {
-              // A job outlives the turn: it runs against its own signal, and
-              // never touches the turn's span.
-              if (job.signal.aborted) throw new AbortError();
-              const detached: World = { ...world, signal: job.signal, span: undefined, refreshPending: false };
-              try {
-                return await invokeOne({ name, args: toolArgs }, detached, fx, config, { nested: true, job });
-              } finally {
-                if (detached.refreshPending) world.refreshPending = true;
-              }
+          invoke: async (name, toolArgs, extra) => {
+            const job = extra?.job;
+            // Calls from code can overlap, so each runs on its own view of
+            // the world: its span stays its own.  A job's view also has the
+            // job's signal (it outlives the turn) and no turn span.
+            const own: World = job
+              ? { ...world, signal: job.signal, span: undefined, refreshPending: false }
+              : { ...world, refreshPending: false };
+            if (own.signal?.aborted) throw new AbortError();
+            const usage = own.lastUsage;
+            try {
+              const call: ToolCall = { name, args: toolArgs, ...(extra?.input && { input: extra.input }) };
+              return await invokeOne(call, own, fx, config, { nested: true, ...(job && { job }) });
+            } finally {
+              // What the call changed that outlives it.
+              if (own.refreshPending) world.refreshPending = true;
+              if (own.lastUsage !== usage) world.lastUsage = own.lastUsage;
             }
-            if (world.signal?.aborted) throw new AbortError();
-            return invokeOne({ name, args: toolArgs }, world, fx, config, { nested: true });
           },
           ...(world.jobs && { jobs: world.jobs }),
         },
@@ -1396,6 +1425,12 @@ async function invokeOne(
                   data = undefined;
                   return resolved.execute(innerCtx.args, {
                     signal: world.signal,
+                    // Typed arguments: what the caller sent, unless an
+                    // interceptor rewrote the strings.
+                    input: typedInput(
+                      resolved.arguments,
+                      innerCtx.args === call.args && call.input ? call.input : innerCtx.args,
+                    ),
                     setData: (value) => { data = value; },
                     ...(job && { job }),
                   });

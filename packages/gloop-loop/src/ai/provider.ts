@@ -6,6 +6,8 @@ import type {
   AIResponse,
   FinishReason,
   JsonTool,
+  Reasoning,
+  ReasoningDetail,
   JsonToolCall,
   StreamResult,
   Usage,
@@ -58,6 +60,7 @@ export class OpenRouterProvider implements AIProvider {
 
     const apiFinish = coerceFinishReason(choice?.finishReason);
     const usage = toUsage(response.usage);
+    const reasoning = toReasoning(choice?.message?.reasoning, choice?.message?.reasoningDetails);
     return {
       id: response.id ?? "",
       model: response.model ?? config.model,
@@ -65,6 +68,7 @@ export class OpenRouterProvider implements AIProvider {
       finishReason: apiFinish ?? (toolCalls.length > 0 ? "tool_calls" : "stop"),
       ...(toolCalls.length > 0 && { toolCalls }),
       ...(usage && { usage }),
+      ...(reasoning && { reasoning }),
     };
   }
 
@@ -122,6 +126,15 @@ export class OpenRouterProvider implements AIProvider {
       resolveUsage = resolve;
     });
 
+    // Reasoning arrives in pieces too: plain text deltas, and structured
+    // blocks that are stitched back together by kind and index.
+    let reasoningText = "";
+    const reasoningDetails: ReasoningDetail[] = [];
+    let resolveReasoning: (r: Reasoning | undefined) => void;
+    const reasoningPromise = new Promise<Reasoning | undefined>((resolve) => {
+      resolveReasoning = resolve;
+    });
+
     // Get the underlying async iterator once and reuse across next() calls
     let iteratorPromise: Promise<AsyncIterator<any>> | null = null;
     function getIterator() {
@@ -157,6 +170,7 @@ export class OpenRouterProvider implements AIProvider {
       const finish = lastFinishReason ?? (calls.length > 0 ? "tool_calls" : null);
       resolveFinishReason(finish);
       resolveUsage(lastUsage);
+      resolveReasoning(toReasoning(reasoningText, reasoningDetails));
     }
 
     const textStream: AsyncIterableIterator<string> = {
@@ -177,6 +191,9 @@ export class OpenRouterProvider implements AIProvider {
           const reason = coerceFinishReason(choice?.finishReason);
           if (reason !== null) lastFinishReason = reason;
           const delta = choice?.delta;
+
+          if (typeof delta?.reasoning === "string") reasoningText += delta.reasoning;
+          if (Array.isArray(delta?.reasoningDetails)) mergeReasoningDetails(reasoningDetails, delta.reasoningDetails);
 
           // Accumulate tool call deltas
           if (delta?.toolCalls) {
@@ -222,6 +239,7 @@ export class OpenRouterProvider implements AIProvider {
       toolCalls: toolCallsPromise,
       finishReason: finishReasonPromise,
       usage: usagePromise,
+      reasoning: reasoningPromise,
       cancel: async () => {
         // Never await the request: a server that never answered would
         // block forever.  Aborting the fetch tears down the body stream too.
@@ -229,6 +247,51 @@ export class OpenRouterProvider implements AIProvider {
         finalize();
       },
     };
+  }
+}
+
+/** `Reasoning` from a response's text and structured blocks; undefined when there is neither. */
+function toReasoning(text: unknown, details: unknown): Reasoning | undefined {
+  const blocks = Array.isArray(details) ? (details.filter((d) => d && typeof d === "object") as ReasoningDetail[]) : [];
+  const plain = typeof text === "string" && text.length > 0 ? text : readableReasoning(blocks);
+  if (!plain && blocks.length === 0) return undefined;
+  return { ...(plain && { text: plain }), ...(blocks.length > 0 && { details: blocks }) };
+}
+
+/** The human-readable part of structured reasoning: its text and summary blocks. */
+function readableReasoning(details: ReasoningDetail[]): string {
+  return details
+    .map((d) => (typeof d.text === "string" ? d.text : typeof d.summary === "string" ? d.summary : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** Fields of a reasoning block that stream as fragments to concatenate. */
+const REASONING_TEXT_FIELDS = ["text", "summary", "data"] as const;
+
+/**
+ * Fold streamed reasoning blocks into `acc`: a block continues the earlier
+ * one with the same type and index (its text, summary or data is appended;
+ * a signature, id or format arriving later is set), else it starts a new one.
+ */
+export function mergeReasoningDetails(acc: ReasoningDetail[], chunk: ReadonlyArray<unknown>): void {
+  for (const raw of chunk) {
+    if (!raw || typeof raw !== "object") continue;
+    const piece = raw as ReasoningDetail;
+    const existing = acc.find((d) => d.type === piece.type && (d.index ?? 0) === (piece.index ?? 0));
+    if (!existing) {
+      acc.push({ ...piece });
+      continue;
+    }
+    for (const [key, value] of Object.entries(piece)) {
+      if (value === undefined || value === null) continue;
+      const prior = existing[key];
+      if ((REASONING_TEXT_FIELDS as readonly string[]).includes(key) && typeof value === "string" && typeof prior === "string") {
+        existing[key] = prior + value;
+      } else {
+        existing[key] = value;
+      }
+    }
   }
 }
 
@@ -264,6 +327,13 @@ function buildChatParams(config: AIRequestConfig) {
             function: { name: tc.function.name, arguments: tc.function.arguments },
           })),
         }),
+        // The model's earlier reasoning goes back as it came: the structured
+        // blocks when there are any, else the plain text.
+        ...(m.role === "assistant" && m.reasoningDetails?.length
+          ? { reasoningDetails: m.reasoningDetails as any }
+          : m.role === "assistant" && m.reasoning
+            ? { reasoning: m.reasoning }
+            : {}),
       };
     }),
     ...(config.tools?.length && { tools: toSdkTools(config.tools) }),
@@ -276,6 +346,7 @@ function buildChatParams(config: AIRequestConfig) {
     ...(config.seed !== undefined && { seed: config.seed }),
     ...(config.provider && { provider: config.provider as any }),
     ...(config.toolChoice !== undefined && { toolChoice: config.toolChoice as any }),
+    ...(config.reasoning && { reasoning: config.reasoning as any }),
   };
 }
 

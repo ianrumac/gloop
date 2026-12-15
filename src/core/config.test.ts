@@ -32,6 +32,17 @@ describe("toolMode", () => {
   });
 });
 
+describe("reasoning", () => {
+  test("--reasoning sets the effort, is validated, and is handed to subagents", () => {
+    const r = resolveSettings({ mode: "interactive", flags: { reasoning: "high" } });
+    expect(agentOptionsFor(r.settings).reasoning).toEqual({ effort: "high" });
+    expect(inheritedFlags(r).reasoning).toBe("high");
+    expect(agentOptionsFor(resolveSettings({ mode: "interactive" }).settings).reasoning).toBeUndefined();
+    expect(resolveSettings({ mode: "headless", file: { reasoning: "none" } }).settings.reasoning).toBe("none");
+    expect(() => resolveSettings({ mode: "interactive", flags: { reasoning: "lots" } })).toThrow('"xhigh"');
+  });
+});
+
 describe("resolveSettings", () => {
   test("defaults depend on the mode", () => {
     expect(resolveSettings({ mode: "interactive" }).settings).toEqual({

@@ -2,6 +2,19 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Reasoning.** `reasoning: { effort }` on `AgentLoopOptions` (also `agent.setReasoning`, `AIConversation.setReasoning`, `AIBuilder.reasoning`, `AIRequestConfig.reasoning`) is sent to the provider. The model's reasoning is read from responses and streams (`AIResponse.reasoning`, `StreamResult.reasoning`: plain text plus the provider's structured blocks, stitched from stream fragments), kept on the assistant message (`Message.reasoningDetails` / `reasoning`), recorded in `assistant_message` events so replay and `resume` restore it, and sent back with later requests — including on a tool-call message that has no text. `llm_response` events carry the readable reasoning text. Previously reasoning was neither requested nor returned to the model.
+- **Tool arguments beyond strings.** `ToolArgument.schema` takes a JSON Schema (enums, arrays, objects, nested shapes, unions); `type` now also accepts `"integer"`, `"array"` and `"object"`. The schema is what the model sees — as JSON Schema in native tool calling (arguments were all declared `string` before) and as a TypeScript type in code mode. Tools read typed values from the new `ToolContext.input`; `args` keeps the string form. `ToolCall.input` carries the values as the caller sent them.
+- **`defineTool`** — a tool whose input is a zod object: the schema is generated from it, arguments are validated (a readable error goes back to the model) and typed for `execute`, which may return `{ output, data }` instead of calling `ctx.setData`.
+- Code mode: `CodeModeConfig.concurrency` (default 8).
+
+### Changed
+- **Code mode runs calls in parallel.** Calls the code starts together (`Promise.all`) run together, up to `concurrency` at a time; calls it awaits one after another still run in order. (They were queued one at a time.)
+- A code run that fails part-way lists the tool calls it made and which succeeded, so the next attempt does not repeat them blindly. The tool description points to `Promise.allSettled` / `try`-`catch` for calls that may fail.
+- Code mode: a lone object argument is the first argument itself when that argument is an object (or untyped); wrong argument types fail with the usage for arrays, objects and integers too.
+
 ## [0.6.0]
 
 ### Added

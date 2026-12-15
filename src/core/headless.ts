@@ -49,7 +49,7 @@ import { createShutdown, installSignalHandlers } from "./shutdown.ts";
 
 function usage(): never {
   console.error(
-    'Usage: bun headless.ts --model <provider/model> [--provider <name>] [--output <path>] [--debug] [--task "<task>"] [--session <log>] [--agent-id <id>] [--cause <json>] [--max-iterations <n>] [--retries <n>] [--max-tool-output <n>] [--compact-at <n|range>] [--context-window <tokens>] [--compaction fold|llm] [--tool-mode native|code] [--task-timeout <ms>] "<instruction>"',
+    'Usage: bun headless.ts --model <provider/model> [--provider <name>] [--output <path>] [--debug] [--task "<task>"] [--session <log>] [--agent-id <id>] [--cause <json>] [--max-iterations <n>] [--retries <n>] [--max-tool-output <n>] [--compact-at <n|range>] [--context-window <tokens>] [--compaction fold|llm] [--tool-mode native|code] [--reasoning <effort>] [--task-timeout <ms>] "<instruction>"',
   );
   process.exit(1);
 }

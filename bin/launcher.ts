@@ -78,6 +78,10 @@ SAFETY OPTIONS (also settable in .gloop/config.json; flags win)
                        function call per tool) or code (code mode: it
                        writes code against an SDK generated from the
                        tools and skills — fs.read(), shell.run(), …).
+  --reasoning <effort> Reasoning effort for models that reason: none,
+                       minimal, low, medium, high or xhigh.  Default: the
+                       model's own.  The model's reasoning is always sent
+                       back to it between tool calls.
   --task-timeout <ms>  Kill a --task subagent after this long.  Default
                        1800000 (30 min).  0 = no limit.
 
@@ -91,7 +95,8 @@ SUBCOMMANDS
 CONFIG FILE
   .gloop/config.json   Optional, per project.  Keys: maxIterations, retries,
                        maxToolOutput, compactAt, contextWindow, compaction,
-                       toolMode, keepTurns, taskTimeoutMs, maxTokens,
+                       toolMode, reasoning, keepTurns, taskTimeoutMs,
+                       maxTokens,
                        llmIdleTimeoutMs.
                        e.g. { "compactAt": [0.6, 0.85], "maxTokens": 16000 }
 

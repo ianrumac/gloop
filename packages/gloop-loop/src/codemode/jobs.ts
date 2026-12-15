@@ -10,12 +10,57 @@ import { formatValue, optionalNodeModule } from "./run.js";
 import { unwrapOutcome, type SdkInvoke, type SdkMethod } from "./sdk.js";
 
 /**
- * The lane a background function's SDK calls run in: its job, and a queue
- * that keeps the job's own calls in order.
+ * Runs tool calls, at most `limit` at a time, and knows which are still in
+ * flight.  Calls the code awaits one after another run one after another;
+ * calls it starts together (`Promise.all`) run together.
  */
+export class CallPool {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  private readonly inFlight = new Set<Promise<unknown>>();
+
+  constructor(private readonly limit: number) {}
+
+  run<T>(call: () => Promise<T>): Promise<T> {
+    const p = (async () => {
+      await this.acquire();
+      try {
+        return await call();
+      } finally {
+        this.release();
+      }
+    })();
+    this.inFlight.add(p);
+    const done = () => { this.inFlight.delete(p); };
+    p.then(done, done);
+    return p;
+  }
+
+  /** Wait until nothing is in flight — including calls started while waiting. */
+  async drain(): Promise<void> {
+    while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
+  }
+
+  private acquire(): Promise<void> {
+    if (this.active < this.limit) {
+      this.active += 1;
+      return Promise.resolve();
+    }
+    // The slot is handed over by `release`, so the count never dips.
+    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.active -= 1;
+  }
+}
+
+/** The lane a background function's SDK calls run in: its job and its own pool of calls. */
 export interface JobLane {
   job: JobContext;
-  tail: Promise<unknown>;
+  pool: CallPool;
 }
 
 interface Als<T> {
@@ -39,16 +84,6 @@ export async function jobLanes(): Promise<Als<JobLane> | null> {
   return lanes;
 }
 
-/**
- * Wait until a queue of calls is empty — including calls added while
- * waiting.  `tail` reads the queue's current end.
- */
-export async function drain(tail: () => Promise<unknown>): Promise<void> {
-  for (let seen: Promise<unknown> | null = null; seen !== tail(); ) {
-    seen = tail();
-    await seen;
-  }
-}
 
 export const JOBS_DECLARATIONS = [
   "interface Job<T = unknown> {",
@@ -99,10 +134,15 @@ export interface JobsApi {
   /** The `jobs` global. */
   jobs: object;
   /** `<method>.start(…)`: run one tool call as a job. */
-  startMethod(m: SdkMethod, args: Record<string, string>): object;
+  startMethod(m: SdkMethod, args: Record<string, string>, input: Record<string, unknown>): object;
 }
 
-export function createJobsApi(manager: JobManager, invoke: SdkInvoke, als: Als<JobLane> | null): JobsApi {
+export function createJobsApi(
+  manager: JobManager,
+  invoke: SdkInvoke,
+  als: Als<JobLane> | null,
+  concurrency: number,
+): JobsApi {
   const handles = new WeakMap<Job, object>();
   const handle = (job: Job): object => {
     let h = handles.get(job);
@@ -158,11 +198,11 @@ export function createJobsApi(manager: JobManager, invoke: SdkInvoke, als: Als<J
         title: preview(String(fn), 60),
         describe: formatValue,
         run: (ctx) => {
-          const lane: JobLane = { job: ctx, tail: Promise.resolve() };
+          const lane: JobLane = { job: ctx, pool: new CallPool(concurrency) };
           return als.run(lane, async () => {
             const value = await (fn as () => unknown)();
             // Calls the function started but did not await still belong to the job.
-            await drain(() => lane.tail);
+            await lane.pool.drain();
             return value;
           });
         },
@@ -200,7 +240,7 @@ export function createJobsApi(manager: JobManager, invoke: SdkInvoke, als: Als<J
 
   return {
     jobs,
-    startMethod(m, args) {
+    startMethod(m, args, input) {
       const path = `${m.object}.${m.method}`;
       let text = "";
       const job = manager.start({
@@ -208,7 +248,7 @@ export function createJobsApi(manager: JobManager, invoke: SdkInvoke, als: Als<J
         title: preview(Object.values(args)[0] ?? ""),
         describe: () => text,
         run: async (ctx) => {
-          const r = await invoke(m.tool.name, args, ctx);
+          const r = await invoke(m.tool.name, args, { job: ctx, input });
           text = r.output;
           return unwrapOutcome(path, r);
         },

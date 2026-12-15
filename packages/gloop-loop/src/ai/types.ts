@@ -13,6 +13,37 @@ export interface Message {
    * Must match a `toolCalls[].id` from the preceding assistant message.
    */
   toolCallId?: string;
+  /**
+   * The model's reasoning for this message (assistant role only), in the
+   * provider's own structured form — text, summaries, signatures,
+   * encrypted blocks.  It is sent back unchanged with later requests:
+   * models that reason across tool calls need their earlier reasoning to
+   * continue it, and some reject a tool-call message without it.
+   */
+  reasoningDetails?: ReasoningDetail[];
+  /** The reasoning as plain text, when the provider gives it only that way. */
+  reasoning?: string;
+}
+
+/** How hard a reasoning model should think.  `"none"` turns reasoning off where the model allows it. */
+export type ReasoningEffort = "xhigh" | "high" | "medium" | "low" | "minimal" | "none";
+
+/** Reasoning options for a request. */
+export interface ReasoningConfig {
+  effort?: ReasoningEffort;
+  /** Ask for a summary of the reasoning (models that support it), e.g. `"auto"`. */
+  summary?: string;
+}
+
+/** One block of a model's reasoning, as the provider structured it (`type` says which kind). */
+export type ReasoningDetail = { type: string } & Record<string, unknown>;
+
+/** What a model returned as reasoning for one response. */
+export interface Reasoning {
+  /** The readable reasoning text, if any was exposed. */
+  text?: string;
+  /** The structured blocks — what goes back to the model on `Message.reasoningDetails`. */
+  details?: ReasoningDetail[];
 }
 
 export interface ProviderRouting {
@@ -26,11 +57,8 @@ export interface ProviderRouting {
 
 // ---- JSON tool calling types (OpenAI-compatible format) ----
 
-export interface JsonToolParameter {
-  type: string;
-  description?: string;
-  enum?: string[];
-}
+/** One parameter of a tool: a JSON Schema (type, enum, items, properties, …). */
+export type JsonToolParameter = import("../tools/schema.js").JsonSchema;
 
 export interface JsonToolFunction {
   name: string;
@@ -72,6 +100,8 @@ export interface AIRequestConfig {
   provider?: ProviderRouting;
   tools?: JsonTool[];
   toolChoice?: ToolChoice;
+  /** Reasoning options for models that reason.  Omitted = the model's default. */
+  reasoning?: ReasoningConfig;
   /**
    * Abort the HTTP request.  Honoured by `complete()`; `stream()` also links
    * it to the stream's own controller (which `StreamResult.cancel()` aborts).
@@ -99,6 +129,8 @@ export interface AIResponse {
   finishReason: FinishReason;
   toolCalls?: JsonToolCall[];
   usage?: Usage;
+  /** The model's reasoning, when it returned any. */
+  reasoning?: Reasoning;
 }
 
 /**
@@ -124,6 +156,11 @@ export interface StreamResult {
   finishReason: Promise<FinishReason>;
   /** Token usage for the request, if the provider reports it. */
   usage?: Promise<Usage | undefined>;
+  /**
+   * The model's reasoning for this response, if it returned any — resolves
+   * when the stream ends, like `toolCalls`; never rejects.
+   */
+  reasoning?: Promise<Reasoning | undefined>;
   cancel(): Promise<void>;
 }
 

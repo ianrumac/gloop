@@ -25,6 +25,7 @@ export function jsonToolCallsToToolCalls(
     const args: Record<string, string> = {};
     const tool = registry.get(jc.function.name);
     const raw = jc.function.arguments ?? "";
+    const input: Record<string, unknown> = {};
     let parseError: string | undefined;
 
     // An empty string is how many providers spell "no arguments".
@@ -36,6 +37,7 @@ export function jsonToolCallsToToolCalls(
           for (const arg of tool.arguments) {
             const v = obj[arg.name];
             if (v === undefined || v === null) continue;
+            input[arg.name] = v;
             // A model that sends structured JSON (e.g. file content as an
             // object) must get JSON text, not "[object Object]" / "a,b".
             args[arg.name] = typeof v === "object" ? JSON.stringify(v) : String(v);
@@ -52,6 +54,8 @@ export function jsonToolCallsToToolCalls(
     return {
       name: jc.function.name,
       args,
+      // The values as sent — kept when they say more than the strings do.
+      ...(Object.values(input).some((v) => typeof v !== "string") && { input }),
       ...(jc.id && { id: jc.id }),
       ...(parseError !== undefined && { parseError }),
     };

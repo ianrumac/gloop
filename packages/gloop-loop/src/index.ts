@@ -12,6 +12,10 @@ export type {
   JsonTool,
   ToolChoice,
   JsonToolCall,
+  ReasoningConfig,
+  ReasoningEffort,
+  ReasoningDetail,
+  Reasoning,
   AIRequestConfig,
   AIResponse,
   StreamResult,
@@ -247,6 +251,12 @@ export {
   describeTrim,
   keepLastTurns,
 } from "./context.js";
+
+// --- Tool arguments beyond strings: JSON Schema, typed input, zod-defined tools ---
+export { defineTool } from "./tools/define.js";
+export type { ToolSpec, ToolReturn } from "./tools/define.js";
+export { argumentSchema, schemaToTs, typedInput, typedValue } from "./tools/schema.js";
+export type { JsonSchema, ArgumentType } from "./tools/schema.js";
 
 // --- Jobs: background work an agent starts and collects later ---
 export { JobManager, JobCancelledError, formatJobReport, jobLabel } from "./jobs.js";

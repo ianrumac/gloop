@@ -39,7 +39,7 @@
  * ```
  */
 
-import type { AIProvider, Usage } from "./ai/types.js";
+import type { AIProvider, ReasoningConfig, Usage } from "./ai/types.js";
 import { AI, type AIConversation } from "./ai/builder.js";
 import { ToolRegistry } from "./tools/registry.js";
 import { primitiveTools, type BuiltinIO } from "./tools/builtins.js";
@@ -338,6 +338,13 @@ export interface AgentLoopOptions {
    */
   maxTokens?: number;
   /**
+   * Reasoning options for models that reason — `{ effort: "high" }`.
+   * Default: unset (the model's own default).  Whatever reasoning a model
+   * returns is kept on its assistant message and sent back with later
+   * requests, with or without this option.
+   */
+  reasoning?: ReasoningConfig;
+  /**
    * Cap on each tool result as the model sees it, in characters.  Longer
    * output keeps its head and tail around a `… [N characters omitted …] …`
    * marker.  `ToolDefinition.maxOutputChars` overrides it per tool.
@@ -502,6 +509,7 @@ export class AgentLoop implements HookTarget {
     this.convo = ai.conversation({ model: opts.model, system });
     // No default cap: only send max_tokens when the host asks for one.
     if (opts.maxTokens !== undefined) this.convo.setMaxTokens(opts.maxTokens);
+    if (opts.reasoning) this.convo.setReasoning(opts.reasoning);
 
     // 3. Build world.  `world.signal` is swapped in per-turn by runLoop() so
     //    `interrupt()` only aborts the current turn and not the whole actor.
@@ -921,6 +929,12 @@ export class AgentLoop implements HookTarget {
   sdk(): Sdk {
     const mode = resolveCodeMode(this.options.codeMode || true)!;
     return codeModeSdk(this.registry.getAll(), this.options.skills ?? [], mode);
+  }
+
+  /** Change the reasoning options.  Takes effect on the next model call; `undefined` leaves it to the model. */
+  setReasoning(reasoning: ReasoningConfig | undefined): this {
+    this.convo.setReasoning(reasoning);
+    return this;
   }
 
   /** Register a tool.  Takes effect on the next turn. */

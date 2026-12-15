@@ -16,7 +16,7 @@ import type { ToolDefinition } from "../tools/types.js";
 import type { Skill } from "../skills.js";
 import { buildSdk, type Sdk, type SdkBackground, type SdkInvoke } from "./sdk.js";
 import type { JobManager } from "../jobs.js";
-import { JOBS_DECLARATIONS, createJobsApi, drain, jobLanes } from "./jobs.js";
+import { CallPool, JOBS_DECLARATIONS, createJobsApi, jobLanes } from "./jobs.js";
 import { runCode, supportsTypeScript, type RunCodeResult } from "./run.js";
 
 export { buildSdk, ToolError, toToolArgs, usageOf } from "./sdk.js";
@@ -43,6 +43,11 @@ export interface CodeModeConfig {
   globals?: Record<string, unknown>;
   /** Extra guidance appended to the code tool's description. */
   guide?: string;
+  /**
+   * How many tool calls one run may have in flight at once (calls started
+   * together, e.g. under `Promise.all`).  Default 8; 1 runs them in order.
+   */
+  concurrency?: number;
 }
 
 /** `CodeModeConfig` with every default filled in. */
@@ -52,6 +57,7 @@ export interface ResolvedCodeMode {
   exclude: string[];
   globals: Record<string, unknown>;
   guide?: string;
+  concurrency: number;
 }
 
 /** Normalise the `codeMode` option; `null` when code mode is off. */
@@ -63,6 +69,7 @@ export function resolveCodeMode(option: boolean | CodeModeConfig | undefined): R
     nativeTools: c.nativeTools ?? ["CompleteTask"],
     exclude: c.exclude ?? ["InvokeSkill"],
     globals: c.globals ?? {},
+    concurrency: Math.max(1, Math.floor(c.concurrency ?? 8)),
     ...(c.guide && { guide: c.guide }),
   };
 }
@@ -85,9 +92,10 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[], jo
     "- `code` is the body of an async function — write statements directly, no wrapper function. `await` freely and `return` the result (a final expression is returned for you). You get back that value plus anything it console.logs — nothing else.",
     "- Do the work in code: loop, branch, call several tools, parse their output and feed it into the next call, all in one run. Return the distilled answer rather than raw dumps.",
     "- Tool methods resolve to the declared type — an object where one is declared, else the tool's text output — and throw `ToolError` when the tool fails; use try/catch where a failure is expected.",
+    `- Independent calls run in parallel when you start them together: \`await Promise.all(files.map((f) => fs.read(f)))\` (up to ${mode.concurrency} at a time). One failure rejects Promise.all — use Promise.allSettled, or try/catch per call, when some calls may fail.`,
     "- Variables do not survive between runs; put what you need later on `state`.",
     ...(jobs
-      ? ["- Calls run one at a time, in order (also under Promise.all). For parallel or long-running work use background jobs: `<method>.start(…)` or `jobs.start(fn)` — see `jobs` below."]
+      ? ["- For long-running work, or work that should outlive this run, use background jobs: `<method>.start(…)` or `jobs.start(fn)` — see `jobs` below."]
       : []),
     supportsTypeScript()
       ? "- JavaScript or TypeScript (types are stripped). Everything below is a global — nothing to import."
@@ -218,10 +226,38 @@ function liveGlobals(
   return out;
 }
 
+interface TraceEntry {
+  name: string;
+  args: Record<string, string>;
+  state: "running" | "ok" | "failed";
+  error?: string;
+}
+
+/** Most calls listed after a failed run. */
+const MAX_TRACE = 25;
+
+function describeTrace(trace: TraceEntry[]): string {
+  const shown = trace.slice(-MAX_TRACE);
+  const lines = shown.map((t) => {
+    const first = Object.values(t.args)[0] ?? "";
+    const preview = first.replace(/\s+/g, " ").slice(0, 60) + (first.length > 60 ? "…" : "");
+    const mark = t.state === "ok" ? "✓" : t.state === "failed" ? "✗" : "…";
+    const why = t.error ? ` — ${t.error.split("\n")[0]!.slice(0, 160)}` : "";
+    return `  ${mark} ${t.name}(${preview ? JSON.stringify(preview) : ""})${why}`;
+  });
+  const skipped = trace.length - shown.length;
+  return [
+    "Tool calls this run made before it failed (the ✓ ones took effect and were not undone):",
+    ...(skipped > 0 ? [`  … ${skipped} earlier calls`] : []),
+    ...lines,
+  ].join("\n");
+}
+
 /**
- * Run one snippet for a host: binds the SDK, serialises the tool calls the
- * code makes (so their start/done events nest cleanly even under
- * `Promise.all`), and waits for stragglers before returning.
+ * Run one snippet for a host: binds the SDK, runs the tool calls the code
+ * makes (together when it starts them together, up to `mode.concurrency`),
+ * and waits for stragglers before returning.  A run that fails lists the
+ * calls it made.
  *
  * An error thrown by `host.invoke` itself (an interrupt, a fatal error) is
  * re-thrown from here even if the code caught it.
@@ -233,34 +269,40 @@ export async function runCodeForHost(
 ): Promise<RunCodeResult> {
   let closed = false;
   let escaped: { error: unknown } | null = null;
-  let tail: Promise<unknown> = Promise.resolve();
+  const pool = new CallPool(mode.concurrency);
+  // What the run did, for the report when it fails part-way.
+  const trace: TraceEntry[] = [];
 
   const lanes = host.jobs ? await jobLanes() : null;
   const jobsApi = host.jobs
-    ? createJobsApi(host.jobs, host.invoke, lanes)
+    ? createJobsApi(host.jobs, host.invoke, lanes, mode.concurrency)
     : null;
 
-  const invoke: SdkInvoke = (name, args) => {
-    // A call made inside a background function runs in that job's lane: in
-    // order with the job's other calls, independent of this run.
+  const invoke: SdkInvoke = (name, args, call) => {
+    // A call made inside a background function belongs to that job, not to
+    // this run.
     const lane = lanes?.getStore();
-    if (lane) {
-      const next = lane.tail.then(() => host.invoke(name, args, lane.job));
-      lane.tail = next.catch(() => {});
-      return next;
+    if (lane) return lane.pool.run(() => host.invoke(name, args, { ...call, job: lane.job }));
+
+    if (closed) {
+      return Promise.reject(new Error(`${name} was called after the run ended — await your tool calls`));
     }
-    const next = tail.then(async () => {
+    const entry: TraceEntry = { name, args, state: "running" };
+    trace.push(entry);
+    return pool.run(async () => {
+      // Once an interrupt or fatal error has come through, nothing else starts.
       if (escaped) throw escaped.error;
-      if (closed) throw new Error(`${name} was called after the run ended — await your tool calls`);
       try {
-        return await host.invoke(name, args);
+        const outcome = await host.invoke(name, args, call);
+        entry.state = outcome.success ? "ok" : "failed";
+        if (!outcome.success) entry.error = outcome.output;
+        return outcome;
       } catch (error) {
-        escaped = { error };
+        escaped ??= { error };
+        entry.state = "failed";
         throw error;
       }
     });
-    tail = next.catch(() => {});
-    return next;
   };
 
   // A native tool called from code fails with a pointer instead of a bare ReferenceError.
@@ -290,8 +332,13 @@ export async function runCodeForHost(
     },
   });
   // Let calls the code did not await finish before the run is reported done.
-  await drain(() => tail);
+  await pool.drain();
   closed = true;
   if (escaped) throw (escaped as { error: unknown }).error;
+  // A failed run has still done things: say which calls went through, so
+  // the next attempt does not blindly repeat them.
+  if (!result.ok && trace.length > 0) {
+    return { ...result, output: `${result.output}\n\n${describeTrace(trace)}` };
+  }
   return result;
 }

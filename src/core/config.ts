@@ -17,6 +17,7 @@ import {
   type AgentLoopOptions,
   type CompactAtTokens,
   type ContextStrategy,
+  type ReasoningEffort,
 } from "@hypen-space/gloop-loop";
 import { DEFAULT_CONTEXT_WINDOW } from "./context-window.ts";
 
@@ -31,6 +32,7 @@ export type CompactionMode = "fold" | "llm";
 export type CompactAtSetting = number | [number, number];
 /** How the model uses tools: one function call per tool, or code against the generated SDK. */
 export type ToolMode = "native" | "code";
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const satisfies readonly ReasoningEffort[];
 export type RunMode = "interactive" | "headless";
 
 export interface GloopSettings {
@@ -48,6 +50,8 @@ export interface GloopSettings {
   compaction: CompactionMode;
   /** `code` = code mode: the model writes code against an SDK built from the tools and skills. */
   toolMode: ToolMode;
+  /** Reasoning effort for models that reason.  Unset = the model's default. */
+  reasoning?: ReasoningEffort;
   /** Most recent turns `fold` keeps whole.  Unset = the engine default (3). */
   keepTurns?: number;
   /** Kill a `--task` subagent after this long (ms).  0 = no limit. */
@@ -68,6 +72,7 @@ export const SETTING_FLAGS = {
   compactAt: "--compact-at",
   compaction: "--compaction",
   toolMode: "--tool-mode",
+  reasoning: "--reasoning",
   contextWindow: "--context-window",
   taskTimeoutMs: "--task-timeout",
 } as const satisfies Partial<Record<SettingKey, string>>;
@@ -151,6 +156,10 @@ const RULES: Record<SettingKey, Rule & { hint?: string }> = {
   },
   compaction: { expected: '"fold" or "llm"', check: (v) => v === "fold" || v === "llm" },
   toolMode: { expected: '"native" or "code"', check: (v) => v === "native" || v === "code" },
+  reasoning: {
+    expected: `one of ${REASONING_EFFORTS.map((e) => `"${e}"`).join(", ")}`,
+    check: (v) => typeof v === "string" && (REASONING_EFFORTS as readonly string[]).includes(v),
+  },
   contextWindow: { ...posInt, hint: "tokens" },
   keepTurns: posInt,
   taskTimeoutMs: { ...nonNegInt, hint: "milliseconds, 0 = no limit" },
@@ -167,7 +176,7 @@ function describeRule(key: SettingKey): string {
 
 /** Parse a flag's string value: integers may use `_` separators. */
 function parseFlagValue(key: FlagSettingKey, raw: string): unknown {
-  if (key === "compaction" || key === "toolMode") return raw;
+  if (key === "compaction" || key === "toolMode" || key === "reasoning") return raw;
   if (key === "compactAt") return parseCompactAt(raw);
   const s = raw.replace(/_/g, "");
   return /^-?\d+$/.test(s) ? Number(s) : NaN;
@@ -322,9 +331,10 @@ export function resolveCompactAt(
 /** The `AgentLoop` options these settings translate to, for a model with this context window. */
 export function agentOptionsFor(settings: GloopSettings, contextWindow: number = DEFAULT_CONTEXT_WINDOW): Pick<
   AgentLoopOptions,
-  "maxIterations" | "retry" | "maxToolOutputChars" | "context" | "maxTokens" | "llmIdleTimeoutMs" | "codeMode"
+  "maxIterations" | "retry" | "maxToolOutputChars" | "context" | "maxTokens" | "llmIdleTimeoutMs" | "codeMode" | "reasoning"
 > {
   return {
+    ...(settings.reasoning && { reasoning: { effort: settings.reasoning } }),
     ...(settings.toolMode === "code" && { codeMode: true }),
     maxIterations: settings.maxIterations,
     retry: settings.retries > 1 ? { llm: { attempts: settings.retries, backoffMs: RETRY_BACKOFF_MS } } : undefined,

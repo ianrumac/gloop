@@ -17,6 +17,7 @@ import type { ToolDefinition } from "../tools/types.js";
 import type { Skill } from "../skills.js";
 import { applySkillSubstitutions } from "../skills.js";
 import type { JobContext } from "../jobs.js";
+import { argumentSchema, schemaToTs, typeMismatch, typedValue } from "../tools/schema.js";
 
 // ============================================================================
 // Types
@@ -31,12 +32,17 @@ export interface ToolOutcome {
 
 /**
  * Run one tool by its registered name.  Never throws for an ordinary tool
- * failure.  `job` is set for a call that belongs to a background job.
+ * failure.
  */
 export type SdkInvoke = (
   name: string,
   args: Record<string, string>,
-  job?: JobContext,
+  call?: {
+    /** The background job the call belongs to. */
+    job?: JobContext;
+    /** The arguments as typed values (`args` is their string form). */
+    input?: Record<string, unknown>;
+  },
 ) => Promise<ToolOutcome>;
 
 /**
@@ -49,7 +55,11 @@ export function unwrapOutcome(path: string, r: ToolOutcome): unknown {
 }
 
 /** Start one tool call in the background; returns the handle the code gets. */
-export type SdkBackground = (method: SdkMethod, args: Record<string, string>) => unknown;
+export type SdkBackground = (
+  method: SdkMethod,
+  args: Record<string, string>,
+  input: Record<string, unknown>,
+) => unknown;
 
 /** One tool's place in the SDK. */
 export interface SdkMethod {
@@ -192,12 +202,12 @@ function declareMethod(m: SdkMethod, indent: string): string {
       [m.tool.description, ...args.map((a) => `@param ${toIdentifier(a.name)} ${a.description}`)],
       indent,
     );
-    const params = args.map((a) => `${toIdentifier(a.name)}${a.optional ? "?" : ""}: ${a.type ?? "string"}`).join(", ");
+    const params = args.map((a) => `${toIdentifier(a.name)}${a.optional ? "?" : ""}: ${schemaToTs(argumentSchema(a))}`).join(", ");
     return `${doc}${indent}${m.method}(${params}): Promise<${returnType(m.tool)}>;\n`;
   }
   const inner = `${indent}  `;
   const fields = args
-    .map((a) => `${jsDoc([a.description], inner)}${inner}${propertyKey(a.name)}${a.optional ? "?" : ""}: ${a.type ?? "string"};\n`)
+    .map((a) => `${jsDoc([a.description], inner)}${inner}${propertyKey(a.name)}${a.optional ? "?" : ""}: ${schemaToTs(argumentSchema(a))};\n`)
     .join("");
   return `${jsDoc([m.tool.description], indent)}${indent}${m.method}(args: {\n${fields}${indent}}): Promise<${returnType(m.tool)}>;\n`;
 }
@@ -291,50 +301,73 @@ function coerce(v: unknown): string | undefined {
   return String(v);
 }
 
-/** Map what the code passed (positional or one named-args object) onto the tool's declared arguments. */
-export function toToolArgs(m: SdkMethod, callArgs: unknown[]): Record<string, string> {
+/** Can this argument take an object as its value (so a lone object is the argument, not named args)? */
+function takesObject(arg: ToolDefinition["arguments"][number] | undefined): boolean {
+  if (!arg) return false;
+  const type = argumentSchema(arg).type;
+  return type !== "string" && type !== "number" && type !== "integer" && type !== "boolean" && type !== "array";
+}
+
+/**
+ * Map what the code passed (positional, or one object of named arguments)
+ * onto the tool's declared arguments: `args` in the string form every tool
+ * understands, `input` as the typed values.
+ */
+export function mapArguments(
+  m: SdkMethod,
+  callArgs: unknown[],
+): { args: Record<string, string>; input: Record<string, unknown> } {
   const declared = m.tool.arguments;
   const usage = usageOf(m);
-  const out: Record<string, string> = {};
+  const given: Record<string, unknown> = {};
   const first = callArgs[0];
 
-  const named =
-    callArgs.length === 1 &&
-    isPlainObject(first) &&
-    (Object.keys(first).every((k) => declared.some((a) => a.name === k)) || declared.length !== 1);
+  // One plain object whose keys are all argument names is named arguments.
+  // Any other lone object is the first argument itself when that argument
+  // can be an object (or is the only one — it is stringified), and a
+  // mistake otherwise.
+  const lone = callArgs.length === 1 && isPlainObject(first);
+  const keys = lone ? Object.keys(first as object) : [];
+  const allDeclared = keys.every((k) => declared.some((a) => a.name === k));
+  const named = lone && allDeclared && (keys.length > 0 || !takesObject(declared[0]));
 
   if (named) {
-    const obj = first as Record<string, unknown>;
-    for (const key of Object.keys(obj)) {
-      if (!declared.some((a) => a.name === key)) {
-        throw new TypeError(`Unknown argument "${key}" — usage: ${usage}`);
-      }
-    }
-    for (const a of declared) {
-      const v = coerce(obj[a.name]);
-      if (v !== undefined) out[a.name] = v;
-    }
+    Object.assign(given, first);
+  } else if (lone && !takesObject(declared[0]) && declared.length !== 1) {
+    const unknown = keys.find((k) => !declared.some((a) => a.name === k));
+    throw new TypeError(`Unknown argument "${unknown}" — usage: ${usage}`);
   } else {
     if (callArgs.length > declared.length) {
       throw new TypeError(`Too many arguments (${callArgs.length}) — usage: ${usage}`);
     }
     declared.forEach((a, i) => {
-      const v = coerce(callArgs[i]);
-      if (v !== undefined) out[a.name] = v;
+      given[a.name] = callArgs[i];
     });
   }
 
+  const args: Record<string, string> = {};
+  const input: Record<string, unknown> = {};
   for (const a of declared) {
-    const v = out[a.name];
-    if (v === undefined) {
+    const value = given[a.name];
+    const text = coerce(value);
+    if (text === undefined) {
       if (!a.optional) throw new TypeError(`Missing required argument "${a.name}" — usage: ${usage}`);
-    } else if (a.type === "number" && (v.trim() === "" || !Number.isFinite(Number(v)))) {
-      throw new TypeError(`Argument "${a.name}" must be a number, got ${JSON.stringify(v.slice(0, 60))} — usage: ${usage}`);
-    } else if (a.type === "boolean" && v !== "true" && v !== "false") {
-      throw new TypeError(`Argument "${a.name}" must be true or false, got ${JSON.stringify(v.slice(0, 60))} — usage: ${usage}`);
+      continue;
     }
+    const schema = argumentSchema(a);
+    const problem = typeMismatch(schema, value);
+    if (problem) {
+      throw new TypeError(`Argument "${a.name}" ${problem}, got ${JSON.stringify(value)?.slice(0, 60)} — usage: ${usage}`);
+    }
+    args[a.name] = text;
+    input[a.name] = typedValue(schema, value);
   }
-  return out;
+  return { args, input };
+}
+
+/** The string form of `mapArguments` — what a tool's `execute` receives as `args`. */
+export function toToolArgs(m: SdkMethod, callArgs: unknown[]): Record<string, string> {
+  return mapArguments(m, callArgs).args;
 }
 
 /** An object whose unknown properties throw, naming what does exist. */
@@ -369,8 +402,8 @@ function bind(
     const path = `${m.object}.${m.method}`;
     const fn = (...callArgs: unknown[]): Promise<unknown> => {
       const p = (async () => {
-        const args = toToolArgs(m, callArgs);
-        return unwrapOutcome(path, await invoke(m.tool.name, args));
+        const { args, input } = mapArguments(m, callArgs);
+        return unwrapOutcome(path, await invoke(m.tool.name, args, { input }));
       })();
       // A call the code forgot to await must not become an unhandled rejection.
       p.catch(() => {});
@@ -380,7 +413,10 @@ function bind(
     if (background) {
       // Arguments are checked now, so a bad call fails where it was written.
       Object.defineProperty(fn, "start", {
-        value: (...callArgs: unknown[]) => background(m, toToolArgs(m, callArgs)),
+        value: (...callArgs: unknown[]) => {
+          const { args, input } = mapArguments(m, callArgs);
+          return background(m, args, input);
+        },
       });
     }
     (objects[m.object] ??= {})[m.method] = fn;

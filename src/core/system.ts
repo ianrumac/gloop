@@ -62,8 +62,14 @@ import type { ToolDefinition } from "${toolTypes}";
 const MyTool: ToolDefinition = {
   name: "MyTool",
   description: "What this tool does",
+  // An argument is a string unless it says otherwise: type ("number", "integer",
+  // "boolean", "array", "object") or a full JSON Schema in schema (enums, arrays of
+  // objects, nested shapes). execute gets the typed values in ctx.input; args always
+  // holds them as strings (JSON text for arrays and objects).
   arguments: [
     { name: "input", description: "The input to process" },
+    { name: "tags", description: "Labels to attach", optional: true, schema: { type: "array", items: { type: "string" } } },
+    { name: "mode", description: "How to process", optional: true, schema: { enum: ["fast", "thorough"] } },
   ],
   // Optional: return a string to ask user for confirmation before running, or null to allow.
   askPermission: (args) => {

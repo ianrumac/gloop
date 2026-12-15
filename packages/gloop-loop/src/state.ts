@@ -218,9 +218,13 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
       return { ...s, history: pushed<Message>(s.history, { role: "user", content: e.content }, own) };
 
     case "assistant_message": {
-      const msg: Message = e.toolCalls?.length
-        ? { role: "assistant", content: e.content, toolCalls: e.toolCalls }
-        : { role: "assistant", content: e.content };
+      const msg: Message = {
+        role: "assistant",
+        content: e.content,
+        ...(e.toolCalls?.length && { toolCalls: e.toolCalls }),
+        ...(e.reasoningDetails?.length && { reasoningDetails: e.reasoningDetails }),
+        ...(e.reasoning && { reasoning: e.reasoning }),
+      };
       return { ...s, history: pushed(s.history, msg, own) };
     }
 

@@ -19,6 +19,7 @@ import type {
   StreamResult,
   JsonToolCall,
   FinishReason,
+  Reasoning,
   Usage,
 } from "./ai/types.js";
 import type { ToolDefinition } from "./tools/types.js";
@@ -31,6 +32,8 @@ export interface ScriptedResponse {
   failAfterChunks?: number;
   usage?: Usage;
   finishReason?: FinishReason;
+  /** Reasoning the "model" returns with this response. */
+  reasoning?: Reasoning;
 }
 
 export class ScriptedProvider implements AIProvider {
@@ -52,6 +55,7 @@ export class ScriptedProvider implements AIProvider {
       finishReason: resp.finishReason ?? (resp.toolCalls?.length ? "tool_calls" : "stop"),
       ...(resp.toolCalls && { toolCalls: resp.toolCalls }),
       ...(resp.usage && { usage: resp.usage }),
+      ...(resp.reasoning && { reasoning: resp.reasoning }),
     };
   }
 
@@ -81,6 +85,7 @@ export class ScriptedProvider implements AIProvider {
       toolCalls: Promise.resolve(resp.toolCalls ?? []),
       finishReason: Promise.resolve(resp.finishReason ?? (resp.toolCalls?.length ? "tool_calls" : "stop")),
       usage: Promise.resolve(resp.usage),
+      reasoning: Promise.resolve(resp.reasoning),
       cancel: async () => {},
     };
   }

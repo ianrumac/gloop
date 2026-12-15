@@ -374,16 +374,78 @@ describe("AgentLoop — codeMode", () => {
     await agent.stop();
   });
 
-  test("state persists between runs; Promise.all calls are serialised", async () => {
-    const { agent, events } = agentWith([
+  test("state persists between runs", async () => {
+    const { agent } = agentWith([
       { toolCalls: [tc("c1", "RunCode", { code: `state.files = await Promise.all(["a", "b"].map((p) => fs.read(p))); return state.files.length;` })] },
       { toolCalls: [tc("c2", "RunCode", { code: `return state.files;` })] },
       { text: "done" },
     ]);
     await agent.sendSync("go");
     expect(toolMessages(agent)).toEqual(["2", '[\n  "contents of a",\n  "contents of b"\n]']);
-    const names = events.filter((e) => e.type === "tool_start" || e.type === "tool_done").slice(0, 6).map((e) => e.type);
-    expect(names).toEqual(["tool_start", "tool_start", "tool_done", "tool_start", "tool_done", "tool_done"]);
+    await agent.stop();
+  });
+
+  test("calls started together run together, up to the concurrency limit; awaited calls run in order", async () => {
+    let active = 0;
+    let peak = 0;
+    const order: string[] = [];
+    const slow: ToolDefinition = {
+      name: "Slow",
+      description: "s",
+      arguments: [{ name: "label", description: "l" }],
+      execute: async (a) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        order.push(`start:${a.label}`);
+        await new Promise((r) => setTimeout(r, 15));
+        order.push(`end:${a.label}`);
+        active -= 1;
+        return a.label!;
+      },
+    };
+    const parallel = agentWith(
+      [
+        { toolCalls: [tc("c1", "RunCode", { code: `return (await Promise.all([1, 2, 3, 4, 5].map((n) => tools.Slow(n)))).join("");` })] },
+        { text: "done" },
+      ],
+      { tools: [slow], codeMode: { concurrency: 3 } },
+    );
+    await parallel.agent.sendSync("go");
+    expect(toolMessages(parallel.agent)).toEqual(["12345"]);
+    expect(peak).toBe(3);
+    // Every start has its own done, whatever the overlap.
+    const starts = parallel.events.filter((e) => e.type === "tool_start" && e.name === "Slow").map((e) => (e as { id: string }).id);
+    const dones = parallel.events.filter((e) => e.type === "tool_done" && e.name === "Slow").map((e) => (e as { id: string }).id);
+    expect([...dones].sort()).toEqual([...starts].sort());
+    await parallel.agent.stop();
+
+    peak = 0;
+    order.length = 0;
+    const serial = agentWith(
+      [
+        { toolCalls: [tc("c1", "RunCode", { code: `await tools.Slow("a"); await tools.Slow("b"); return 1;` })] },
+        { text: "done" },
+      ],
+      { tools: [slow] },
+    );
+    await serial.agent.sendSync("go");
+    expect(order).toEqual(["start:a", "end:a", "start:b", "end:b"]);
+    expect(peak).toBe(1);
+    await serial.agent.stop();
+  });
+
+  test("a run that fails part-way lists the calls it made; Promise.allSettled keeps the rest", async () => {
+    const { agent } = agentWith([
+      { toolCalls: [tc("c1", "RunCode", { code: `await tools.Echo("first");\nawait tools.Boom();\nawait tools.Echo("never");` })] },
+      { toolCalls: [tc("c2", "RunCode", { code: `const r = await Promise.allSettled([tools.Echo("ok"), tools.Boom(), fs.read("f")]);\nreturn r.map((x) => x.status === "fulfilled" ? x.value : x.reason.name);` })] },
+      { text: "done" },
+    ]);
+    await agent.sendSync("go");
+    const [failed, settled] = toolMessages(agent);
+    expect(failed).toContain("ToolError: tools.Boom failed: kaboom");
+    expect(failed).toContain('Tool calls this run made before it failed (the ✓ ones took effect and were not undone):\n  ✓ Echo("first")\n  ✗ Boom() — kaboom');
+    expect(failed).not.toContain("never");
+    expect(JSON.parse(settled!)).toEqual(["echo:ok", "ToolError", "contents of f"]);
     await agent.stop();
   });
 

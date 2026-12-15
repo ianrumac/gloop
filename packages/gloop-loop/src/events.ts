@@ -21,7 +21,7 @@
  * always receive `LogEvent`s.
  */
 
-import type { FinishReason, JsonToolCall, Message, Usage } from "./ai/types.js";
+import type { FinishReason, JsonToolCall, Message, Usage, ReasoningDetail } from "./ai/types.js";
 
 // ============================================================================
 // Messages sent INTO the actor
@@ -111,7 +111,7 @@ export type AgentEvent =
    * An assistant message was appended to the history.  `partial` marks text
    * captured from an interrupted stream.
    */
-  | { type: "assistant_message"; content: string; toolCalls?: JsonToolCall[]; partial?: boolean }
+  | { type: "assistant_message"; content: string; toolCalls?: JsonToolCall[]; partial?: boolean; /** The model's reasoning blocks, kept so they can be sent back to it. */ reasoningDetails?: ReasoningDetail[]; reasoning?: string }
   /**
    * Tool calls were attached to the most recent assistant message.  The
    * interpreter records the streamed text first and attaches the calls once
@@ -140,7 +140,7 @@ export type AgentEvent =
   /** The streaming assistant message finished (may be followed by tool calls). */
   | { type: "stream_done" }
   /** The model responded (full text, tool calls, finish reason). */
-  | { type: "llm_response"; text: string; toolCalls: JsonToolCall[]; finishReason: FinishReason; usage?: Usage }
+  | { type: "llm_response"; text: string; toolCalls: JsonToolCall[]; finishReason: FinishReason; usage?: Usage; /** The readable part of the model's reasoning, when it exposed any. */ reasoning?: string }
   /** The model call failed (before any retry decision). */
   | { type: "llm_error"; error: ErrorInfo; attempt: number }
 

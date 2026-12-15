@@ -8,6 +8,7 @@ import type {
   Lazy,
   JsonTool,
   ToolChoice,
+  ReasoningConfig,
 } from "./types.js";
 
 function resolve<T>(value: Lazy<T>): T {
@@ -28,6 +29,7 @@ export class AIBuilder {
     provider: Lazy<ProviderRouting>;
     tools: Lazy<JsonTool[]>;
     toolChoice: Lazy<ToolChoice>;
+    reasoning: Lazy<ReasoningConfig>;
   }> = {};
   private _messages: (Message | Lazy<Message[]>)[] = [];
   private _signal?: AbortSignal;
@@ -44,6 +46,12 @@ export class AIBuilder {
 
   temperature(value: Lazy<number>): this {
     this.config.temperature = value;
+    return this;
+  }
+
+  /** Reasoning options (effort, summary) for models that reason. */
+  reasoning(value: Lazy<ReasoningConfig>): this {
+    this.config.reasoning = value;
     return this;
   }
 
@@ -192,9 +200,11 @@ export class AIBuilder {
     const provider = this.config.provider !== undefined ? resolve(this.config.provider) : undefined;
     const tools = this.config.tools !== undefined ? resolve(this.config.tools) : undefined;
     const toolChoice = this.config.toolChoice !== undefined ? resolve(this.config.toolChoice) : undefined;
+    const reasoning = this.config.reasoning !== undefined ? resolve(this.config.reasoning) : undefined;
 
     return {
       model, messages, temperature, maxTokens, topP, frequencyPenalty, presencePenalty, stop, seed, provider, tools, toolChoice,
+      ...(reasoning && { reasoning }),
       ...(this._signal && { signal: this._signal }),
     };
   }
@@ -233,6 +243,7 @@ export class AIConversation {
   private routing?: ProviderRouting;
   private jsonTools?: JsonTool[];
   private _maxTokens?: number;
+  private _reasoning?: ReasoningConfig;
 
   constructor(provider: AIProvider, modelId: string, systemPrompt?: string) {
     this._provider = provider;
@@ -253,11 +264,16 @@ export class AIConversation {
     if (this.routing) builder.providerRouting(this.routing);
     if (this.jsonTools) builder.tools(this.jsonTools);
     if (this._maxTokens !== undefined) builder.maxTokens(this._maxTokens);
+    if (this._reasoning) builder.reasoning(this._reasoning);
     builder.messages(this.history);
 
     const response = await builder.query();
     if (response.content) {
-      this.history.push({ role: "assistant", content: response.content });
+      this.history.push({
+        role: "assistant",
+        content: response.content,
+        ...(response.reasoning?.details?.length && { reasoningDetails: response.reasoning.details }),
+      });
     }
     return response;
   }
@@ -291,6 +307,7 @@ export class AIConversation {
     if (this.routing) builder.providerRouting(this.routing);
     if (this.jsonTools) builder.tools(this.jsonTools);
     if (this._maxTokens !== undefined) builder.maxTokens(this._maxTokens);
+    if (this._reasoning) builder.reasoning(this._reasoning);
     builder.messages(this.history);
     return builder.stream();
   }
@@ -389,10 +406,17 @@ export class AIConversation {
     return this;
   }
 
+  /** Reasoning options for every request on this conversation.  `undefined` leaves it to the model. */
+  setReasoning(config: ReasoningConfig | undefined): this {
+    this._reasoning = config;
+    return this;
+  }
+
   /** Create a new conversation with the same provider/model but a fresh history */
   fork(systemPrompt: string): AIConversation {
     const forked = new AIConversation(this._provider, this._modelId, systemPrompt);
     if (this.routing) forked.setProviderRouting(this.routing);
+    if (this._reasoning) forked.setReasoning(this._reasoning);
     return forked;
   }
 }
