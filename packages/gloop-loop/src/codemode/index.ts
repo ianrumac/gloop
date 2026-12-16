@@ -240,6 +240,19 @@ function liveGlobals(
   return out;
 }
 
+/**
+ * The set of SDK globals is fixed when a run starts.  A tool loaded during
+ * the run with its own `sdk` object is not one of them yet: say where it is.
+ */
+function newObjectHint(error: unknown, host: CodeToolHost, mode: ResolvedCodeMode): string {
+  if (!(error instanceof ReferenceError)) return "";
+  const name = /^(\S+) is not defined/.exec(error.message)?.[1];
+  const added = codeModeSdk(host.tools(), host.skills(), mode).methods.filter((m) => m.object === name);
+  if (!name || added.length === 0) return "";
+  const aliases = added.map((m) => `tools.${m.tool.name}`).join(", ");
+  return `\`${name}\` was loaded during this run, so it is not a global here yet: in the same run use ${aliases}; from the next run \`${name}\` is available.`;
+}
+
 interface TraceEntry {
   name: string;
   args: Record<string, string>;
@@ -351,8 +364,9 @@ export async function runCodeForHost(
   if (escaped) throw (escaped as { error: unknown }).error;
   // A failed run has still done things: say which calls went through, so
   // the next attempt does not blindly repeat them.
-  if (!result.ok && trace.length > 0) {
-    return { ...result, output: `${result.output}\n\n${describeTrace(trace)}` };
+  if (!result.ok) {
+    const notes = [newObjectHint(result.error, host, mode), trace.length > 0 ? describeTrace(trace) : ""].filter(Boolean);
+    if (notes.length > 0) return { ...result, output: `${result.output}\n\n${notes.join("\n\n")}` };
   }
   return result;
 }

@@ -655,6 +655,27 @@ describe("AgentLoop — codeMode", () => {
     await agent.stop();
   });
 
+  test("using a new SDK object in the run that loaded it explains where the tool is", async () => {
+    const { agent } = agentWith(
+      [
+        { toolCalls: [tc("c1", "RunCode", { code: `await tools.Load();\nreturn await text.shout("x");` })] },
+        { text: "done" },
+      ],
+      { tools: [] },
+    );
+    agent.addTool({
+      name: "Load",
+      description: "loads Shout",
+      arguments: [],
+      execute: async () => { agent.addTool({ ...echoTool, name: "Shout", sdk: "text.shout" }); return "loaded"; },
+    });
+    await agent.sendSync("go");
+    const out = toolMessages(agent)[0]!;
+    expect(out).toContain("ReferenceError: text is not defined");
+    expect(out).toContain("`text` was loaded during this run, so it is not a global here yet: in the same run use tools.Shout");
+    await agent.stop();
+  });
+
   test("a native tool called from code says how to call it", async () => {
     const { agent } = agentWith([
       { toolCalls: [tc("c1", "RunCode", { code: `await CompleteTask({ summary: "x" });` })] },
