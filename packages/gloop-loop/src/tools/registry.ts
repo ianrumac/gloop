@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "./types.js";
 import type { JsonTool } from "../ai/types.js";
+import { argumentSchema, type JsonSchema } from "./schema.js";
 
 export class ToolRegistry {
   private tools = new Map<string, ToolDefinition>();
@@ -35,14 +36,11 @@ export class ToolRegistry {
   /** Convert all tool definitions to JSON tool calling format (OpenAI-compatible) */
   toJsonTools(): JsonTool[] {
     return this.getAll().map((tool) => {
-      const properties: Record<string, { type: string; description: string }> = {};
+      const properties: Record<string, JsonSchema> = {};
       const required: string[] = [];
 
       for (const arg of tool.arguments) {
-        properties[arg.name] = {
-          type: "string",
-          description: arg.description,
-        };
+        properties[arg.name] = { ...argumentSchema(arg), description: arg.description };
         if (!arg.optional) required.push(arg.name);
       }
 

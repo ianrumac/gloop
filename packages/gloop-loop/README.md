@@ -551,13 +551,9 @@ With `codeMode: true` the model no longer gets a function per tool. It gets one 
 const agent = new AgentLoop({ provider, model, codeMode: true, skills });
 
 // what the model can now send as one tool call:
-//   const files = (await shell.run("git ls-files '*.ts'")).split("\n");
-//   const todos = [];
-//   for (const f of files) {
-//     const text = await fs.read(f);
-//     if (text.includes("TODO")) todos.push(f);
-//   }
-//   return todos;
+//   const files = (await shell.run("git ls-files '*.ts'")).value.stdout.trim().split("\n");
+//   const texts = await Promise.all(files.map((f) => fs.read(f)));
+//   return files.filter((_, i) => texts[i].ok && texts[i].value.includes("TODO"));
 ```
 
 One model call does what would otherwise be a round trip per file, and only the returned value lands in the context.
@@ -597,13 +593,15 @@ declare const deploy: {
 };
 ```
 
+- **Parallel.** Calls the code starts together run together — `await Promise.all(files.map((f) => fs.read(f)))` — all at once, unless `codeMode: { concurrency: n }` caps how many are in flight; calls awaited one after another run in order.
 - **Calls.** Up to three arguments are positional (in declared order); more become one named-args object. Either form is accepted at run time, non-string values are coerced (objects as JSON), and a wrong call fails with the usage: `Missing required argument "service" — usage: deploy.run(service, env?, replicas?)`.
-- **Structured results.** A method resolves to the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); a tool that attaches nothing resolves to its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut, backgrounded }` (a non-zero exit is a result, not an error; `backgrounded` with `exitCode: null` when the IO left the command running), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
-- **Failures.** A failing tool throws `ToolError` (`.tool`, `.output`), so code can `try/catch`; uncaught, the run fails and the model sees the error after anything it logged.
+- **Structured results.** A result's `value` is the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); for a tool that attaches nothing it is its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut, backgrounded }` (a non-zero exit is a result, not an error; `backgrounded` with `exitCode: null` when the IO left the command running), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
+- **Argument types.** An argument's `type` (`"number"`, `"integer"`, `"boolean"`, `"array"`, `"object"`) or JSON Schema (`schema`) becomes its TypeScript type in the declarations — `patterns: string[]`, `mode?: "regex" | "literal"`, `options?: { deep: boolean }` — and code passes real arrays and objects. See "Custom tools with permission prompts" for the tool side.
+- **Results, not exceptions.** Every method resolves to `{ ok: true, value }` or `{ ok: false, error }`; a tool that fails does not throw, so it does not end the run and does not reject a `Promise.all`. `value` is the structured value (or the text). Reading `.value` of a failed result throws its `ToolError` — code that skips the check stops at the tool's error rather than at an `undefined` further down. A run that does fail lists the tool calls it made and which went through. Wrong arguments still throw (a `TypeError` with the usage). `codeMode: { throwOnFailure: true }` gives the other style: methods resolve to the bare value and throw `ToolError`.
 - **Skills** are objects: `skills.deployApp` has `name`, `description`, `dir` and `load(args?)`, which returns the `SKILL.md` body with `$ARGUMENTS` filled in. (`skills["deploy-app"]` works too; `InvokeSkill` is left out of the SDK.)
 - **`state`** is an object that persists between runs for the life of the agent (in memory — not restored by `resume`). `console.log` output is returned ahead of the return value.
 - **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); leading `import … from` statements become dynamic imports and `require` exists on Node / Bun; `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
-- **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Calls are run one at a time, so `Promise.all` is fine but not parallel — for that, see "Background jobs". A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
+- **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Confirm / ask prompts from overlapping calls are asked one at a time. A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
 - **Output cap.** Results handed to code are not capped — only what the run returns is (`maxToolOutputChars`).
 - `CompleteTask` stays a native function call. The SDK is rebuilt on every model call, so `addTool` / `setTools` show up immediately. A tool registered while code is running (a reload) is callable later in the same run as `tools.<Name>` — every tool is reachable there by its registered name, whatever its `sdk` path.
 
@@ -622,7 +620,7 @@ A job is work that runs outside the turn that started it — a subagent, a shell
 const tests  = shell.run.start("bun test");                 // returns a Job at once
 const review = agents.run.start("review the diff in src/"); // any SDK method has .start()
 const scan   = jobs.start(async () => {                     // or any block of code
-  const files = (await shell.run("git ls-files")).stdout.split("\n");
+  const files = (await shell.run("git ls-files")).value.stdout.split("\n");
   return files.filter((f) => f.endsWith(".ts")).length;
 });
 
@@ -633,7 +631,7 @@ review.info.log;                         // details the job published — here t
 tests.cancel();
 ```
 
-- **Parallel.** Calls made directly from code run one at a time; jobs run concurrently with each other and with the turn. Starting three subagents with `.start()` runs three at once.
+- **Outside the run.** Direct calls can overlap too (`Promise.all`), but the run waits for them; jobs run concurrently with each other and with the turn, and the run does not wait.
 - **They outlive the run and the turn.** A handle taken in one run is found again with `jobs.get(id)` / `jobs.list()` in a later one. `interrupt()` stops the turn, not its jobs; `job.cancel()`, `agent.jobs.cancel(id)` and `agent.stop()` stop jobs.
 - **Collected or reported.** Reading `job.result` (or `jobs.wait`) collects a job. A job that finishes without having been collected is reported to the model as a message — `[Background job update …] Job j2 (agents.run: review the diff…) finished after 41s: …` — which starts a turn if none is running, or is delivered when the current turn ends.
 - **Same tool boundary.** A job's tool calls get permission prompts, interceptors, spawn classification and `tool_start` / `tool_done` events like any other; those events carry `job: "<id>"` and sit outside the running turn's causal chain. Confirm / ask prompts are asked one at a time. `ManageContext` is refused inside a job.
@@ -643,6 +641,62 @@ tests.cancel();
 - **Transcripts.** `formatTranscript(events)` / `formatTranscriptFromJsonl(text)` render an event log as text — messages, tool calls (code included), failures, results — keeping the end when over `maxChars`. Use it as a subagent job's log: `call.job?.setTail(() => formatTranscriptFromJsonl(readFileSync(childLog, "utf8")))`.
 - **Hosts can start jobs too**: `agent.jobs.start({ kind: "index", title: "rebuild search index", run: async (ctx) => { … } })` — the same reporting applies.
 - `jobs.start(fn)` needs `node:async_hooks` (Node, Bun) to know which job an SDK call inside `fn` belongs to; `<method>.start()` works everywhere. Jobs live in memory: they do not survive a process restart, and `resume` does not bring them back.
+
+### Reasoning
+
+```ts
+const agent = new AgentLoop({ provider, model, reasoning: { effort: "high" } });
+agent.setReasoning({ effort: "low" });   // from the next model call
+agent.on("llm_response", (e) => e.reasoning && console.log("thinking:", e.reasoning));
+```
+
+`reasoning.effort` (`"none"` … `"xhigh"`) is sent with every request; leave it unset for the model's default. Whatever reasoning a model returns — plain text, summaries, signed or encrypted blocks — is kept on its assistant message (`reasoningDetails`), recorded in the log, and sent back unchanged with later requests. Models that reason across tool calls need that to continue their line of thought, and some reject a tool-call message that arrives without it. This happens with or without the option.
+
+### Typed tool arguments
+
+Arguments are strings unless they say otherwise:
+
+```ts
+const search: ToolDefinition = {
+  name: "Search",
+  description: "Search files",
+  arguments: [
+    { name: "patterns", description: "What to look for", schema: { type: "array", items: { type: "string" } } },
+    { name: "mode", description: "How", optional: true, schema: { enum: ["regex", "literal"] } },
+    { name: "limit", description: "Max hits", optional: true, type: "integer" },
+  ],
+  execute: async (args, ctx) => {
+    const { patterns, mode = "literal", limit } = ctx!.input as { patterns: string[]; mode?: string; limit?: number };
+    // args.patterns is the same value as JSON text: '["a","b"]'
+    return `searched ${patterns.length} pattern(s)`;
+  },
+};
+```
+
+`schema` is any JSON Schema; `type` is shorthand for the simple cases. It is what the model is shown (JSON Schema natively, a TypeScript type in code mode). `ctx.input` holds the typed values — coerced when a model sends `"5"` for a number or JSON text for an object, not validated.
+
+With zod, `defineTool` does the rest — schema, validation, types:
+
+```ts
+import * as z from "zod";
+import { defineTool } from "@hypen-space/gloop-loop";
+
+const deploy = defineTool({
+  name: "Deploy",
+  description: "Deploy services",
+  input: z.object({
+    services: z.array(z.string()).min(1).describe("Service names"),
+    env: z.enum(["staging", "prod"]).default("staging"),
+    options: z.object({ dryRun: z.boolean() }).optional(),
+  }),
+  execute: async ({ services, env, options }) => ({
+    output: `deployed ${services.join(", ")} to ${env}`,   // text for the model
+    data: { services, env },                                 // value for code-mode code
+  }),
+});
+```
+
+Invalid arguments never reach `execute`: the model gets `Invalid arguments for Deploy: …` with the offending fields.
 
 ### Common one-liners
 
@@ -790,6 +844,7 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 | `skills` | — | `Skill[]` — merged into system prompt; powers `/…` parsing and should pair with `createInvokeSkillTool` if you want **`InvokeSkill`** |
 | `tools` | `primitiveTools()` | Tool set |
 | `codeMode` | off | `true` or `CodeModeConfig` — one `RunCode` tool and an SDK generated from tools + skills instead of a function per tool (see "Code mode") |
+| `reasoning` | the model's default | `{ effort }` for models that reason; returned reasoning is always kept and sent back (see "Reasoning") |
 | `io` | `createNodeIO()` | Custom fs/shell adapter for `primitiveTools()` |
 | `confirm` | emit `confirm_request` event | Direct answer to a permission prompt |
 | `ask` | emit `ask_request` event | Direct answer to a free-form question |

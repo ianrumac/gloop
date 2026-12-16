@@ -38,7 +38,7 @@
  * ```
  */
 
-import type { FinishReason, JsonTool, JsonToolCall, Message, Usage } from "./ai/types.js";
+import type { FinishReason, JsonTool, JsonToolCall, Message, Usage, Reasoning } from "./ai/types.js";
 import type { SpawnResult } from "./core/core.js";
 
 // ============================================================================
@@ -64,6 +64,8 @@ export interface LlmCallResult {
   readonly finishReason: FinishReason;
   /** Token usage, when the provider reports it. */
   readonly usage?: Usage;
+  /** The model's reasoning for this response, when it returned any. */
+  readonly reasoning?: Reasoning;
 }
 
 /** Context passed into the tool-call interceptor chain. */

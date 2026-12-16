@@ -13,7 +13,7 @@ describe("formatTranscript", () => {
       ]),
       model: "m",
       tools: [echoTool, boom, completeTool],
-      codeMode: true,
+      codeMode: { throwOnFailure: true },
     });
     await agent.sendSync("say hi");
     const text = formatTranscript(agent.log.events());

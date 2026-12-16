@@ -1,4 +1,5 @@
 import type { JobChannel } from "../jobs.js";
+import type { ArgumentType, JsonSchema } from "./schema.js";
 
 export interface ToolArgument {
   name: string;
@@ -6,10 +7,19 @@ export interface ToolArgument {
   /** Leave the argument out of the JSON schema's `required` list.  Default: false. */
   optional?: boolean;
   /**
-   * The argument's type in the code-mode SDK declarations.  Default
-   * `"string"`.  The tool still receives it as a string.
+   * The argument's type — shorthand for the simple cases.  Default
+   * `"string"`.  Use `schema` for anything richer.
    */
-  type?: "string" | "number" | "boolean";
+  type?: ArgumentType;
+  /**
+   * The argument's JSON Schema — enums, arrays of objects, nested shapes,
+   * unions.  Wins over `type`.  It is what the model is shown (natively as
+   * JSON Schema, in code mode as a TypeScript type).
+   *
+   * The tool reads the typed value from `ctx.input`; `args` always carries
+   * the string form (JSON text for arrays and objects).
+   */
+  schema?: JsonSchema;
 }
 
 /** What the interpreter hands a tool alongside its arguments. */
@@ -26,6 +36,13 @@ export interface ToolContext {
    * event log and the UI still get the text.
    */
   setData?: (value: unknown) => void;
+  /**
+   * The arguments as typed values, by argument name: numbers as numbers,
+   * booleans as booleans, arrays and objects as such — according to each
+   * argument's `type` / `schema`.  (`args` holds the same arguments as
+   * strings.)  Shallowly coerced, not validated: `defineTool` validates.
+   */
+  input?: Record<string, unknown>;
   /**
    * Set when the call runs as a background job (code mode's `.start()`):
    * the job's id and its log.  A long-running tool should `write` its
@@ -76,6 +93,12 @@ export interface ToolCall {
    * registered `ToolDefinition.arguments` so only declared keys appear here.
    */
   args: Record<string, string>;
+  /**
+   * The same arguments as the caller gave them (a model's JSON values, or
+   * what code passed), before stringifying.  When absent, typed values are
+   * derived from `args`.
+   */
+  input?: Record<string, unknown>;
   /**
    * Provider-assigned tool call id (from `JsonToolCall.id`).  When present,
    * the interpreter records the call and its result natively in conversation

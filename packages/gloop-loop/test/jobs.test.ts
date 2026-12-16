@@ -99,7 +99,7 @@ describe("JobManager", () => {
 function agentWith(responses: ConstructorParameters<typeof ScriptedProvider>[0], extra: Partial<ConstructorParameters<typeof AgentLoop>[0]> = {}) {
   const provider = new ScriptedProvider(responses);
   const events: AgentEvent[] = [];
-  const agent = new AgentLoop({ provider, model: "m", tools: [echoTool, completeTool], codeMode: true, ...extra });
+  const agent = new AgentLoop({ provider, model: "m", tools: [echoTool, completeTool], codeMode: { throwOnFailure: true }, ...extra });
   agent.log.subscribe((e) => { events.push(e); });
   return { agent, provider, events };
 }

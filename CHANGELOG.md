@@ -2,6 +2,15 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `--reasoning <effort>` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`; `reasoning` in `.gloop/config.json`; inherited by `--task` subagents). A model's reasoning is now kept and sent back to it between tool calls, with or without the flag.
+- Custom tools can declare typed arguments — `type: "integer" | "array" | "object"` or a JSON Schema in `schema` — and read the typed values from `ctx.input`. The system prompt's custom-tool example shows it.
+
+### Changed
+- Code mode: SDK methods resolve to `{ ok, value }` / `{ ok, error }` instead of throwing when a tool fails, so one failed call no longer fails the whole run. Calls started together (`Promise.all`) run in parallel, with no cap. A run that still fails part-way reports which of its tool calls went through.
+
 ## [0.5.0]
 
 ### Added
