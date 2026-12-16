@@ -9,7 +9,7 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 - Custom tools can declare typed arguments — `type: "integer" | "array" | "object"` or a JSON Schema in `schema` — and read the typed values from `ctx.input`. The system prompt's custom-tool example shows it.
 
 ### Changed
-- Code mode runs calls started together (`Promise.all`) in parallel, up to 8 at a time, and a run that fails part-way reports which of its tool calls went through.
+- Code mode: SDK methods resolve to `{ ok, value }` / `{ ok, error }` instead of throwing when a tool fails, so one failed call no longer fails the whole run. Calls started together (`Promise.all`) run in parallel, with no cap. A run that still fails part-way reports which of its tool calls went through.
 
 ## [0.5.0]
 

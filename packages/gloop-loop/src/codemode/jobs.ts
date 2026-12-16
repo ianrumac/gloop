@@ -10,8 +10,8 @@ import { formatValue, optionalNodeModule } from "./run.js";
 import { unwrapOutcome, type SdkInvoke, type SdkMethod } from "./sdk.js";
 
 /**
- * Runs tool calls, at most `limit` at a time, and knows which are still in
- * flight.  Calls the code awaits one after another run one after another;
+ * Runs tool calls, at most `limit` at a time (`Infinity`: no limit), and
+ * knows which are still in flight.  Calls the code awaits one after another run one after another;
  * calls it starts together (`Promise.all`) run together.
  */
 export class CallPool {

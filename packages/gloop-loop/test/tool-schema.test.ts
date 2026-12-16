@@ -125,7 +125,7 @@ describe("argument schemas — native tool calling", () => {
 
 describe("argument schemas — code mode", () => {
   test("declarations carry the TypeScript types", () => {
-    const { declarations } = buildSdk([search, deploy]);
+    const { declarations } = buildSdk([search, deploy], [], { throwOnFailure: true });
     expect(declarations).toContain('patterns: string[];');
     expect(declarations).toContain('mode?: "regex" | "literal";');
     expect(declarations).toContain("limit?: number;");
@@ -147,7 +147,7 @@ describe("argument schemas — code mode", () => {
       ]),
       model: "m",
       tools: [search, deploy],
-      codeMode: true,
+      codeMode: { throwOnFailure: true },
     });
     await agent.sendSync("go");
     expect(seen[0]!.input).toEqual({ patterns: ["a"], options: { deep: false } });

@@ -50,7 +50,7 @@ export type SdkInvoke = (
  * tool attached one, else its text — or a `ToolError` when it failed.
  */
 export function unwrapOutcome(path: string, r: ToolOutcome): unknown {
-  if (!r.success) throw new ToolError(path, r.output);
+  if (!r.success) throw new ToolError(path, failureText(r.output));
   return r.data !== undefined ? r.data : r.output;
 }
 
@@ -88,6 +88,42 @@ export interface Sdk {
 export interface BuildSdkOptions {
   /** Tool names left out of the SDK. */
   exclude?: Iterable<string>;
+  /**
+   * How a tool's failure reaches the code.  Default (`false`): every method
+   * resolves to a `Result` — `{ ok: true, value }` or `{ ok: false, error }`
+   * — and never throws because the tool failed.  `true`: methods resolve to
+   * the value itself and throw `ToolError` on failure.
+   */
+  throwOnFailure?: boolean;
+}
+
+/** What a tool method resolves to (unless `throwOnFailure`). */
+export type SdkResult<T = unknown> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: string };
+
+/** A failure's message as code sees it: what the tool reported, without stack frames. */
+function failureText(output: string): string {
+  return output.split("\n").filter((line) => !/^\s+at\s/.test(line)).join("\n").trim();
+}
+
+/**
+ * A tool's outcome as a `Result`.  A failed result also has a `value`
+ * getter that throws the failure as a `ToolError`: code that uses a result
+ * without checking `ok` stops at the tool's error, not at a confusing
+ * `undefined` further down.
+ */
+export function toResult(path: string, r: ToolOutcome): SdkResult {
+  if (r.success) return Object.freeze({ ok: true as const, value: r.data !== undefined ? r.data : r.output });
+  const error = failureText(r.output);
+  const failed = { ok: false as const, error };
+  Object.defineProperty(failed, "value", {
+    enumerable: false,
+    get(): never {
+      throw new ToolError(path, error);
+    },
+  });
+  return Object.freeze(failed);
 }
 
 /** Thrown inside code when a tool call fails — catchable with try/catch. */
@@ -195,7 +231,7 @@ function returnType(tool: ToolDefinition): string {
   return tool.returns?.trim().replace(/\s+/g, " ") || "string";
 }
 
-function declareMethod(m: SdkMethod, indent: string): string {
+function declareMethod(m: SdkMethod, indent: string, promised: (type: string) => string): string {
   const args = m.tool.arguments;
   if (m.positional) {
     const doc = jsDoc(
@@ -203,13 +239,13 @@ function declareMethod(m: SdkMethod, indent: string): string {
       indent,
     );
     const params = args.map((a) => `${toIdentifier(a.name)}${a.optional ? "?" : ""}: ${schemaToTs(argumentSchema(a))}`).join(", ");
-    return `${doc}${indent}${m.method}(${params}): Promise<${returnType(m.tool)}>;\n`;
+    return `${doc}${indent}${m.method}(${params}): ${promised(returnType(m.tool))};\n`;
   }
   const inner = `${indent}  `;
   const fields = args
     .map((a) => `${jsDoc([a.description], inner)}${inner}${propertyKey(a.name)}${a.optional ? "?" : ""}: ${schemaToTs(argumentSchema(a))};\n`)
     .join("");
-  return `${jsDoc([m.tool.description], indent)}${indent}${m.method}(args: {\n${fields}${indent}}): Promise<${returnType(m.tool)}>;\n`;
+  return `${jsDoc([m.tool.description], indent)}${indent}${m.method}(args: {\n${fields}${indent}}): ${promised(returnType(m.tool))};\n`;
 }
 
 function skillKeys(skills: Skill[]): Map<string, Skill> {
@@ -221,7 +257,8 @@ function skillKeys(skills: Skill[]): Map<string, Skill> {
   return out;
 }
 
-function renderDeclarations(methods: SdkMethod[], skills: Skill[]): string {
+function renderDeclarations(methods: SdkMethod[], skills: Skill[], throwOnFailure: boolean): string {
+  const promised = (type: string) => (throwOnFailure ? `Promise<${type}>` : `Promise<Result<${type}>>`);
   const byObject = new Map<string, SdkMethod[]>();
   for (const m of methods) {
     const list = byObject.get(m.object) ?? [];
@@ -235,7 +272,7 @@ function renderDeclarations(methods: SdkMethod[], skills: Skill[]): string {
 
   const blocks: string[] = [];
   for (const object of objects) {
-    const body = byObject.get(object)!.map((m) => declareMethod(m, "  ")).join("");
+    const body = byObject.get(object)!.map((m) => declareMethod(m, "  ", promised)).join("");
     blocks.push(`declare const ${object}: {\n${body}};`);
   }
 
@@ -265,7 +302,17 @@ function renderDeclarations(methods: SdkMethod[], skills: Skill[]): string {
       "/** Kept between runs — stash anything you want to use in a later run. */",
       "declare const state: Record<string, any>;",
       "",
-      "/** What a failed tool call throws. */",
+      ...(throwOnFailure
+        ? ["/** What a failed tool call throws. */"]
+        : [
+            "/**",
+            " * What every tool method resolves to. A tool that fails does NOT throw:",
+            " * check `ok`. (Reading `.value` of a failed result throws its ToolError.)",
+            " */",
+            "type Result<T> = { ok: true; value: T } | { ok: false; error: string };",
+            "",
+            "/** Thrown when `.value` is read from a failed Result. */",
+          ]),
       "declare class ToolError extends Error {",
       "  /** SDK path of the tool, e.g. \"fs.read\". */",
       "  readonly tool: string;",
@@ -395,7 +442,8 @@ function bind(
   methods: SdkMethod[],
   skills: Skill[],
   invoke: SdkInvoke,
-  background?: SdkBackground,
+  background: SdkBackground | undefined,
+  throwOnFailure: boolean,
 ): Record<string, unknown> {
   const objects: Record<string, Record<string, unknown>> = {};
   for (const m of methods) {
@@ -403,7 +451,8 @@ function bind(
     const fn = (...callArgs: unknown[]): Promise<unknown> => {
       const p = (async () => {
         const { args, input } = mapArguments(m, callArgs);
-        return unwrapOutcome(path, await invoke(m.tool.name, args, { input }));
+        const outcome = await invoke(m.tool.name, args, { input });
+        return throwOnFailure ? unwrapOutcome(path, outcome) : toResult(path, outcome);
       })();
       // A call the code forgot to await must not become an unhandled rejection.
       p.catch(() => {});
@@ -479,10 +528,11 @@ export function buildSdk(
   options: BuildSdkOptions = {},
 ): Sdk {
   const methods = placeTools(tools, new Set(options.exclude ?? []));
+  const throwOnFailure = options.throwOnFailure ?? false;
   return {
     methods,
     skills,
-    declarations: renderDeclarations(methods, skills),
-    bind: (invoke, background) => bind(methods, skills, invoke, background),
+    declarations: renderDeclarations(methods, skills, throwOnFailure),
+    bind: (invoke, background) => bind(methods, skills, invoke, background, throwOnFailure),
   };
 }

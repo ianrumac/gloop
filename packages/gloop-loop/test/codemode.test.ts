@@ -11,6 +11,9 @@ import type { ToolDefinition } from "../src/tools/types.js";
 import type { Skill } from "../src/skills.js";
 import { ScriptedProvider, tc, echoTool, completeTool, bashTool, spawnPrefixClassifier } from "./mock-provider.js";
 
+/** Most of this file exercises the SDK with methods that return the bare value and throw on failure. */
+const THROWS = { throwOnFailure: true };
+
 const fsRead: ToolDefinition = {
   name: "ReadFile",
   sdk: "fs.read",
@@ -61,7 +64,7 @@ function direct(tools: ToolDefinition[]): SdkInvoke {
 
 describe("buildSdk — declarations", () => {
   test("places tools by sdk path, the rest under tools", () => {
-    const sdk = buildSdk([fsRead, echoTool, wide]);
+    const sdk = buildSdk([fsRead, echoTool, wide], [], THROWS);
     expect(sdk.methods.map((m) => `${m.object}.${m.method}`)).toEqual(["fs.read", "tools.Echo", "tools.Search"]);
     expect(sdk.declarations).toContain("declare const fs: {");
     expect(sdk.declarations).toContain("read(path: string): Promise<string>;");
@@ -70,7 +73,7 @@ describe("buildSdk — declarations", () => {
   });
 
   test("more than three arguments become one named-args object", () => {
-    const { declarations } = buildSdk([wide]);
+    const { declarations } = buildSdk([wide], [], THROWS);
     expect(declarations).toContain("Search(args: {");
     expect(declarations).toContain("query: string;");
     expect(declarations).toContain("dir?: string;");
@@ -102,7 +105,7 @@ describe("buildSdk — declarations", () => {
 
 describe("buildSdk — runtime", () => {
   const tools = [fsRead, echoTool, wide, failing];
-  const g = buildSdk(tools, [deploy]).bind(direct(tools)) as any;
+  const g = buildSdk(tools, [deploy], THROWS).bind(direct(tools)) as any;
 
   test("positional and named arguments", async () => {
     expect(await g.fs.read("a.txt")).toBe("contents of a.txt");
@@ -118,7 +121,7 @@ describe("buildSdk — runtime", () => {
   test("bad calls explain the usage", async () => {
     await expect(g.fs.read()).rejects.toThrow('Missing required argument "path" — usage: fs.read(path)');
     await expect(g.fs.read("a", "b")).rejects.toThrow("Too many arguments");
-    const typed = buildSdk([{ ...echoTool, name: "Wait", arguments: [{ name: "ms", description: "m", type: "number" }] }]).bind(direct([])) as any;
+    const typed = buildSdk([{ ...echoTool, name: "Wait", arguments: [{ name: "ms", description: "m", type: "number" }] }], [], THROWS).bind(direct([])) as any;
     await expect(typed.tools.Wait("soon")).rejects.toThrow('Argument "ms" must be a number, got "soon" — usage: tools.Wait(ms)');
     await expect(g.tools.Search({ query: "x", nope: 1 })).rejects.toThrow('Unknown argument "nope"');
     expect(() => g.fs.nope).toThrow("fs.nope does not exist. Available: fs.read");
@@ -155,7 +158,7 @@ describe("structured results", () => {
   };
 
   test("declared return and argument types", () => {
-    const { declarations } = buildSdk([stat, ...primitiveTools()]);
+    const { declarations } = buildSdk([stat, ...primitiveTools()], [], THROWS);
     expect(declarations).toContain("stat(path: string, follow?: boolean): Promise<{ path: string; size: number }>;");
     expect(declarations).toContain("run(command: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; /** null when backgrounded */ exitCode: number | null; timedOut: boolean;");
     expect(declarations).toContain("write(path: string, content: string): Promise<{ path: string; bytes: number }>;");
@@ -167,7 +170,7 @@ describe("structured results", () => {
       { toolCalls: [tc("c1", "RunCode", { code: `const s = await fs.stat("a.txt"); return s.size + 1;` })] },
       { text: "done" },
     ]);
-    const coded = new AgentLoop({ provider, model: "m", tools: [stat], codeMode: true });
+    const coded = new AgentLoop({ provider, model: "m", tools: [stat], codeMode: THROWS });
     await coded.sendSync("go");
     expect(coded.convo.getHistory().find((m) => m.role === "tool")!.content).toBe("13");
     await coded.stop();
@@ -198,7 +201,7 @@ describe("structured results", () => {
         return { w, r, answer, text: await fs.read("a.txt") };` })] },
       { text: "done" },
     ]);
-    const agent = new AgentLoop({ provider, model: "m", io, codeMode: true, ask: async () => "yes" });
+    const agent = new AgentLoop({ provider, model: "m", io, codeMode: THROWS, ask: async () => "yes" });
     await agent.sendSync("go");
     expect(JSON.parse(agent.convo.getHistory().find((m) => m.role === "tool")!.content)).toEqual({
       w: { path: "a.txt", bytes: 5 },
@@ -221,7 +224,7 @@ test("a command the IO left running reads as backgrounded, not as exit code 0", 
     provider: new ScriptedProvider([{ toolCalls: [tc("c1", "RunCode", { code: `return await shell.run("sleep 999");` })] }, { text: "done" }]),
     model: "m",
     io,
-    codeMode: true,
+    codeMode: THROWS,
   });
   await agent.sendSync("go");
   expect(JSON.parse(agent.convo.getHistory().find((m) => m.role === "tool")!.content)).toMatchObject({ exitCode: null, backgrounded: true });
@@ -307,6 +310,72 @@ describe("runCode", () => {
   });
 });
 
+describe("results by default: { ok, value } | { ok, error }", () => {
+  const tools = [fsRead, echoTool, failing];
+
+  test("declarations and the tool description say so", () => {
+    const { declarations } = buildSdk(tools);
+    expect(declarations).toContain("read(path: string): Promise<Result<string>>;");
+    expect(declarations).toContain("type Result<T> = { ok: true; value: T } | { ok: false; error: string };");
+    expect(buildSdk(tools, [], THROWS).declarations).not.toContain("Result<");
+  });
+
+  test("a method resolves to a result and never throws for a tool failure", async () => {
+    const g = buildSdk(tools).bind(direct(tools)) as any;
+    expect(await g.fs.read("a.txt")).toEqual({ ok: true, value: "contents of a.txt" });
+    const failed = await g.tools.Boom();
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toBe("kaboom");
+    expect(JSON.parse(JSON.stringify(failed))).toEqual({ ok: false, error: "kaboom" });
+    // Using a failed result without checking stops at the tool's error.
+    expect(() => failed.value).toThrow("tools.Boom failed: kaboom");
+    // A wrong call is still a programming error.
+    await expect(g.fs.read()).rejects.toThrow('Missing required argument "path"');
+  });
+
+  test("a failed tool does not end the run; Promise.all does not reject", async () => {
+    const provider = new ScriptedProvider([
+      { toolCalls: [tc("c1", "RunCode", { code: `
+        const [a, b, c] = await Promise.all([fs.read("x"), tools.Boom(), tools.Echo("hi")]);
+        const after = await tools.Echo(a.ok ? "still running" : "no");
+        return { a: a.value, b, c: c.value, after: after.value };` })] },
+      { toolCalls: [tc("c2", "RunCode", { code: `const r = await tools.Boom(); return r.value.length;` })] },
+      { text: "done" },
+    ]);
+    const agent = new AgentLoop({ provider, model: "m", tools, codeMode: true });
+    await agent.sendSync("go");
+    const [first, second] = agent.convo.getHistory().filter((m) => m.role === "tool").map((m) => m.content);
+    expect(JSON.parse(first!)).toEqual({
+      a: "contents of x",
+      b: { ok: false, error: "kaboom" },
+      c: "echo:hi",
+      after: "echo:still running",
+    });
+    // Unchecked use of a failed result fails the run with the tool's error and the call list.
+    expect(second).toContain("ToolError: tools.Boom failed: kaboom");
+    expect(second).toContain("✗ Boom() — kaboom");
+    expect(provider.calls[0]!.tools![0]!.function.description).toContain("Tool methods never throw because the tool failed");
+    await agent.stop();
+  });
+
+  test("structured values sit in value", async () => {
+    const io = {
+      readFile: async () => "",
+      fileExists: async () => false,
+      writeFile: async () => {},
+      exec: async (command: string) => ({ stdout: `ran ${command}`, stderr: "", exitCode: 0 }),
+    };
+    const provider = new ScriptedProvider([
+      { toolCalls: [tc("c1", "RunCode", { code: `const r = await shell.run("ls"); return [r.ok, r.value.stdout, r.value.exitCode];` })] },
+      { text: "done" },
+    ]);
+    const agent = new AgentLoop({ provider, model: "m", io, codeMode: true });
+    await agent.sendSync("go");
+    expect(JSON.parse(agent.convo.getHistory().find((m) => m.role === "tool")!.content)).toEqual([true, "ran ls", 0]);
+    await agent.stop();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Loop integration
 // ---------------------------------------------------------------------------
@@ -318,7 +387,7 @@ function agentWith(responses: ConstructorParameters<typeof ScriptedProvider>[0],
     provider,
     model: "m",
     tools: [fsRead, echoTool, failing, completeTool],
-    codeMode: true,
+    codeMode: THROWS,
     ...extra,
   });
   agent.log.subscribe((e) => { events.push(e); });
@@ -408,16 +477,32 @@ describe("AgentLoop — codeMode", () => {
         { toolCalls: [tc("c1", "RunCode", { code: `return (await Promise.all([1, 2, 3, 4, 5].map((n) => tools.Slow(n)))).join("");` })] },
         { text: "done" },
       ],
-      { tools: [slow], codeMode: { concurrency: 3 } },
+      { tools: [slow], codeMode: { concurrency: 3, ...THROWS } },
     );
     await parallel.agent.sendSync("go");
     expect(toolMessages(parallel.agent)).toEqual(["12345"]);
     expect(peak).toBe(3);
+    expect(parallel.provider.calls[0]!.tools![0]!.function.description).toContain("(up to 3 at a time)");
     // Every start has its own done, whatever the overlap.
     const starts = parallel.events.filter((e) => e.type === "tool_start" && e.name === "Slow").map((e) => (e as { id: string }).id);
     const dones = parallel.events.filter((e) => e.type === "tool_done" && e.name === "Slow").map((e) => (e as { id: string }).id);
     expect([...dones].sort()).toEqual([...starts].sort());
     await parallel.agent.stop();
+
+    // No option, no cap: everything started together runs together.
+    peak = 0;
+    const uncapped = agentWith(
+      [
+        { toolCalls: [tc("c1", "RunCode", { code: `return (await Promise.all(Array.from({ length: 20 }, (_, n) => tools.Slow(n)))).length;` })] },
+        { text: "done" },
+      ],
+      { tools: [slow] },
+    );
+    await uncapped.agent.sendSync("go");
+    expect(toolMessages(uncapped.agent)).toEqual(["20"]);
+    expect(peak).toBe(20);
+    expect(uncapped.provider.calls[0]!.tools![0]!.function.description).not.toContain("at a time");
+    await uncapped.agent.stop();
 
     peak = 0;
     order.length = 0;

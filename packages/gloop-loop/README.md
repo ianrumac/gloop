@@ -551,13 +551,9 @@ With `codeMode: true` the model no longer gets a function per tool. It gets one 
 const agent = new AgentLoop({ provider, model, codeMode: true, skills });
 
 // what the model can now send as one tool call:
-//   const files = (await shell.run("git ls-files '*.ts'")).split("\n");
-//   const todos = [];
-//   for (const f of files) {
-//     const text = await fs.read(f);
-//     if (text.includes("TODO")) todos.push(f);
-//   }
-//   return todos;
+//   const files = (await shell.run("git ls-files '*.ts'")).value.stdout.trim().split("\n");
+//   const texts = await Promise.all(files.map((f) => fs.read(f)));
+//   return files.filter((_, i) => texts[i].ok && texts[i].value.includes("TODO"));
 ```
 
 One model call does what would otherwise be a round trip per file, and only the returned value lands in the context.
@@ -597,11 +593,11 @@ declare const deploy: {
 };
 ```
 
-- **Parallel.** Calls the code starts together run together — `await Promise.all(files.map((f) => fs.read(f)))` — up to `concurrency` (default 8) at a time; calls awaited one after another run in order.
+- **Parallel.** Calls the code starts together run together — `await Promise.all(files.map((f) => fs.read(f)))` — all at once, unless `codeMode: { concurrency: n }` caps how many are in flight; calls awaited one after another run in order.
 - **Calls.** Up to three arguments are positional (in declared order); more become one named-args object. Either form is accepted at run time, non-string values are coerced (objects as JSON), and a wrong call fails with the usage: `Missing required argument "service" — usage: deploy.run(service, env?, replicas?)`.
-- **Structured results.** A method resolves to the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); a tool that attaches nothing resolves to its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut, backgrounded }` (a non-zero exit is a result, not an error; `backgrounded` with `exitCode: null` when the IO left the command running), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
+- **Structured results.** A result's `value` is the value the tool attached with `ctx.setData(value)`, typed by `returns` (a TypeScript type as a string); for a tool that attaches nothing it is its text. The built-ins: `shell.run` → `{ stdout, stderr, exitCode, timedOut, backgrounded }` (a non-zero exit is a result, not an error; `backgrounded` with `exitCode: null` when the IO left the command running), `fs.write` → `{ path, bytes }`, `fs.patch` → `{ files }`, `fs.read` → the content, `user.ask` → the answer; a spawn-classified call → the `SpawnResult`. `ToolArgument.type` (`"number"` / `"boolean"`) types a parameter in the declarations — the tool still receives strings. Native tool calling, the event log and `tool_done` are unchanged: they carry the text.
 - **Argument types.** An argument's `type` (`"number"`, `"integer"`, `"boolean"`, `"array"`, `"object"`) or JSON Schema (`schema`) becomes its TypeScript type in the declarations — `patterns: string[]`, `mode?: "regex" | "literal"`, `options?: { deep: boolean }` — and code passes real arrays and objects. See "Custom tools with permission prompts" for the tool side.
-- **Failures.** A failing tool throws `ToolError` (`.tool`, `.output`), so code can `try/catch`; uncaught, the run fails and the model sees the error after anything it logged, followed by the list of tool calls the run made and which went through. Under `Promise.all` one failure rejects the lot — `Promise.allSettled` keeps the rest.
+- **Results, not exceptions.** Every method resolves to `{ ok: true, value }` or `{ ok: false, error }`; a tool that fails does not throw, so it does not end the run and does not reject a `Promise.all`. `value` is the structured value (or the text). Reading `.value` of a failed result throws its `ToolError` — code that skips the check stops at the tool's error rather than at an `undefined` further down. A run that does fail lists the tool calls it made and which went through. Wrong arguments still throw (a `TypeError` with the usage). `codeMode: { throwOnFailure: true }` gives the other style: methods resolve to the bare value and throw `ToolError`.
 - **Skills** are objects: `skills.deployApp` has `name`, `description`, `dir` and `load(args?)`, which returns the `SKILL.md` body with `$ARGUMENTS` filled in. (`skills["deploy-app"]` works too; `InvokeSkill` is left out of the SDK.)
 - **`state`** is an object that persists between runs for the life of the agent (in memory — not restored by `resume`). `console.log` output is returned ahead of the return value.
 - **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); leading `import … from` statements become dynamic imports and `require` exists on Node / Bun; `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
@@ -624,7 +620,7 @@ A job is work that runs outside the turn that started it — a subagent, a shell
 const tests  = shell.run.start("bun test");                 // returns a Job at once
 const review = agents.run.start("review the diff in src/"); // any SDK method has .start()
 const scan   = jobs.start(async () => {                     // or any block of code
-  const files = (await shell.run("git ls-files")).stdout.split("\n");
+  const files = (await shell.run("git ls-files")).value.stdout.split("\n");
   return files.filter((f) => f.endsWith(".ts")).length;
 });
 

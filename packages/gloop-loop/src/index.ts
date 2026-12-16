@@ -275,6 +275,7 @@ export type {
   SdkMethod,
   SdkInvoke,
   ToolOutcome,
+  SdkResult,
   BuildSdkOptions,
   RunCodeResult,
   CodeModeConfig,

@@ -20,7 +20,7 @@ import { CallPool, JOBS_DECLARATIONS, createJobsApi, jobLanes } from "./jobs.js"
 import { runCode, supportsTypeScript, type RunCodeResult } from "./run.js";
 
 export { buildSdk, ToolError, toToolArgs, usageOf } from "./sdk.js";
-export type { Sdk, SdkMethod, SdkInvoke, SdkBackground, ToolOutcome, BuildSdkOptions } from "./sdk.js";
+export type { Sdk, SdkMethod, SdkInvoke, SdkBackground, ToolOutcome, SdkResult, BuildSdkOptions } from "./sdk.js";
 export { runCode, formatValue, supportsTypeScript } from "./run.js";
 export type { RunCodeResult } from "./run.js";
 
@@ -44,10 +44,18 @@ export interface CodeModeConfig {
   /** Extra guidance appended to the code tool's description. */
   guide?: string;
   /**
-   * How many tool calls one run may have in flight at once (calls started
-   * together, e.g. under `Promise.all`).  Default 8; 1 runs them in order.
+   * Cap on how many tool calls one run may have in flight at once (calls
+   * started together, e.g. under `Promise.all`).  Default: no cap — they
+   * all run together.  1 runs them in order.
    */
   concurrency?: number;
+  /**
+   * Make tool methods throw `ToolError` when the tool fails and resolve to
+   * the bare value otherwise.  Default `false`: methods resolve to
+   * `{ ok: true, value } | { ok: false, error }` and a failed tool does not
+   * end the run.
+   */
+  throwOnFailure?: boolean;
 }
 
 /** `CodeModeConfig` with every default filled in. */
@@ -57,7 +65,9 @@ export interface ResolvedCodeMode {
   exclude: string[];
   globals: Record<string, unknown>;
   guide?: string;
+  /** `Infinity` when the host set no cap. */
   concurrency: number;
+  throwOnFailure: boolean;
 }
 
 /** Normalise the `codeMode` option; `null` when code mode is off. */
@@ -69,7 +79,8 @@ export function resolveCodeMode(option: boolean | CodeModeConfig | undefined): R
     nativeTools: c.nativeTools ?? ["CompleteTask"],
     exclude: c.exclude ?? ["InvokeSkill"],
     globals: c.globals ?? {},
-    concurrency: Math.max(1, Math.floor(c.concurrency ?? 8)),
+    throwOnFailure: c.throwOnFailure ?? false,
+    concurrency: c.concurrency === undefined ? Infinity : Math.max(1, Math.floor(c.concurrency)),
     ...(c.guide && { guide: c.guide }),
   };
 }
@@ -78,6 +89,7 @@ export function resolveCodeMode(option: boolean | CodeModeConfig | undefined): R
 export function codeModeSdk(tools: ToolDefinition[], skills: Skill[], mode: ResolvedCodeMode): Sdk {
   return buildSdk(tools, skills, {
     exclude: [mode.toolName, ...mode.nativeTools, ...mode.exclude],
+    throwOnFailure: mode.throwOnFailure,
   });
 }
 
@@ -91,8 +103,10 @@ function describeCodeTool(sdk: Sdk, mode: ResolvedCodeMode, native: string[], jo
     "",
     "- `code` is the body of an async function — write statements directly, no wrapper function. `await` freely and `return` the result (a final expression is returned for you). You get back that value plus anything it console.logs — nothing else.",
     "- Do the work in code: loop, branch, call several tools, parse their output and feed it into the next call, all in one run. Return the distilled answer rather than raw dumps.",
-    "- Tool methods resolve to the declared type — an object where one is declared, else the tool's text output — and throw `ToolError` when the tool fails; use try/catch where a failure is expected.",
-    `- Independent calls run in parallel when you start them together: \`await Promise.all(files.map((f) => fs.read(f)))\` (up to ${mode.concurrency} at a time). One failure rejects Promise.all — use Promise.allSettled, or try/catch per call, when some calls may fail.`,
+    mode.throwOnFailure
+      ? "- Tool methods resolve to the declared type — an object where one is declared, else the tool's text output — and throw `ToolError` when the tool fails; use try/catch where a failure is expected."
+      : "- Tool methods never throw because the tool failed. Each resolves to a Result: `const r = await fs.read(path); if (r.ok) use(r.value); else handle(r.error);`. `value` is the declared type — an object where one is declared, else the tool's text output. Reading `.value` without checking is fine when a failure should stop the run: on a failed result it throws the tool's error.",
+    `- Independent calls run in parallel when you start them together: \`await Promise.all(files.map((f) => fs.read(f)))\`${Number.isFinite(mode.concurrency) ? ` (up to ${mode.concurrency} at a time)` : ""}.${mode.throwOnFailure ? " One failure rejects Promise.all — use Promise.allSettled, or try/catch per call, when some calls may fail." : ""}`,
     "- Variables do not survive between runs; put what you need later on `state`.",
     ...(jobs
       ? ["- For long-running work, or work that should outlive this run, use background jobs: `<method>.start(…)` or `jobs.start(fn)` — see `jobs` below."]
@@ -255,7 +269,7 @@ function describeTrace(trace: TraceEntry[]): string {
 
 /**
  * Run one snippet for a host: binds the SDK, runs the tool calls the code
- * makes (together when it starts them together, up to `mode.concurrency`),
+ * makes (together when it starts them together, capped by `mode.concurrency` if the host set one),
  * and waits for stragglers before returning.  A run that fails lists the
  * calls it made.
  *
