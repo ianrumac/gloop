@@ -1,6 +1,11 @@
 {
   "name": "@hypen-space/gloop-loop",
   "version": "0.7.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ianrumac/gloop.git",
+    "directory": "packages/gloop-loop"
+  },
   "description": "A recursive Lisp-style agent loop for LLM tool-calling agents",
   "type": "module",
   "module": "dist/index.js",
