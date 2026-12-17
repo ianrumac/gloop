@@ -25,6 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history: a release is tagged at the commit that
+          # introduced its version, which can be older than this push.
+          fetch-depth: 0
 
       - name: Create missing releases
         env:
