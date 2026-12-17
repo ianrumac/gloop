@@ -1,6 +1,11 @@
 {
   "name": "@hypen-space/gloop-effect",
   "version": "0.2.3",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ianrumac/gloop.git",
+    "directory": "packages/gloop-effect"
+  },
   "description": "Effect-TS wrapper for gloop-loop — typed, composable, observable agent loops",
   "type": "module",
   "module": "dist/index.js",
