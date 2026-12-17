@@ -98,6 +98,14 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
     { kind: "header", id: uid(), model, resumed },
     ...(notices ?? []).map((text): CommittedEntry => ({ kind: "notice", id: uid(), text, tone: "warn" })),
   ]);
+  // Ink tracks an index into Static.items. Rotate the component and the
+  // already-printed page together, retaining any entries queued meanwhile.
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    if (committed.length < 128) return;
+    setCommitted(items => items.slice(committed.length));
+    setPage(p => p + 1);
+  }, [committed]);
   // Live (running) tools — shown with spinners in the dynamic area.
   const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
   // Streaming assistant text for the current turn.
@@ -178,7 +186,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           if (!streamTimerRef.current) {
             streamTimerRef.current = setTimeout(() => {
               streamTimerRef.current = null;
-              setStreaming(streamBufRef.current);
+              setStreaming(streamBufRef.current.slice(-4096));
             }, STREAM_RENDER_MS);
           }
           break;
@@ -319,6 +327,12 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           // Silently drop — the reboot handler will unmount us momentarily.
           break;
 
+        case "confirm_response":
+          setConfirmReq(req => req?.id === event.id ? null : req);
+          break;
+        case "ask_response":
+          setAskReq(req => req?.id === event.id ? null : req);
+          break;
         case "confirm_request":
           setConfirmReq({ id: event.id, command: event.command });
           break;
@@ -391,7 +405,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
   return (
     <Box flexDirection="column">
       {/* Committed entries — written once to stdout, scroll naturally */}
-      <Static items={committed}>
+      <Static key={page} items={committed}>
         {(entry) => {
           switch (entry.kind) {
             case "header":

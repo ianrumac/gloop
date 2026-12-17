@@ -3,6 +3,7 @@ import { join } from "path";
 import type { ToolDefinition } from "./types.ts";
 import type { ToolRegistry } from "./registry.ts";
 import {
+  createNodeIO,
   createInvokeSkillTool,
   registerBuiltins as libRegisterBuiltins,
   type BuiltinIO,
@@ -68,16 +69,7 @@ export interface BunIOOptions {
 /** Bun-specific IO adapter for the lib's builtin tools */
 export function createBunIO(options: BunIOOptions = {}): BuiltinIO {
   return {
-    async readFile(path: string) {
-      const file = Bun.file(path);
-      return await file.text();
-    },
-    async fileExists(path: string) {
-      return await Bun.file(path).exists();
-    },
-    async writeFile(path: string, content: string) {
-      await Bun.write(path, content);
-    },
+    ...createNodeIO(),
     async exec(command: string, timeoutMs?: number, signal?: AbortSignal, execOptions?: ExecOptions) {
       const job = execOptions?.job;
       const result = await shellExec({

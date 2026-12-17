@@ -31,6 +31,7 @@ import {
 export interface EventStore {
   /** Persist one event.  Called in log order; the next call waits for this one. */
   append(event: LogEvent): void | Promise<void>;
+  appendMany?(events: LogEvent[]): Promise<void>;
   /** Return every event previously persisted, in order. */
   load(): LogEvent[] | Promise<LogEvent[]>;
 }
@@ -82,11 +83,11 @@ export interface EventLogOptions {
   store?: EventStore;
   /** Run id stamped on every event.  Default: random. */
   run?: string;
-  /**
-   * Called when the store rejects an append.  The event stays in memory and
-   * the log keeps going — persistence failures never stop the agent.
-   * Default: no-op.
-   */
+  /** Reject flush after persistence failure. Defaults to true unless a handler is supplied. */
+  strict?: boolean;
+  /** Deliver chunks to subscribers without retaining them in memory. */
+  retainChunks?: boolean;
+  /** Called with the first event of a failed write or batch. */
   onStoreError?: (error: unknown, event: LogEvent) => void;
 }
 
@@ -118,12 +119,20 @@ export class EventLog {
   private seq = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private loaded = false;
+  private readonly strict: boolean;
+  private readonly retainChunks: boolean;
+  private batch: LogEvent[] | undefined;
+  private error?: Error;
+  get persistent(): boolean { return !!this.store; }
+  get persistenceError(): Error | undefined { return this.error; }
   /** Events waiting to reach subscribers (see `append`). */
   private readonly deliveryQueue: Array<{ event: LogEvent; subs: LogSubscriber[] }> = [];
   private delivering = false;
 
   constructor(options: EventLogOptions = {}) {
     this.store = options.store;
+    this.strict = options.strict ?? !options.onStoreError;
+    this.retainChunks = options.retainChunks ?? true;
     this.run = options.run ?? randomId();
     this.onStoreError = options.onStoreError ?? (() => {});
   }
@@ -144,11 +153,12 @@ export class EventLog {
     this.loaded = true;
     for (const event of persisted) {
       if (!event || typeof event.seq !== "number" || typeof event.eventId !== "string") continue;
+      if (event.seq > this.seq) this.seq = event.seq;
+      if (!this.retainChunks && event.type === "stream_chunk") continue;
       if (this.byId.has(event.eventId)) continue;
       this.byId.set(event.eventId, event);
       this._events.push(event);
       this.indexChild(event);
-      if (event.seq > this.seq) this.seq = event.seq;
     }
     return this.events();
   }
@@ -166,9 +176,11 @@ export class EventLog {
       ...(opts.parent !== undefined && { parent: opts.parent }),
     };
     const event = { ...payload, ...envelope } as E & EventEnvelope;
-    this._events.push(event as LogEvent);
-    this.byId.set(event.eventId, event as LogEvent);
-    this.indexChild(event as LogEvent);
+    if (this.retainChunks || event.type !== "stream_chunk") {
+      this._events.push(event as LogEvent);
+      this.byId.set(event.eventId, event as LogEvent);
+      this.indexChild(event as LogEvent);
+    }
 
     // Queue the persistent write BEFORE notifying, so a subscriber that
     // calls `flush()` (e.g. sendSync settling on turn_end) waits for this
@@ -177,9 +189,23 @@ export class EventLog {
       // Stores receive plain data — `Error` instances are already flattened.
       const store = this.store;
       const plain = serializeEvent(event as LogEvent);
-      this.writeChain = this.writeChain
-        .then(() => store.append(plain))
-        .catch((err) => this.onStoreError(err, plain));
+      if (store.appendMany) {
+        if (!this.batch) {
+          this.batch = [];
+          this.writeChain = this.writeChain.then(async () => {
+            const batch = this.batch!;
+            this.batch = undefined;
+            if (this.strict && this.error) return;
+            try { await store.appendMany!(batch); }
+            catch (err) { this.failed(err, batch[0]!); }
+          });
+        }
+        this.batch.push(plain);
+      } else {
+        this.writeChain = this.writeChain
+          .then(() => this.strict && this.error ? undefined : store.append(plain))
+          .catch((err) => this.failed(err, plain));
+      }
     }
 
     // Notify.  The subscriber set is snapshotted at append time ("every
@@ -222,9 +248,19 @@ export class EventLog {
   }
 
   /** Resolve when every append so far has been handed to the store. */
-  flush(): Promise<void> {
-    return this.writeChain;
+  async flush(): Promise<void> {
+    await this.writeChain;
+    if (this.strict && this.error) throw this.error;
   }
+
+  private failed(err: unknown, event: LogEvent): void {
+    this.error ??= new Error(`Session persistence failed: ${String(err)}`, { cause: err });
+    try { this.onStoreError(err, event); } catch { /* preserve the original failure */ }
+  }
+
+  /** Stable cursor for incremental consumers. */
+  get cursor(): number { return this._events.length; }
+  since(cursor: number): LogEvent[] { return this._events.slice(cursor); }
 
   /** Copy of the in-memory events, optionally filtered. */
   events(filter?: (event: LogEvent) => boolean): LogEvent[] {

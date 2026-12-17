@@ -82,6 +82,24 @@ gloop graph --html # write a self-contained interactive log viewer next to the l
 
 `OPENROUTER_API_KEY` must be set (gloop exits with a one-line hint if it isn't), unless `OPENROUTER_BASE_URL` points at another OpenAI-compatible endpoint. If streams from such an endpoint fail on `usage: null` chunks, set `GLOOP_STREAM_USAGE=0` (token totals then read 0). `gloop --help` lists everything.
 
+### Recovery and limits
+
+A crash can leave file changes or subprocess effects on disk. If an unfinished turn started tools, inspect the session with `gloop graph --html` and check those effects before resuming. `GLOOP_RECOVERY=skip gloop --resume` restores the committed history without replaying pending work. `GLOOP_RECOVERY=retry gloop --resume` explicitly retries it. Normal resumes need no flag.
+
+Linked subagents share a local SQLite ledger for the lifetime of a CLI invocation. Limits are checked when work starts. A zero value disables a limit.
+
+| Environment variable | Default | Scope |
+|---|---:|---|
+| `GLOOP_MAX_DEPTH` | 4 | Nested subagent levels |
+| `GLOOP_MAX_JOBS` | 16 | Concurrent jobs and foreground subagents |
+| `GLOOP_MAX_CALLS` | 0 | Model requests including retries and context agents |
+| `GLOOP_MAX_TOKENS` | 0 | Reported tokens across completed requests |
+| `GLOOP_MAX_ELAPSED_MS` | 0 | Time after which new work is refused |
+
+Requests already in flight can exceed a token budget. Use `--task-timeout` for a hard task deadline. The token limit depends on provider usage reporting.
+
+`ReadFile` accepts `offsetBytes` and `maxBytes` for text files up to 4 MiB per read. Shell logs rotate at approximately 16 MiB per stream with one previous copy. Subsequent shell invocations clean up detached logs older than a day once the process group has exited.
+
 ### Options
 
 | Flag | Default | |
@@ -134,7 +152,7 @@ The dim line above the prompt shows token usage: `ctx 42.1k/200k (21%) · in 310
 
 A `--task` run is complete when the model calls `CompleteTask` — or simply ends its turn with a text answer, which then is the summary. Headless runs (`--task`, `src/core/headless.ts`) write real token totals in their `complete` and final `usage` JSONL events, and on a signal write a `shutdown` event and exit with 128 + the signal number.
 
-Every session is an append-only event log in `.gloop/sessions/` — inputs, outputs, tool calls, memory ops, confirmations. `--resume` (or a `Reboot`) rebuilds the agent from it; a turn that was cut off is rolled back and re-run. `gloop graph` shows a log as a graph of turns across agents (including `--task` subagents, whose logs are linked and followed), and `gloop graph --html` writes an interactive viewer: turn graph, per-event causality, and a scrubber that replays the agent's state at any point. The same viewer is hosted next to the homepage at `/viewer/` — drop any session file on it.
+Every session is an append-only event log in `.gloop/sessions/` — inputs, outputs, tool calls, memory ops, confirmations. `--resume` (or a `Reboot`) rebuilds the agent from it. Interrupted turns that started tools require a recovery decision before replay. `gloop graph` shows a log as a graph of turns across agents (including `--task` subagents, whose logs are linked and followed), and `gloop graph --html` writes an interactive viewer: turn graph, per-event causality, and a scrubber that replays the agent's state at any point. The same viewer is hosted next to the homepage at `/viewer/` — drop any session file on it.
 
 ## Forms — S-expressions as Data
 

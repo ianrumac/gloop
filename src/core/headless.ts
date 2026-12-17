@@ -11,6 +11,7 @@
  * final `shutdown` + `usage` event and exit non-zero.
  */
 
+import { executionBudget } from "./execution-budget.ts";
 import { OpenRouterProvider } from "@hypen-space/gloop-loop";
 import { registerBuiltins } from "../tools/index.ts";
 import { ensureGloopDir, appendMemory, removeMemory } from "./memory.ts";
@@ -122,18 +123,22 @@ if (cause) debugLog("CAUSE", `${cause.agent} ${cause.eventId} ${cause.log ?? ""}
 // BUILD THE ACTOR
 // ============================================================================
 
+const budget = executionBudget();
 const provider = new OpenRouterProvider({
   apiKey: process.env.OPENROUTER_API_KEY!,
   ...providerEnvOptions(),
 });
 
 const agent: AgentLoop = await AgentLoop.resume({
-  provider,
+  provider: budget.wrap(provider),
+  acquireJob: budget.acquire,
   model,
   system: systemPrompt,
   skills,
   id: agentId,
   store: openSessionStore(sessionLogPath),
+  retainChunks: false,
+  recovery: "review",
   // Start empty; we register builtins into the actor's registry below so
   // Reload/installTool see the same registry the loop uses.
   tools: [],
@@ -147,6 +152,7 @@ const agent: AgentLoop = await AgentLoop.resume({
   // `gloop --task "..."` in a Bash call runs as a linked subagent that
   // inherits these settings.
   ...taskSpawnOptions({
+    budget,
     model,
     provider: providerName,
     cwd: process.cwd(),
@@ -214,12 +220,16 @@ function logFinalUsage(): void {
 let currentStreamText = "";
 // A turn that ends normally with a text answer counts as complete even when
 // the model did not call CompleteTask: the answer is the summary.
+let summary = "";
+let failed = false;
+let rebooting = false;
 let completedThisTurn = false;
 let lastResponseText = "";
 
 agent.onEvent((event: AgentEvent) => {
   switch (event.type) {
     case "turn_start":
+      summary = "";
       completedThisTurn = false;
       lastResponseText = "";
       break;
@@ -229,10 +239,8 @@ agent.onEvent((event: AgentEvent) => {
       break;
 
     case "turn_end":
-      if (event.status === "ok" && !completedThisTurn && lastResponseText) {
-        console.log(`\n[complete] ${lastResponseText}`);
-        logEvent({ type: "complete", summary: lastResponseText, usage: usageTotals(), implicit: true });
-      }
+      if (event.status !== "ok") failed = true;
+      else if (!completedThisTurn) summary = lastResponseText;
       break;
 
     case "stream_chunk":
@@ -278,12 +286,7 @@ agent.onEvent((event: AgentEvent) => {
 
     case "task_complete":
       completedThisTurn = true;
-      console.log(`\n[complete] ${event.summary}`);
-      logEvent({
-        type: "complete",
-        summary: event.summary,
-        usage: usageTotals(),
-      });
+      summary = event.summary;
       break;
 
     case "retry":
@@ -321,6 +324,7 @@ installSignalHandlers(shutdown);
 
 // Reboot handler: save session + respawn this very process, exit 0.
 wireRebootHandler(agent, sessionLogPath, async (reason) => {
+  rebooting = true;
   logEvent({ type: "reboot", reason });
   await agent.stop();
   const argv = process.argv;
@@ -349,36 +353,29 @@ logEvent({
   ...(rebootSession && { resumedAfterReboot: rebootSession.reason }),
 });
 
-// Send the instruction and wait for its turn to finish.  RebootError is
-// routed through `wireRebootHandler` above (it emits `fatal`, saves the
-// session, respawns, and calls process.exit — this script never resumes
-// past that point in the reboot case).  Regular errors are logged by the
-// event sink, so we just swallow the sendSync rejection here.
+// Only the last settled turn can complete the task. Jobs may have already
+// finished and queued a report before the first sendSync resolves.
 try {
-  // `cause` links this run's first turn to the parent's spawn_start event.
   await agent.sendSync(firstMessage, cause ? { cause } : undefined);
-} catch {
-  // Event sink already logged the error.
+  await agent.drain();
+} catch (error) {
+  failed = true;
+  if (error instanceof Error && rebootIsFatal(error)) rebooting = true;
 }
-
-// Background jobs the turn left running are part of the task: wait for them,
-// and for the turns their reports start, before exiting.
-try {
-  while (!shutdown.inProgress && agent.isRunning() && agent.jobs.running().length > 0) {
-    await agent.jobs.idle();
-    await new Promise((r) => setTimeout(r, 0));
-    await agent.awaitIdle();
-  }
-} catch {
-  // Event sink already logged the error.
-}
+if (rebooting) await new Promise(() => {});
 
 // A signal arrived mid-turn: the shutdown sequence owns the exit.
 if (shutdown.inProgress) await new Promise(() => {});
 
 await agent.stop();
+if (!failed && summary.trim()) {
+  console.log(`\n[complete] ${summary}`);
+  logEvent({ type: "complete", summary, usage: usageTotals(), implicit: !completedThisTurn });
+} else {
+  failed = true;
+}
 
 // Always write final usage event.
 logFinalUsage();
 
-process.exit(0);
+process.exit(failed ? 1 : 0);

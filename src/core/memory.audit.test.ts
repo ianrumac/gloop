@@ -52,3 +52,13 @@ test("Forget with no matching entry leaves memory unchanged", async () => {
   await removeMemory("gamma");
   expect(await readMemory()).toBe("alpha\n\nbeta");
 });
+
+test("concurrent writers in the CLI and subprocesses keep every note", async () => {
+  const script = `import { appendMemory } from ${JSON.stringify(join(import.meta.dir, "memory.ts"))};
+    await appendMemory(process.argv.at(-1));`;
+  const children = Array.from({length: 4}, (_, i) =>
+    Bun.spawn([process.execPath, "--no-env-file", "-e", script, `child-${i}`], { cwd: dir }));
+  await Promise.all(Array.from({length: 12}, (_, i) => appendMemory(`parent-${i}`)));
+  expect(await Promise.all(children.map(child => child.exited))).toEqual([0,0,0,0]);
+  expect(new Set((await readMemory()).split("\n")).size).toBe(16);
+});

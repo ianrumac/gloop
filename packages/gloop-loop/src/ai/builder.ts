@@ -383,6 +383,8 @@ export class AIConversation {
     return this;
   }
 
+  getProviderRouting(): ProviderRouting | undefined { return this.routing; }
+
   setProviderRouting(routing: ProviderRouting): this {
     this.routing = routing;
     return this;

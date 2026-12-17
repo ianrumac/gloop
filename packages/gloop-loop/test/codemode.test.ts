@@ -162,7 +162,7 @@ describe("structured results", () => {
     expect(declarations).toContain("stat(path: string, follow?: boolean): Promise<{ path: string; size: number }>;");
     expect(declarations).toContain("run(command: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; /** null when backgrounded */ exitCode: number | null; timedOut: boolean;");
     expect(declarations).toContain("write(path: string, content: string): Promise<{ path: string; bytes: number }>;");
-    expect(declarations).toContain("read(path: string): Promise<string>;");
+    expect(declarations).toContain("read(path: string, offsetBytes?: number, maxBytes?: number): Promise<string>;");
   });
 
   test("code gets the object; the model, natively, gets the text", async () => {

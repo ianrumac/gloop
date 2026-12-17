@@ -11,7 +11,8 @@
  * sides of the fence.
  */
 
-import { Effect, Either, Option, Ref } from "effect"
+import { jsonToolCallsToToolCalls as parseCalls } from "@hypen-space/gloop-loop"
+import { Effect, Option, Ref } from "effect"
 import type {
   JsonTool,
   JsonToolCall,
@@ -66,9 +67,9 @@ export const toJsonTool = (tool: AnyTool): JsonTool => ({
     parameters: {
       type: "object",
       properties: Object.fromEntries(
-        tool.arguments.map((a) => [a.name, { type: "string", description: a.description }]),
+        tool.arguments.map((a) => [a.name, { ...(a.schema ?? { type: a.type ?? "string" }), description: a.description }]),
       ),
-      required: tool.arguments.map((a) => a.name),
+      required: tool.arguments.filter(a => !a.optional).map((a) => a.name),
     },
   },
 })
@@ -88,41 +89,7 @@ export const jsonToolCallsToToolCalls = (
   calls: ReadonlyArray<JsonToolCall>,
   lookup: (name: string) => Option.Option<AnyTool>,
 ): ReadonlyArray<ToolCall> =>
-  calls.map((call) => {
-    const tool = lookup(call.function.name)
-    const args: Record<string, string> = {}
-    const raw = call.function.arguments ?? ""
-    let parseError: string | undefined
-    // An empty string is how many providers spell "no arguments".
-    if (raw.trim()) {
-      const parsed = Either.try({
-        try: () => JSON.parse(raw) as unknown,
-        catch: (e) => (e instanceof Error ? e.message : String(e)),
-      })
-      if (Either.isLeft(parsed)) {
-        parseError = parsed.left
-      } else if (
-        Option.isSome(tool) &&
-        typeof parsed.right === "object" &&
-        parsed.right !== null
-      ) {
-        const obj = parsed.right as Record<string, unknown>
-        for (const arg of tool.value.arguments) {
-          const v = obj[arg.name]
-          if (v !== undefined && v !== null)
-            args[arg.name] = typeof v === "object" ? JSON.stringify(v) : String(v)
-        }
-      }
-    }
-    // Preserve the provider call id so results can be correlated back as
-    // native tool messages.
-    return {
-      name: call.function.name,
-      args,
-      ...(call.id && { id: call.id }),
-      ...(parseError !== undefined && { parseError }),
-    }
-  })
+  parseCalls([...calls], { get: (name) => Option.getOrUndefined(lookup(name)) })
 
 // ============================================================================
 // Confirmation heuristics — shared with gloop-loop's Bash rm guard

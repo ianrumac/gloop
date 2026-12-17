@@ -13,6 +13,7 @@ import {
   type ResolvedSettings,
   type SettingFlags,
 } from "./config.ts";
+import type { ExecutionBudget } from "./execution-budget.ts";
 import { trackChild } from "./children.ts";
 
 export const TASK_PROMPT_SUFFIX =
@@ -44,6 +45,7 @@ export interface TaskRunResult {
 }
 
 export interface TaskRunOptions {
+  budget?: ExecutionBudget;
   cwd?: string;
   /**
    * The parent's `spawn_start` event.  Passed to the child as `--cause` so
@@ -370,6 +372,7 @@ export async function runTaskSubagent(
   request: TaskRequest,
   options: TaskRunOptions = {},
 ): Promise<TaskRunResult> {
+  if (options.signal?.aborted) return { success:false, summary:'Task was interrupted before start.', exitCode:130, stdout:'', stderr:'' };
   const outputPath = join(tmpdir(), `gloop-task-${randomUUID()}.jsonl`);
   const short = randomUUID().slice(0, 8);
   const agentId = options.agentId ?? `gloop/task-${short}`;
@@ -388,7 +391,7 @@ export async function runTaskSubagent(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: process.env,
+    env: { ...process.env, ...options.budget?.childEnv(), GLOOP_REBOOT_ID: randomUUID() },
     cwd: options?.cwd ?? process.cwd(),
     detached: true,
   });
@@ -432,6 +435,7 @@ export async function runTaskSubagent(
     void err.cancel();
   } finally {
     exited = true;
+    options.budget?.releaseChild(proc.pid);
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
     untrack();
@@ -440,7 +444,7 @@ export async function runTaskSubagent(
   let { summary, usage, error: childError } = await readTaskOutput(outputPath);
   await unlink(outputPath).catch(() => {});
 
-  const success = stoppedBy === null && exitCode === 0 && summary.length > 0;
+  const success = stoppedBy === null && exitCode === 0 && !childError && summary.trim().length > 0;
   if (stoppedBy === "timeout") {
     summary = `Task timed out after ${formatDuration(timeoutMs)} and was killed.${summary ? ` Last summary: ${summary}` : ""}`;
   } else if (stoppedBy === "abort") {
@@ -475,6 +479,7 @@ export function formatDuration(ms: number): string {
 }
 
 export interface TaskSpawnParent {
+  budget?: ExecutionBudget;
   model: string;
   provider?: string;
   cwd: string;
@@ -546,36 +551,45 @@ export function taskSpawnOptions(parent: TaskSpawnParent): {
       requests.set(req.task, [...(requests.get(req.task) ?? []), req]);
       return req.task;
     },
-    spawn: (task, call) => {
+    spawn: async (task, call) => {
       const queued = requests.get(task) ?? [];
       const req = queued.shift();
       if (queued.length === 0) requests.delete(task);
       const model = req?.model ?? parent.model;
-      return runTaskSubagent(
-        {
-          task,
-          model,
-          provider: req?.provider ?? parent.provider,
-          debug: req?.debug,
-          settings: req?.settings,
-        },
-        {
-          cwd: parent.cwd,
-          cause: call.cause,
-          parentLog: parent.parentLog,
-          inheritFlags: childInheritFlags(parent, model),
-          timeoutMs: parent.timeoutMs,
-          signal: call.signal,
-          // As a background job: say where the child's log is, and let the
-          // job's log read it as a transcript — while it runs and after.
-          ...(call.job && {
-            onStart: ({ pid, agent, log }) => {
-              call.job!.setInfo({ pid, agent, log });
-              call.job!.setTail(() => readSessionTranscript(log));
-            },
-          }),
-        },
-      );
+      let release: (() => void) | undefined;
+      try {
+        if (!call.job) release = parent.budget?.acquire();
+        return await runTaskSubagent(
+          {
+            task,
+            model,
+            provider: req?.provider ?? parent.provider,
+            debug: req?.debug,
+            settings: req?.settings,
+          },
+          {
+            budget: parent.budget,
+            cwd: parent.cwd,
+            cause: call.cause,
+            parentLog: parent.parentLog,
+            inheritFlags: childInheritFlags(parent, model),
+            timeoutMs: parent.timeoutMs,
+            signal: call.signal,
+            // As a background job: say where the child's log is, and let the
+            // job's log read it as a transcript — while it runs and after.
+            ...(call.job && {
+              onStart: ({ pid, agent, log }) => {
+                call.job!.setInfo({ pid, agent, log });
+                call.job!.setTail(() => readSessionTranscript(log));
+              },
+            }),
+          },
+        );
+      } catch (error) {
+        return { success: false, summary: String(error), exitCode: 1, stderr: String(error), stdout: "" };
+      } finally {
+        release?.();
+      }
     },
   };
 }

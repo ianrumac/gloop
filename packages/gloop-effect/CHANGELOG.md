@@ -2,6 +2,13 @@
 
 All notable changes to `@hypen-space/gloop-effect` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.3.0]
+
+### Fixed
+- Preserve streamed reasoning and usage, return reasoning with native tool calls, and omit the completion limit unless configured.
+- Record subagent results under their native call IDs. Interrupted batches retain completed results and placeholders for unfinished calls.
+- Use gloop-loop 0.8.0 for argument validation and completion handling. Shared contract tests cover malformed completions, truncation, reasoning and subagents.
+
 ## [0.2.3]
 
 ### Changed

@@ -7,6 +7,8 @@
  * sandbox.  TypeScript syntax is stripped when the runtime can do it (Bun).
  */
 
+import { parse } from "acorn";
+
 export interface RunCodeResult {
   ok: boolean;
   /** Console output followed by the returned value — or the error. */
@@ -74,51 +76,17 @@ function compileBody(body: string, names: string[]): (...args: unknown[]) => Pro
       throw new SyntaxError(describeSyntaxError(err));
     }
   }
-  return new AsyncFunction(...names, `${source}\nreturn ${MAIN}();`);
-}
-
-/** Lines a trailing expression may span when looking for it. */
-const MAX_TAIL_LINES = 400;
-/** A line starting like this continues the previous one — never a statement of its own. */
-const CONTINUATION_RE = /^\s*(?:[+\-*/%.,?:&|^<>=]|\binstanceof\b|\bin\b)/;
-/** A line starting like this is only its own statement after a terminated line. */
-const AMBIGUOUS_START_RE = /^\s*[(\[`]/;
-const TERMINATED_RE = /[;{}]\s*$/;
-
-/**
- * REPL behaviour: when the code ends in an expression statement, return its
- * value — so `await fs.read(p)` on the last line, or a body wrapped in an
- * un-returned `(async () => { … })()`, yields a result instead of nothing.
- *
- * Without a parser, this tries each line start (from the end) as the start
- * of the final statement and keeps the first split where
- * `…head; return (tail)` compiles.  Returns null when the code does not end
- * in an expression (a declaration, a block, an explicit `return`, …).
- */
-function compileReturningTail(code: string, names: string[]): ((...args: unknown[]) => Promise<unknown>) | null {
-  const lines = code.replace(/[\s;]+$/, "").split("\n");
-  const first = Math.max(0, lines.length - MAX_TAIL_LINES);
-  for (let i = lines.length - 1; i >= first; i--) {
-    const line = lines[i]!;
-    if (line.trim() === "" || CONTINUATION_RE.test(line)) continue;
-    if (i > 0 && AMBIGUOUS_START_RE.test(line)) {
-      let prev = i - 1;
-      while (prev > 0 && lines[prev]!.trim() === "") prev--;
-      if (lines[prev]!.trim() !== "" && !TERMINATED_RE.test(lines[prev]!)) continue;
-    }
-    const head = lines.slice(0, i).join("\n");
-    const tail = lines.slice(i).join("\n");
-    try {
-      // The head must be complete on its own: after `for (…)` or `if (…)`
-      // the last line is that statement's body, and returning from it
-      // would end a loop on its first pass.
-      compileBody(head, names);
-      return compileBody(`${head}\nreturn (\n${tail}\n);`, names);
-    } catch {
-      /* not a statement boundary, or not an expression — try further up */
+  // Parse the transpiled function once. Only a top-level expression can
+  // become a return, never the body of an unbraced loop or branch.
+  const fn = parse(source, { ecmaVersion: "latest" }).body[0];
+  if (fn?.type === "FunctionDeclaration") {
+    const tail = fn.body.body.at(-1);
+    if (tail?.type === "ExpressionStatement") {
+      source = source.slice(0, tail.start) + "return (" +
+        source.slice(tail.expression.start, tail.expression.end) + ");" + source.slice(tail.end);
     }
   }
-  return null;
+  return new AsyncFunction(...names, `${source}\nreturn ${MAIN}();`);
 }
 
 const IMPORT_RE =
@@ -206,10 +174,7 @@ async function getRequire(): Promise<unknown> {
 }
 
 function compile(source: string, names: string[]): (...args: unknown[]) => Promise<unknown> {
-  const code = rewriteStaticImports(source);
-  // Compile as written first, so a syntax error is reported against the code itself.
-  const plain = compileBody(code, names);
-  return compileReturningTail(code, names) ?? plain;
+  return compileBody(rewriteStaticImports(source), names);
 }
 
 /**

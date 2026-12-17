@@ -14,6 +14,8 @@ import { AIProvider, type AIProviderImpl } from "../src/index.js"
 
 export interface ScriptedResponse {
   readonly chunks: ReadonlyArray<string>
+  readonly reasoning?: import("@hypen-space/gloop-loop").Reasoning
+  readonly finishReason?: import("@hypen-space/gloop-loop").FinishReason
   readonly toolCalls?: ReadonlyArray<JsonToolCall>
   /**
    * If set, the stream fails *after* yielding this many chunks.
@@ -84,9 +86,8 @@ export const makeStubProvider = (opts: StubOptions): StubProvider => {
           id: `stub_${index}`,
           model: req.model,
           content: r.chunks.join(""),
-          finishReason: (r.toolCalls?.length ?? 0) > 0
-            ? "tool_calls"
-            : "stop",
+          reasoning: r.reasoning,
+          finishReason: r.finishReason ?? ((r.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop"),
           toolCalls: r.toolCalls ? [...r.toolCalls] : undefined,
         }),
         cancel: Effect.void,

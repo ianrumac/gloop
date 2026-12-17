@@ -2,6 +2,23 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.8.0]
+
+### Fixed
+- Stopped messages no longer reappear on resume. Duplicate message IDs get unique turn IDs, typed listeners can share a callback, and each synchronous sender waits for its own durable turn.
+- Interrupting a turn revokes its foreground SDK calls and cancels reasoning and context waits. Fatal shutdown cancels outstanding jobs.
+- Invalid completions and incomplete text fail explicitly. A failed tool in a batch defers completion. Completion summaries survive replay.
+- Compaction accounts for new results, schemas and reasoning, can fold earlier tool groups inside a long turn, and propagates provider routing and limits into the context agent.
+- File patches check destinations and concurrent changes, stage replacements and roll back earlier writes on failure. Memory updates serialize across processes.
+
+### Added
+- `drain()`, `recovery: "review"`, `strictPersistence`, `retainChunks`, job admission and disposal, and optional byte ranges for ReadFile.
+- JSONL writes batch adjacent events and isolate a torn last record. Log consumers can use cursors to process new events incrementally.
+
+### Changed
+- Persistence failures reject flush by default. Clear requires an idle agent. Completed jobs retain the 100 most recent reported results by default.
+- ReadFile rejects binary input and reads up to 4 MiB at a time. Code mode finds a trailing expression in the parsed syntax tree.
+
 ## [0.7.0]
 
 ### Added

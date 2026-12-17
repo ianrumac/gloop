@@ -27,7 +27,7 @@
     },
     "packages/gloop-effect": {
       "name": "@hypen-space/gloop-effect",
-      "version": "0.2.3",
+      "version": "0.3.0",
       "dependencies": {
         "@hypen-space/gloop-loop": "workspace:*",
         "effect": "^3.16.0",
@@ -42,9 +42,10 @@
     },
     "packages/gloop-loop": {
       "name": "@hypen-space/gloop-loop",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "dependencies": {
         "@openrouter/sdk": "^0.9.11",
+        "acorn": "^8.17.0",
         "diff": "^8.0.3",
         "yaml": "^2.8.3",
         "zod": "^4.3.6",

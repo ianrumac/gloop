@@ -59,6 +59,7 @@ export class CallPool {
 
 /** The lane a background function's SDK calls run in: its job and its own pool of calls. */
 export interface JobLane {
+  closed?: boolean;
   job: JobContext;
   pool: CallPool;
 }
@@ -142,6 +143,7 @@ export function createJobsApi(
   invoke: SdkInvoke,
   als: Als<JobLane> | null,
   concurrency: number,
+  assertActive: () => void = () => {},
 ): JobsApi {
   const handles = new WeakMap<Job, object>();
   const handle = (job: Job): object => {
@@ -165,7 +167,7 @@ export function createJobsApi(
           return { ...job.info };
         },
         log: () => job.log(),
-        cancel: () => job.cancel(),
+        cancel: () => { assertActive(); job.cancel(); },
         toJSON: () => ({ id: job.id, title, status: job.status, ...(Object.keys(job.info).length > 0 && { info: job.info }) }),
       });
       handles.set(job, h);
@@ -185,6 +187,7 @@ export function createJobsApi(
 
   const jobs = Object.freeze({
     start(fn: unknown) {
+      assertActive();
       if (typeof fn !== "function") {
         throw new TypeError(
           "jobs.start takes a function — jobs.start(async () => { … }). To background one call, use its .start(): agents.run.start(task)",
@@ -200,10 +203,12 @@ export function createJobsApi(
         run: (ctx) => {
           const lane: JobLane = { job: ctx, pool: new CallPool(concurrency) };
           return als.run(lane, async () => {
-            const value = await (fn as () => unknown)();
-            // Calls the function started but did not await still belong to the job.
-            await lane.pool.drain();
-            return value;
+            try {
+              return await (fn as () => unknown)();
+            } finally {
+              await lane.pool.drain();
+              lane.closed = true;
+            }
           });
         },
       });
@@ -220,6 +225,7 @@ export function createJobsApi(
       const targets = which === undefined || which === null
         ? manager.running()
         : (Array.isArray(which) ? which : [which]).map(resolve);
+      assertActive();
       const settled = Promise.allSettled(targets.map((j) => j.result));
       const ms = Number(timeoutMs);
       if (Number.isFinite(ms) && ms > 0) {
@@ -229,6 +235,7 @@ export function createJobsApi(
       } else {
         await settled;
       }
+      assertActive();
       return Promise.all(targets.map(async (j) => {
         const base = { id: j.id, title: (handle(j) as { title: string }).title, status: j.status };
         if (j.status === "running") return base;
@@ -241,6 +248,7 @@ export function createJobsApi(
   return {
     jobs,
     startMethod(m, args, input) {
+      assertActive();
       const path = `${m.object}.${m.method}`;
       let text = "";
       const job = manager.start({

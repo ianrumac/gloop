@@ -11,6 +11,7 @@ import { join } from "path";
 
 type Msg = { role: string; content: unknown };
 const requests: Msg[][] = [];
+let reply: ((n: number) => string) | undefined;
 let server: ReturnType<typeof Bun.serve>;
 let dir: string;
 
@@ -23,7 +24,7 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { messages: Msg[] };
       requests.push(body.messages);
-      const sse = chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n";
+      const sse = (reply?.(requests.length) ?? chunk({ content: "ok" }) + chunk({}, "stop")) + "data: [DONE]\n\n";
       return new Response(sse, { headers: { "content-type": "text/event-stream" } });
     },
   });
@@ -53,6 +54,7 @@ const userTexts = (msgs: Msg[]) =>
   msgs.filter((m) => m.role === "user").map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)));
 
 test("a rebooted headless run continues from history instead of re-sending the instruction", async () => {
+  reply = undefined;
   const instruction = "ORIGINAL-INSTRUCTION do the thing";
   expect(await runHeadless(instruction)).toBe(0);
   const sessions = readdirSync(join(dir, ".gloop", "sessions")).filter((n) => n.endsWith(".jsonl"));
@@ -74,3 +76,33 @@ test("a rebooted headless run continues from history instead of re-sending the i
   expect(users.at(-1)).toContain("Rebooted successfully");
   expect(users.at(-1)).toContain("loaded new code");
 }, 30_000);
+
+const tool = (name: string, args: string) => chunk({
+  tool_calls: [{index: 0, id: "c", type: "function", function: {name, arguments: args}}],
+}) + chunk({}, "tool_calls");
+
+async function launch(response: (n: number) => string) {
+  requests.length = 0;
+  reply = response;
+  const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../../bin/launcher.ts"),
+    "--task", "test", "--context-window", "100000", "--tool-mode", "code", "--retries", "1", "--max-iterations", "4"], {
+    cwd: dir, stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, OPENROUTER_BASE_URL: `http://127.0.0.1:${server.port}/api/v1`, OPENROUTER_API_KEY: "test-key" },
+  });
+  const result = await proc.exited;
+  reply = undefined;
+  return {code:result, stdout:(await new Response(proc.stdout).text()).trim()};
+}
+
+test("task mode rejects incomplete and malformed completion responses", async () => {
+  expect((await launch(() => chunk({content:"partial"}, "length"))).code).toBe(1);
+  expect((await launch(() => tool("CompleteTask", "{"))).code).toBe(1);
+}, 15000);
+
+test("task mode drains a report queued before the initial turn finished", async () => {
+  const out = await launch(n => n === 1
+    ? tool("RunCode", JSON.stringify({ code: "return jobs.start(async()=>42)" }))
+    : chunk({content:n === 2 ? "preliminary" : "final 42"}, "stop"));
+  expect(out).toEqual({code:0, stdout:"final 42"});
+  expect(requests).toHaveLength(3);
+}, 15000);

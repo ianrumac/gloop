@@ -5,7 +5,9 @@
  * Works out of the box on Node >= 18 and Bun.
  */
 
-import { readFile, writeFile, mkdir, access } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { decodeRange } from "../tools/builtins.js";
+import { readFile, writeFile, mkdir, access, open, lstat, rename, unlink, link, chmod } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
@@ -29,11 +31,39 @@ export function createNodeIO(): BuiltinIO {
       return readFile(path, "utf-8");
     },
 
+    async readRange(path, offset, length) {
+      const file = await open(path, "r");
+      try {
+        const { size } = await file.stat();
+        const bytes = new Uint8Array(Math.min(length, Math.max(0, size - offset)));
+        const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+        return decodeRange(bytes.subarray(0, bytesRead), offset, size);
+      } finally { await file.close(); }
+    },
+    removeFile: unlink,
+    async replaceFile(path, content, original) {
+      await mkdir(dirname(path), { recursive: true });
+      const tmp = path + ".gloop-" + randomUUID();
+      try {
+        await writeFile(tmp, content, { flag: "wx", mode: 0o600 });
+        if (original === undefined) {
+          await link(tmp, path); // fails atomically if another writer created the file
+        } else {
+          const info = await lstat(path);
+          if (!info.isFile() || info.nlink > 1) throw new Error(`Cannot safely replace ${path}`);
+          await chmod(tmp, info.mode & 0o777);
+          if (await readFile(path, "utf8") !== original) throw new Error(`Patch conflict: ${path} changed`);
+          await rename(tmp, path);
+        }
+      } finally { await unlink(tmp).catch(() => {}); }
+    },
+
     async fileExists(path: string): Promise<boolean> {
       try {
         await access(path);
         return true;
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         return false;
       }
     },

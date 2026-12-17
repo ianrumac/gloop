@@ -16,7 +16,10 @@ export class AbortError extends Error {
  */
 export function raceAbort<T>(signal: AbortSignal | undefined, promise: Promise<T>): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(new AbortError());
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new AbortError());
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(new AbortError());
     signal.addEventListener("abort", onAbort, { once: true });

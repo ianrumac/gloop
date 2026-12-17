@@ -6,6 +6,7 @@
 
 import type { AIConversation } from "../ai/builder.js";
 import type { Message } from "../ai/types.js";
+import { AbortError } from "../core/abort.js";
 import { AgentLoop } from "../agent.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { EventLog } from "../log.js";
@@ -144,6 +145,11 @@ async function pruneWithFork(
     model: ctx.model,
     system: CONTEXT_MANAGER_SYSTEM_PROMPT,
     tools,
+    maxIterations: Math.min(ctx.maxIterations || 12, 12),
+    llmIdleTimeoutMs: ctx.llmIdleTimeoutMs || 120000,
+    retry: ctx.retry,
+    maxTokens: ctx.maxTokens,
+    context: { strategy: graph => graph },
     confirm: async () => true,
     ask: async () => "",
     log,
@@ -152,10 +158,18 @@ async function pruneWithFork(
   });
 
   // Drive a single turn and wait for completion.
-  await forkAgent.sendSync(
-    `Instructions: ${instructions}${sizeNote(ctx)}${protectNote}\n\nMessage index:\n${index}`,
-  );
-  await forkAgent.stop();
+  if (ctx.routing) forkAgent.convo.setProviderRouting(ctx.routing);
+  const cancel = () => forkAgent.interrupt();
+  ctx.signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    if (ctx.signal?.aborted) throw new AbortError();
+    await forkAgent.sendSync(
+      `Instructions: ${instructions}${sizeNote(ctx)}${protectNote}\n\nMessage index:\n${index}`,
+    );
+  } finally {
+    ctx.signal?.removeEventListener("abort", cancel);
+    await forkAgent.stop();
+  }
 
   // Tool-call groups are closed by the caller (`closeToolGroups`), so a
   // partly deleted group goes as a unit.

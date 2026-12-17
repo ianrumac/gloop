@@ -85,6 +85,10 @@ export interface ShellResult {
 }
 
 export interface BuiltinIO {
+  /** Optional filesystem primitives for bounded reads and patch commits. */
+  readRange?(path: string, offset: number, length: number): Promise<string>;
+  replaceFile?(path: string, content: string, original?: string): Promise<void>;
+  removeFile?(path: string): Promise<void>;
   /** Read a file's text content. Throw if not found. */
   readFile(path: string): Promise<string>;
   /** Check whether a file exists. */
@@ -155,18 +159,36 @@ export function registerBuiltins(
   }
 }
 
+export function decodeRange(bytes: Uint8Array, offset: number, total: number): string {
+  if (bytes.includes(0)) throw new Error("Binary file. ReadFile only supports text.");
+  const text = new TextDecoder().decode(bytes);
+  const end = offset + bytes.length;
+  return end < total ? text + `\n[Read through byte ${end} of ${total}. Continue with offsetBytes=${end}]` : text;
+}
+
 function _buildTools(io: BuiltinIO): ToolDefinition[] {
   return [{
     name: "ReadFile",
     sdk: "fs.read",
     description: "Read a file from the filesystem",
-    arguments: [{ name: "path", description: "The path to the file to read" }],
+    arguments: [
+      { name: "path", description: "The path to the file to read" },
+      { name: "offsetBytes", type: "integer", optional: true, description: "Start at this byte offset" },
+      { name: "maxBytes", type: "integer", optional: true, description: "Read at most this many bytes, up to 4 MiB" },
+    ],
     execute: async (args) => {
       const path = args.path!;
       if (!(await io.fileExists(path))) {
         throw new Error(`File not found: ${path}`);
       }
-      return await io.readFile(path);
+      const offset = Number(args.offsetBytes ?? 0);
+      const size = Number(args.maxBytes ?? 4194304);
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size) || size <= 0 || size > 4194304) {
+        throw new Error("Expected a non-negative offsetBytes and maxBytes between 1 and 4194304");
+      }
+      if (io.readRange) return io.readRange(path, offset, size);
+      const bytes = new TextEncoder().encode(await io.readFile(path));
+      return decodeRange(bytes.subarray(offset, offset + size), offset, bytes.length);
     },
   }, {
     name: "WriteFile",
@@ -247,19 +269,24 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       const pending = new Map<string, string>();
       const errors: string[] = [];
       const missing = new Set<string>();
+      const originals = new Map<string, string>();
+      if (!parsed.length) throw new Error("Patch contains no files");
 
       await new Promise<void>((resolve, reject) => {
         applyPatches(parsed, {
           loadFile(index, callback) {
             resolvePath(index.oldFileName ?? index.newFileName ?? "")
-              .then((filePath) =>
-                pending.has(filePath)
-                  ? pending.get(filePath)!
-                  : io.readFile(filePath).catch(() => {
-                      missing.add(filePath);
-                      return ""; // new file — start empty
-                    }),
-              )
+              .then(async (path) => {
+                if (path === "/dev/null") return "";
+                if (pending.has(path)) return pending.get(path)!;
+                if (!(await io.fileExists(path))) {
+                  missing.add(path);
+                  return "";
+                }
+                const original = await io.readFile(path);
+                originals.set(path, original);
+                return original;
+              })
               .then((content) => callback(null, content), (err) => callback(err, ""));
           },
           patched(index, content, callback) {
@@ -272,7 +299,9 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
             }
             const name = index.newFileName ?? index.oldFileName ?? "";
             resolvePath(name).then((filePath) => {
-              if (content === false) {
+              if (index.oldFileName === "/dev/null" && pending.has(filePath)) {
+                errors.push(`Duplicate creation of ${filePath}`);
+              } else if (content === false) {
                 errors.push(
                   missing.has(filePath)
                     ? `Failed to apply patch to ${filePath}: file not found (use the path exactly as ReadFile reported it)`
@@ -299,8 +328,40 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
       }
 
       const applied = [...pending.keys()];
-      for (const [filePath, content] of pending) {
-        await io.writeFile(filePath, content);
+      const committed: string[] = [];
+      const verify = async (path: string, expected: string | undefined) => {
+        const exists = await io.fileExists(path);
+        if (expected === undefined ? exists : !exists || await io.readFile(path) !== expected) {
+          throw new Error(`Patch conflict: ${path} already exists or changed during patching`);
+        }
+      };
+      for (const path of applied) await verify(path, originals.get(path));
+      try {
+        for (const [path, content] of pending) {
+          ctx?.signal?.throwIfAborted();
+          const original = originals.get(path);
+          if (io.replaceFile) await io.replaceFile(path, content, original);
+          else {
+            await verify(path, original);
+            await io.writeFile(path, content);
+          }
+          committed.push(path);
+        }
+      } catch (err) {
+        const failures: string[] = [];
+        for (const path of committed.reverse()) {
+          try {
+            await verify(path, pending.get(path));
+            const original = originals.get(path);
+            if (original === undefined) {
+              if (!io.removeFile) throw new Error("IO cannot remove files");
+              await io.removeFile(path);
+            } else if (io.replaceFile) await io.replaceFile(path, original, pending.get(path));
+            else await io.writeFile(path, original);
+          } catch { failures.push(path); }
+        }
+        if (failures.length) throw new Error(`${String(err)}. Rollback failed for ${failures.join(", ")}`);
+        throw err;
       }
 
       ctx?.setData?.({ files: applied });

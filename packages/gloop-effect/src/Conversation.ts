@@ -10,7 +10,7 @@
  */
 
 import { Effect, Ref, Stream } from "effect"
-import type { JsonTool, Message, ProviderRouting } from "@hypen-space/gloop-loop"
+import type { JsonTool, Message, ProviderRouting, Reasoning } from "@hypen-space/gloop-loop"
 import { AIProvider, type StreamResponse } from "./AIProvider.js"
 import type { AIProviderError } from "./Errors.js"
 import type { ModelId } from "./Schema.js"
@@ -22,14 +22,14 @@ import type { ModelId } from "./Schema.js"
 interface ConversationState {
   readonly systemPrompt: string | undefined
   readonly history: ReadonlyArray<Message>
-  readonly maxTokens: number
+  readonly maxTokens: number | undefined
   readonly jsonTools: ReadonlyArray<JsonTool>
   readonly providerRouting: ProviderRouting | undefined
 }
 
 const initialState = (
   systemPrompt: string | undefined,
-  maxTokens: number,
+  maxTokens: number | undefined,
 ): ConversationState => ({
   systemPrompt,
   history: [],
@@ -91,13 +91,18 @@ export interface ConversationOptions {
   readonly maxTokens?: number
 }
 
+export function reasoningFields(reasoning?: Reasoning): Partial<Message> {
+  if (reasoning?.details?.length) return { reasoningDetails: reasoning.details }
+  return reasoning?.text ? { reasoning: reasoning.text } : {}
+}
+
 export const makeConversation = (
   options: ConversationOptions,
 ): Effect.Effect<ConversationHandle, never, AIProvider> =>
   Effect.gen(function* () {
     const provider = yield* AIProvider
     const state = yield* Ref.make(
-      initialState(options.system, options.maxTokens ?? 262_144),
+      initialState(options.system, options.maxTokens),
     )
 
     const buildMessages = (
@@ -129,7 +134,7 @@ export const makeConversation = (
         history: [
           ...s.history,
           { role: "user", content } as const,
-          { role: "assistant", content: assistant } as const,
+          { role: "assistant", content: assistant, ...reasoningFields(response.reasoning) } as const,
         ],
       }))
       return assistant
@@ -161,23 +166,24 @@ export const makeConversation = (
         Stream.tap((chunk) => Ref.update(bufferRef, (b) => b + chunk)),
       )
 
-      const commitAssistant = Ref.get(bufferRef).pipe(
+      const committed = yield* Ref.make(false)
+      const commitAssistant = (reasoning?: Reasoning) => Ref.get(bufferRef).pipe(
         Effect.flatMap((text) =>
           text.length === 0
             ? Effect.void
             : Ref.update(state, (s) => ({
                 ...s,
-                history: [...s.history, { role: "assistant", content: text } as const],
+                history: [...s.history, { role: "assistant", content: text, ...reasoningFields(reasoning) } as const],
               })),
         ),
       )
 
       const result = baseStream.result.pipe(
-        Effect.tap(() => commitAssistant),
+        Effect.tap(response => Ref.getAndSet(committed, true).pipe(Effect.flatMap(done => done ? Effect.void : commitAssistant(response.reasoning)))),
       )
 
       const cancel = baseStream.cancel.pipe(
-        Effect.zipRight(commitAssistant),
+        Effect.zipRight(Ref.getAndSet(committed, true).pipe(Effect.flatMap(done => done ? Effect.void : commitAssistant()))),
       )
 
       return { chunks, result, cancel } satisfies StreamResponse

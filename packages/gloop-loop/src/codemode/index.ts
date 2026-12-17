@@ -169,6 +169,7 @@ export class CodeRunError extends Error {
 }
 
 export interface CodeToolHost {
+  signal?: AbortSignal;
   /** Current tools (read at each call so reloads are picked up). */
   tools: () => ToolDefinition[];
   skills: () => Skill[];
@@ -301,19 +302,23 @@ export async function runCodeForHost(
   const trace: TraceEntry[] = [];
 
   const lanes = host.jobs ? await jobLanes() : null;
+  const assertActive = () => {
+    const lane = lanes?.getStore();
+    if (lane ? lane.job.signal.aborted || lane.closed : closed || host.signal?.aborted) {
+      throw new Error("Code run has ended");
+    }
+  };
   const jobsApi = host.jobs
-    ? createJobsApi(host.jobs, host.invoke, lanes, mode.concurrency)
+    ? createJobsApi(host.jobs, host.invoke, lanes, mode.concurrency, assertActive)
     : null;
 
   const invoke: SdkInvoke = (name, args, call) => {
     // A call made inside a background function belongs to that job, not to
     // this run.
     const lane = lanes?.getStore();
+    assertActive();
     if (lane) return lane.pool.run(() => host.invoke(name, args, { ...call, job: lane.job }));
 
-    if (closed) {
-      return Promise.reject(new Error(`${name} was called after the run ended — await your tool calls`));
-    }
     const entry: TraceEntry = { name, args, state: "running" };
     trace.push(entry);
     return pool.run(async () => {
@@ -343,12 +348,17 @@ export async function runCodeForHost(
     };
   }
 
+  assertActive();
   const result = await runCode(code, {
     ...nativeStubs,
     ...mode.globals,
     ...liveGlobals(host, mode, invoke, jobsApi?.startMethod),
     ...(jobsApi && { jobs: jobsApi.jobs }),
-    state: host.state,
+    state: new Proxy(host.state, {
+      set(target, key, value) { assertActive(); return Reflect.set(target, key, value); },
+      deleteProperty(target, key) { assertActive(); return Reflect.deleteProperty(target, key); },
+      defineProperty(target, key, desc) { assertActive(); return Reflect.defineProperty(target, key, desc); },
+    }),
   }, {
     // console output inside a background function is that job's log.
     routeLog: (line) => {

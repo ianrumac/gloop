@@ -264,7 +264,7 @@ const agent = await AgentLoop.resume({ provider, model, system, tools, store });
 agent.start();
 ```
 
-`resume` loads the store, replays it into the conversation, and keeps appending to it. If the previous process died mid-turn, the half-finished turn's writes are rolled back to the last `turn_end` (a `committedHistory`), the turn is closed as `abandoned`, and its message — plus anything still in the inbox — is re-queued so it simply runs again. Pass `history: "latest"` to keep the partial writes instead, or `requeue: false` to only restore. The host owns configuration on resume: the `system` and `tools` you pass are what the agent runs with; history and queued work come from the log. `resume` refuses a log written by a different agent `id`.
+`resume` loads the store, replays it into the conversation, and keeps appending to it. If the previous process died mid-turn, the half-finished turn's writes are rolled back to the last `turn_end` (a `committedHistory`), the turn is closed as `abandoned`, and its message — plus anything still in the inbox — is re-queued so it simply runs again. Pass `history: "latest"` to keep the partial writes instead, or `requeue: false` to only restore. Use `recovery: "review"` to reject a resume when the interrupted turn started tools. Inspect the log and reconcile external effects before explicitly choosing `requeue: false` or `recovery: "retry"`. The host owns configuration on resume: the `system` and `tools` you pass are what the agent runs with; history and queued work come from the log. `resume` refuses a log written by a different agent `id`.
 
 A `sendSync` promise settles only after that turn's events have been handed to the store, and `stop()` flushes before returning. Store failures never stop the agent (`onStoreError` on `EventLog` sees them).
 
@@ -358,9 +358,9 @@ new AgentLoop({
 });
 ```
 
-`compactAtTokens` compares against the last request's `promptTokens` when the provider reports usage, and a chars/4 estimate of the history when it does not. Both triggers are checked after a batch of tool results is recorded, before the next model call. If a run leaves the history unchanged (the strategy could not shrink it), the token trigger waits until the context has dropped back under the threshold instead of re-running every iteration.
+The token trigger checks new inputs and completed tool batches. It combines reported prompt usage with estimated growth since the last request, including tool arguments, results and reasoning. Without usage it estimates one token per four characters. A strategy that makes no change can run again after meaningful growth or a drop below the threshold.
 
-`compactAtTokens` also takes a range, `{ trigger, target }` (type `CompactAtTokens`; `target` must be below `trigger` or the constructor throws). It fires at `trigger` and passes `targetTokens: target` to the strategy alongside `tokens` — only on runs the token trigger started, not on `everyToolCalls` runs or the model's own `ManageContext` calls. After a run that changed the history it fires again only once the context next reaches `trigger`. `foldTurns` honours the target: it skips its `budget` gate, folds with `keep`, and while its estimate of the result (its estimator over the remaining messages, scaled by `tokens` / its estimate of the input, so the system prompt and tokenizer differences count) is still above the target, it folds with `keep - 1`, `keep - 2`, … down to 1 — never the in-progress last turn or the first node. `llmContextStrategy` tells the fork agent the current size and the target. A bare number is a trigger with no target, as before.
+`compactAtTokens` also takes a range, `{ trigger, target }` (type `CompactAtTokens`; `target` must be below `trigger` or the constructor throws). It fires at `trigger` and passes `targetTokens: target` to the strategy alongside `tokens` — only on runs the token trigger started, not on `everyToolCalls` runs or the model's own `ManageContext` calls. After a run that changed the history it fires again only once the context next reaches `trigger`. `foldTurns` honours the target: it skips its `budget` gate, folds with `keep`, and while its estimate of the result (its estimator over the remaining messages, scaled by `tokens` / its estimate of the input, so the system prompt and tokenizer differences count) is still above the target, it folds with `keep - 1`, `keep - 2`, … down to 1. Under automatic token pressure it can also summarize older tool groups inside the active turn while keeping the user input and newest group. `llmContextStrategy` tells the fork agent the current size and the target. A bare number is a trigger with no target, as before.
 
 A strategy that throws is reported as a failed `ManageContext` `tool_done` (or a failed tool result, when the model called it) and the turn goes on. `contextStrategy` and `contextPruneInterval` still work as deprecated aliases for `context.strategy` / `context.everyToolCalls`.
 
@@ -636,6 +636,7 @@ tests.cancel();
 - **Collected or reported.** Reading `job.result` (or `jobs.wait`) collects a job. A job that finishes without having been collected is reported to the model as a message — `[Background job update …] Job j2 (agents.run: review the diff…) finished after 41s: …` — which starts a turn if none is running, or is delivered when the current turn ends.
 - **Same tool boundary.** A job's tool calls get permission prompts, interceptors, spawn classification and `tool_start` / `tool_done` events like any other; those events carry `job: "<id>"` and sit outside the running turn's causal chain. Confirm / ask prompts are asked one at a time. `ManageContext` is refused inside a job.
 - **Events.** `job_start { id, kind, title }` and `job_done { id, kind, title, status, summary, durationMs }`.
+- **Retention.** After reporting, the latest 100 completed jobs remain available by ID. `agent.jobs.dispose(id)` releases a completed job sooner. A retained handle still owns its result.
 - **Inspectable.** `job.log()` is readable while the job runs and after it ends. What it shows depends on the work: a command's output, a function's `console.log` lines (`jobs.start(fn)` routes them there), a subagent's transcript when the host supplies one. `job.info` holds details the work published — a `pid`, a subagent's log path.
 - **Tools can cooperate.** A tool run as a job gets `ctx.job` (`id`, `write(text)`, `setTail(read)`, `setInfo(info)`) to publish output and details while it runs, and `ctx.signal` is the job's own signal. The built-in `Bash` passes it to `BuiltinIO.exec(command, timeoutMs, signal, { job })`: as a job, a command has no default timeout and streams its output to the job's log. A `spawn` handler gets the same channel as `call.job`.
 - **Transcripts.** `formatTranscript(events)` / `formatTranscriptFromJsonl(text)` render an event log as text — messages, tool calls (code included), failures, results — keeping the end when over `maxChars`. Use it as a subagent job's log: `call.job?.setTail(() => formatTranscriptFromJsonl(readFileSync(childLog, "utf8")))`.
@@ -719,6 +720,7 @@ Invalid arguments never reach `execute`: the model gets `Invalid arguments for D
 | Restore conversation history | `agent.setHistory([...])` (logged) |
 | Rebuild state from the log | `agent.snapshot()` |
 | Persist / resume a session | `AgentLoop.resume({ ..., store })` |
+| Wait for running jobs and their follow-up turns | `await agent.drain()` |
 | Wait until the log is durable | `await agent.flush()` |
 | Attach a hook / another agent | `agent.attach(hook)`, `bridgeAgents(a, b, {...})` |
 | Read the raw log | `agent.log.events()` |
@@ -864,6 +866,9 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 | `eventLog` | fresh `EventLog` | Share a log with other agents |
 | `hooks` | — | `AgentHook[]` attached at construction |
 | `retry` | off | `{ llm?, tool? }` retry policies |
+| `retainChunks` | true | Set to false to deliver streaming chunks without indexing them in memory. |
+| `strictPersistence` | true | Reject flush after a failed append. With a supplied EventLog use its `strict` option. An explicit `onStoreError` handler defaults to best effort. |
+| `acquireJob` | — | Acquire a shared slot and return its release function, or throw to refuse a job. |
 | `context` | — | `{ strategy?, compactAtTokens?, everyToolCalls? }` — `compactAtTokens` is a number or `{ trigger, target? }`; see *Context trimming* |
 | `contextPruneInterval` | 0 (off) | *Deprecated* — `context.everyToolCalls` |
 | `contextStrategy` | `llmContextStrategy()` | *Deprecated* — `context.strategy` |

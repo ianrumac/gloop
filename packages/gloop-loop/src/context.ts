@@ -108,6 +108,12 @@ export interface ContextStrategyContext {
   targetTokens?: number;
   /** Aborts when the turn is interrupted. */
   signal?: AbortSignal;
+  routing?: import("./ai/types.js").ProviderRouting;
+  retry?: import("./retry.js").RetryConfig;
+  maxIterations?: number;
+  llmIdleTimeoutMs?: number;
+  maxTokens?: number;
+  threshold?: number;
   /** Debug logger — `(label, content)` pairs. */
   log?: (label: string, content: string) => void;
 }
@@ -215,31 +221,37 @@ export function projectContext(
   agent: string,
   history?: ReadonlyArray<Message>,
 ): ContextGraph {
+  return contextProjector(agent)(events, history);
+}
+
+/** Keep the reducer checkpoint private. Call with only newly appended events. */
+export function contextProjector(agent: string) {
   let state = initialState(agent);
   // The fold's intermediate states are private, so history can grow in
   // place (see `projectState`); a change is then spotted by array identity,
   // length, or the last message (the only element ever replaced in place).
   const own: OwnedArrays = new WeakSet();
   let nodes: ContextNode[] = [];
-  for (const e of events) {
-    if (e.agent !== agent) continue;
-    const before = state.history;
-    const beforeLength = before.length;
-    const beforeLast = before[beforeLength - 1];
-    state = reduceOwned(state, e, own);
-    if (state.history === before && state.history.length === beforeLength && state.history[beforeLength - 1] === beforeLast) continue;
-    const last = state.history[state.history.length - 1];
-    if (last && state.history.length === nodes.length + 1 && (e.type === "user_message" || e.type === "assistant_message" || e.type === "tool_message")) {
-      nodes.push({ id: e.eventId, message: last, turn: e.turn, eventId: e.eventId, seq: e.seq });
-    } else if (last && e.type === "assistant_tool_calls" && state.history.length === nodes.length) {
-      // The calls were attached to the last assistant message — same node.
-      nodes[nodes.length - 1] = { ...nodes[nodes.length - 1]!, message: last };
-    } else {
-      nodes = align(nodes, state.history, e);
+  return (events: Iterable<LogEvent>, history?: ReadonlyArray<Message>): ContextGraph => {
+    for (const e of events) {
+      if (e.agent !== agent) continue;
+      const before = state.history;
+      const beforeLength = before.length;
+      const beforeLast = before[beforeLength - 1];
+      state = reduceOwned(state, e, own);
+      if (state.history === before && state.history.length === beforeLength && state.history[beforeLength - 1] === beforeLast) continue;
+      const last = state.history[state.history.length - 1];
+      if (last && state.history.length === nodes.length + 1 && (e.type === "user_message" || e.type === "assistant_message" || e.type === "tool_message")) {
+        nodes.push({ id: e.eventId, message: last, turn: e.turn, eventId: e.eventId, seq: e.seq });
+      } else if (last && e.type === "assistant_tool_calls" && state.history.length === nodes.length) {
+        // The calls were attached to the last assistant message — same node.
+        nodes[nodes.length - 1] = { ...nodes[nodes.length - 1]!, message: last };
+      } else {
+        nodes = align(nodes, state.history, e);
+      }
     }
-  }
-  if (history) nodes = align(nodes, history);
-  return contextGraph(agent, nodes);
+    return contextGraph(agent, history ? align(nodes, history) : nodes);
+  };
 }
 
 // ============================================================================

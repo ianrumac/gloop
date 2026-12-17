@@ -26,7 +26,11 @@ beforeAll(() => {
       seen.push({ path: url.pathname, stream: !!body.stream, model: body.model, tools: body.tools?.length ?? 0, auth: req.headers.get("authorization"), body });
       const prompt = body.messages.at(-1)!.content;
       // A server that accepts the request and never answers.
-      if (prompt === "hang") return new Promise<Response>(() => {});
+      if (prompt === "hang") return new Promise<Response>((resolve) => {
+        const finish = () => resolve(new Response(null, { status: 499 }));
+        if (req.signal.aborted) finish();
+        else req.signal.addEventListener("abort", finish, { once: true });
+      });
       // Only tool-call argument deltas, spaced out — an active stream with no text.
       if (prompt === "slow-tools") {
         const enc = new TextEncoder();
