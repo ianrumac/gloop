@@ -2,7 +2,7 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0]
 
 ### Added
 - `--reasoning <effort>` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`; `reasoning` in `.gloop/config.json`; inherited by `--task` subagents). A model's reasoning is now kept and sent back to it between tool calls, with or without the flag.
@@ -10,6 +10,7 @@ All notable changes to `gloop` are documented here. Format follows [Keep a Chang
 
 ### Changed
 - Code mode: SDK methods resolve to `{ ok, value }` / `{ ok, error }` instead of throwing when a tool fails, so one failed call no longer fails the whole run. Calls started together (`Promise.all`) run in parallel, with no cap. A run that still fails part-way reports which of its tool calls went through.
+- Picks up gloop-loop 0.7.0.
 
 ## [0.5.0]
 

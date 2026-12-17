@@ -2,6 +2,11 @@
 
 All notable changes to `@hypen-space/gloop-effect` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.2.3]
+
+### Changed
+- Built against `@hypen-space/gloop-loop` 0.7.0. No API changes.
+
 ## [0.2.2]
 
 ### Changed

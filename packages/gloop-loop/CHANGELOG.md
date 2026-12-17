@@ -2,7 +2,7 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0]
 
 ### Added
 - **Reasoning.** `reasoning: { effort }` on `AgentLoopOptions` (also `agent.setReasoning`, `AIConversation.setReasoning`, `AIBuilder.reasoning`, `AIRequestConfig.reasoning`) is sent to the provider. The model's reasoning is read from responses and streams (`AIResponse.reasoning`, `StreamResult.reasoning`: plain text plus the provider's structured blocks, stitched from stream fragments), kept on the assistant message (`Message.reasoningDetails` / `reasoning`), recorded in `assistant_message` events so replay and `resume` restore it, and sent back with later requests — including on a tool-call message that has no text. `llm_response` events carry the readable reasoning text. Previously reasoning was neither requested nor returned to the model.
