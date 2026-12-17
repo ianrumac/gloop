@@ -13,7 +13,8 @@
  * an interrupt or shutdown kills the whole tree.
  */
 
-import { mkdtempSync, rmSync } from "fs";
+import { monitorDetached, rotateLogs, sweepShellLogs } from "./shell-logs.ts";
+import { mkdtempSync, rmSync, openSync, closeSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { trackChild } from "../src/core/children.ts";
@@ -108,19 +109,31 @@ type Outcome =
 
 /** Execute a shell command, returning structured output. */
 export async function exec(opts: ShellOptions): Promise<ShellResult> {
+  if (opts.signal?.aborted) throw opts.signal.reason;
+  sweepShellLogs();
   const dir = mkdtempSync(join(tmpdir(), "gloop-bash-"));
   const outPath = join(dir, "stdout.log");
   const errPath = join(dir, "stderr.log");
   const maxBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const bgAfter = opts.bgTimeoutMs ?? DEFAULT_BG_TIMEOUT_MS;
 
-  const proc = Bun.spawn(["sh", "-c", opts.command], {
-    stdin: "ignore",
-    stdout: Bun.file(outPath),
-    stderr: Bun.file(errPath),
-    detached: true,
-    cwd: opts.cwd,
-  });
+  const proc = (() => {
+    let out: number | undefined, err: number | undefined;
+    try {
+      out = openSync(outPath, "a", 0o600);
+      err = openSync(errPath, "a", 0o600);
+      return Bun.spawn(["sh", "-c", opts.command], {
+        stdin: "ignore", stdout: out, stderr: err, detached: true, cwd: opts.cwd,
+      });
+    } catch (error) {
+      rmSync(dir, {recursive:true, force:true});
+      throw error;
+    } finally {
+      if (out !== undefined) closeSync(out);
+      if (err !== undefined) closeSync(err);
+    }
+  })();
+  const rotation = setInterval(() => rotateLogs(dir), 1000);
   const untrack = trackChild(() => killProcessTree(proc.pid));
   opts.onStart?.({ pid: proc.pid, stdout: outPath, stderr: errPath });
 
@@ -136,6 +149,7 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
       else opts.signal.addEventListener("abort", onAbort, { once: true });
     }
   });
+  clearInterval(rotation);
   clearTimeout(timer);
   if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
   untrack();
@@ -145,6 +159,7 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
   if (outcome.kind === "background") {
     // Leave it running: it writes to the log files, not to us.
     proc.unref();
+    monitorDetached(dir, proc.pid);
     return {
       ...base,
       stdout: await readTailLines(outPath, 50),
@@ -168,7 +183,12 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
 
   // A grandchild started with `cmd &` may still hold the files open; it
   // keeps writing to the unlinked inode, which is harmless.
-  const [stdout, stderr] = await Promise.all([readBounded(outPath, maxBytes), readBounded(errPath, maxBytes)]);
+  const captured = async (path: string) => {
+    const current = await readBounded(path, maxBytes);
+    if (!(await Bun.file(path + ".previous").exists())) return current;
+    return "[Earlier output rotated]\n" + await readTailLines(path + ".previous", 50) + "\n" + current;
+  };
+  const [stdout, stderr] = await Promise.all([captured(outPath), captured(errPath)]);
   rmSync(dir, { recursive: true, force: true });
   return {
     ...base,

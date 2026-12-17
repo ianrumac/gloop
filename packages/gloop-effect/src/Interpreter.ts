@@ -18,6 +18,7 @@ import { Context, Duration, Effect, Either, Match, Option, Stream } from "effect
 import type { Form, SpawnResult } from "@hypen-space/gloop-loop"
 import {
   parseInput as loopParseInput,
+  truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS,
   toolCallsToForm,
   formatResults,
 } from "@hypen-space/gloop-loop"
@@ -28,7 +29,7 @@ import type {
   ToolCall,
   ToolResult,
 } from "@hypen-space/gloop-loop"
-import type { ConversationHandle } from "./Conversation.js"
+import { reasoningFields, type ConversationHandle } from "./Conversation.js"
 import { AIProvider, consumeStream, type StreamResponse } from "./AIProvider.js"
 import type { ToolRegistry } from "./Tool.js"
 import { jsonToolCallsToToolCalls, legacyBashConfirm } from "./Tool.js"
@@ -87,7 +88,7 @@ export interface World {
    * consumed by `evalInvoke`, which records the assistant `toolCalls`
    * message and its `role: "tool"` responses into history atomically.
    */
-  pendingToolCalls: { text: string; calls: ReadonlyArray<JsonToolCall> } | null
+  pendingToolCalls: { metadata: Partial<Message>; text: string; calls: ReadonlyArray<JsonToolCall> } | null
 }
 
 export const mkWorld = (
@@ -276,6 +277,10 @@ const evalThink: (
   yield* hooks.log("LLM_OUTPUT", fullText)
 
   const jsonCalls: ReadonlyArray<JsonToolCall> = response.toolCalls ?? []
+  if (response.finishReason === "content_filter" ||
+    (response.finishReason === "length" && (!jsonCalls.length || jsonCalls.some(c => c.function.name === "CompleteTask")))) {
+    return yield* new AIProviderError({ message: `Incomplete model response (${response.finishReason})`, op: "stream" })
+  }
   if (jsonCalls.length === 0) return
 
   const lookup = yield* world.registry.snapshotLookup
@@ -286,9 +291,21 @@ const evalThink: (
   // and their results natively in history.  Only when every call has a
   // provider id — otherwise there is nothing to correlate results against.
   if (jsonCalls.every((c) => c.id)) {
-    world.pendingToolCalls = { text: fullText, calls: jsonCalls }
+    world.pendingToolCalls = { text: fullText, calls: jsonCalls, metadata: reasoningFields(response.reasoning) }
   }
-  const nextForm = toolCallsToForm([...toolCalls], config?.classifySpawn)
+  const nextForm = yield* Effect.try({
+    try: () => toolCallsToForm([...toolCalls]),
+    catch: cause => new AIProviderError({ message: String(cause), op: "stream", cause }),
+  })
+  if (nextForm.tag === "done") {
+    const history = [...(yield* world.convo.getHistory)]
+    const last = history.at(-1)
+    if (fullText && last?.role === "assistant") {
+      if (nextForm.summary !== fullText) history[history.length - 1] = { ...last, content: fullText + "\n\n" + nextForm.summary }
+    } else history.push({ role: "assistant", content: nextForm.summary, ...reasoningFields(response.reasoning) })
+    yield* world.convo.setHistory(history)
+    world.pendingToolCalls = null
+  }
   yield* evalForm(nextForm, world, config)
 })
 
@@ -313,18 +330,24 @@ const evalInvoke: (
   const hooks = yield* AgentHooksTag
   const hasReload = calls.some((c) => c.name === "Reload")
 
-  const results = yield* Effect.forEach(calls, (call) =>
-    dispatchCall(call, world, hooks).pipe(
-      // Thread the provider call id onto the result so it can be recorded
-      // as a native `role: "tool"` response.
-      Effect.map((r): ToolResult => ({ ...r, id: call.id })),
-    ),
+  const results: ToolResult[] = []
+  yield* Effect.forEach(calls, (call) => Effect.gen(function* () {
+    const task = call.parseError === undefined ? config?.classifySpawn?.(call) : null
+    let result: ToolResult
+    if (task != null) {
+      yield* hooks.toolStart(call.name, `spawn: ${task.slice(0, 50)}`)
+      const child = yield* hooks.spawn(task)
+      result = { name: call.name, success: child.success, output: child.success
+        ? `Subagent task completed.\n${child.summary}`
+        : `Subagent task failed (exit code: ${child.exitCode}).\n${child.summary}` }
+      yield* hooks.toolDone(call.name, result.success, result.success ? "ok" : result.output)
+    } else {
+      result = yield* dispatchCall(call, world, hooks)
+    }
+    results.push({ ...result, id: call.id, output: truncateOutput(result.output, DEFAULT_MAX_TOOL_OUTPUT_CHARS) })
+  }), { discard: true }).pipe(
+    Effect.onExit(exit => recordNativeToolMessages(world, results, exit._tag === "Failure")),
   )
-
-  // Record the assistant's tool calls and their results natively in history
-  // BEFORE any reload/prune so the model's next request sees a consistent
-  // assistant-toolCalls → tool-responses pair.
-  yield* recordNativeToolMessages(world, results)
 
   if (hasReload) yield* hooks.refreshSystem
 
@@ -343,7 +366,9 @@ const evalInvoke: (
     yield* hooks.toolDone("ManageContext", true, pruneResult)
   }
 
-  yield* evalForm(then(results), world, config)
+  const next = then(results)
+  if (next.tag === "done") yield* world.convo.appendAssistant(next.summary)
+  yield* evalForm(next, world, config)
 })
 
 // ============================================================================
@@ -364,6 +389,7 @@ const evalInvoke: (
 const recordNativeToolMessages = (
   world: World,
   results: ReadonlyArray<ToolResult>,
+  interrupted = false,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     const pending = world.pendingToolCalls
@@ -380,7 +406,7 @@ const recordNativeToolMessages = (
     ) {
       h[h.length - 1] = { ...last, toolCalls: [...pending.calls] }
     } else {
-      h.push({ role: "assistant", content: pending.text, toolCalls: [...pending.calls] })
+      h.push({ ...pending.metadata, role: "assistant", content: pending.text, toolCalls: [...pending.calls] })
     }
 
     const byId = new Map(results.filter((r) => r.id).map((r) => [r.id!, r]))
@@ -391,7 +417,7 @@ const recordNativeToolMessages = (
         toolCallId: call.id,
         content: r
           ? (r.success ? r.output : `Error: ${r.output}`)
-          : "(handled by the host — no tool output)",
+          : interrupted ? "Interrupted before this tool call completed." : "(handled by the host — no tool output)",
       })
     }
     yield* world.convo.setHistory(h)

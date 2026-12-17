@@ -1,9 +1,10 @@
-import type { ToolCall, ToolDefinition } from "./types.js";
+import { typeMismatch } from "./schema.js";
+import type { ToolCall, ToolArgument } from "./types.js";
 import type { JsonToolCall } from "../ai/types.js";
 
 /** Minimal tool lookup interface — any object with `.get(name)` will do. */
 export interface ToolLookup {
-  get(name: string): ToolDefinition | undefined;
+  get(name: string): { readonly arguments: ReadonlyArray<ToolArgument> } | undefined;
 }
 
 /**
@@ -32,7 +33,10 @@ export function jsonToolCallsToToolCalls(
     if (raw.trim()) {
       try {
         const parsed = JSON.parse(raw);
-        if (tool && typeof parsed === "object" && parsed !== null) {
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("expected an object");
+        }
+        if (tool) {
           const obj = parsed as Record<string, unknown>;
           for (const arg of tool.arguments) {
             const v = obj[arg.name];
@@ -51,6 +55,23 @@ export function jsonToolCallsToToolCalls(
       }
     }
 
+    if (!parseError && tool) {
+      for (const arg of tool.arguments) {
+        const value = input[arg.name];
+        if (value === undefined && !arg.optional) {
+          parseError = `missing required argument ${arg.name}`;
+          break;
+        }
+        if (value !== undefined) {
+          const mismatch = typeMismatch(arg.schema ?? { type: arg.type ?? "string" }, value);
+          if (mismatch) { parseError = `${arg.name} ${mismatch}`; break; }
+        }
+      }
+    }
+    if (jc.function.name === "CompleteTask" && !parseError &&
+        (typeof input.summary !== "string" || !input.summary.trim())) {
+      parseError = "expected a non-empty summary";
+    }
     return {
       name: jc.function.name,
       args,

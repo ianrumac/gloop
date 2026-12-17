@@ -42,16 +42,24 @@ export function createJsonlEventStore(
     dirReady = true;
   };
 
+  let separateTail = false;
+  async function appendMany(events: LogEvent[]): Promise<void> {
+    const lines = events.filter(filter).map(event => JSON.stringify(event));
+    if (!lines.length) return;
+    await ensureDir();
+    const prefix = separateTail ? "\n" : "";
+    await appendFile(path, prefix + lines.join("\n") + "\n", "utf-8");
+    separateTail = false;
+  }
   return {
     path,
-    async append(event) {
-      if (!filter(event)) return;
-      await ensureDir();
-      await appendFile(path, JSON.stringify(event) + "\n", "utf-8");
-    },
+    append: event => appendMany([event]),
+    appendMany,
     async load() {
       try {
-        return parseJsonlEvents(await readFile(path, "utf-8"));
+        const text = await readFile(path, "utf-8");
+        separateTail = text.length > 0 && !text.endsWith("\n");
+        return parseJsonlEvents(text);
       } catch (err) {
         // A missing file is an empty log; anything else (permissions, a
         // directory, I/O) must surface — silently starting fresh would

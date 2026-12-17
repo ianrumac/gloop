@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, rmSync } from "fs";
+import { rotateLogs } from "../../bin/shell-logs.ts";
+import { mkdtempSync, existsSync, rmSync } from "fs";
 import { dirname, join } from "path";
 import { tmpdir } from "os";
 import { exec, killProcessTree, readBounded, formatBackgrounded } from "../../bin/shell.ts";
@@ -143,4 +144,15 @@ describe("Bash tool: background handling", () => {
     expect(text).toContain("after 5s (PID 42)");
     expect(text).toContain("kill -- -42");
   });
+});
+
+test("shell rotation bounds old logs and preserves an appendable output file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gloop-rotation-"));
+  try {
+    const path = join(dir, "stdout.log");
+    await Bun.write(path, "a".repeat(1024));
+    rotateLogs(dir, 100);
+    expect(await Bun.file(path).text()).toBe("");
+    expect(await Bun.file(path + ".previous").text()).toBe("a".repeat(1024));
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });

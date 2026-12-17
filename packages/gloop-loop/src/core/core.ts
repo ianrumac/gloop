@@ -195,6 +195,9 @@ export interface World {
    * rewrites history (the figure is stale until the next call).
    */
   lastUsage?: Usage;
+  requestEstimate?: number;
+  toolSchemaChars?: number;
+  compactRetryAt?: number;
   /**
    * Whether the token-based compaction trigger may fire.  Disarmed after a
    * compaction that changed nothing, re-armed once the context is back
@@ -292,6 +295,7 @@ export type CoreEvent = Extract<
 >;
 
 export interface Effects {
+  beforeTool?: () => Promise<void>;
   streamChunk: (text: string) => void;
   streamDone: () => void;
   /**
@@ -519,7 +523,11 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
   if (toolCalls.length === 0) return Nil;
 
   // Separate control forms from regular calls
-  const completeCall = toolCalls.find(c => c.name === "CompleteTask");
+  const completions = toolCalls.filter(c => c.name === "CompleteTask");
+  const completeCall = completions[0];
+  if (completions.length > 1 || completeCall?.parseError !== undefined) {
+    throw new Error(`Invalid CompleteTask: ${completeCall?.parseError ?? "multiple completions"}`);
+  }
   const regularCalls = toolCalls.filter(
     c => c.name !== "CompleteTask"
   );
@@ -527,7 +535,13 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
   // Terminal forms: complete (optionally preceded by tool invocations)
   if (completeCall) {
     const summary = completeCall.args.summary ?? "Task complete";
-    return regularCalls.length > 0 ? Invoke(regularCalls, () => Done(summary)) : Done(summary);
+    if (!regularCalls.length) return Done(summary);
+    return Invoke(regularCalls, (results) => {
+      if (results.some(r => !r.success)) {
+        return regularCalls.every(c => c.id) ? Continue() : Think(formatResults(results));
+      }
+      return Done(summary);
+    });
   }
   if (regularCalls.length === 0) return Nil;
 
@@ -655,9 +669,16 @@ export async function eval_(
     case "nil":
       return;
 
-    case "done":
+    case "done": {
+      const metadata = reasoningFields(world.pendingToolCalls?.reasoning);
+      world.pendingToolCalls = null;
+      const last = world.convo.getHistory().at(-1);
+      if (form.summary && last?.role !== "assistant") {
+        appendHistory(world, fx, { role: "assistant", content: form.summary, ...metadata });
+      }
       fx.complete(form.summary);
       return;
+    }
 
     case "emit":
       fx.streamChunk(form.text);
@@ -765,6 +786,7 @@ async function evalThink(
   const tools = turnTools(world, fx, config);
   const jsonTools = tools.toJsonTools();
   world.convo.setJsonTools(jsonTools);
+  if (config?.compactAtTokens) world.toolSchemaChars = JSON.stringify(jsonTools).length;
 
   // The user turn is written to history HERE (paired with a `user_message`
   // event) — never implicitly by the conversation object.
@@ -772,6 +794,9 @@ async function evalThink(
     appendHistory(world, fx, { role: "user", content: input });
   }
 
+  // Native continuations already checked after their batch.
+  if (input !== null && config?.compactAtTokens) await autoCompact(world, fx, config, 0);
+  if (world.signal?.aborted) throw new AbortError();
   const llmResult = await withWorldSpan(
     world,
     "ai.stream",
@@ -835,6 +860,7 @@ async function evalThink(
               // True once a chunk reached the UI and until `stream_done`
               // closes it — a failure in between must still close it.
               let streamOpen = false;
+              if (config?.compactAtTokens) world.requestEstimate = estimateTokens(world);
               const stream = world.convo.request(world.signal ? { signal: world.signal } : undefined);
               // Post-stream promises are raced against the idle timer AND the
               // turn signal, so an interrupt never waits on a stuck provider.
@@ -870,7 +896,10 @@ async function evalThink(
                   })
                   : undefined;
                 const reasoning = stream.reasoning
-                  ? await raceIdleTimeout(stream.reasoning, idleMs).catch(() => undefined)
+                  ? await settle(stream.reasoning).catch((err) => {
+                    if (err instanceof AbortError) throw err;
+                    return undefined;
+                  })
                   : undefined;
                 return { text: fullText, toolCalls: calls, finishReason, ...(usage && { usage }), ...(reasoning && { reasoning }) };
               } catch (err) {
@@ -917,7 +946,7 @@ async function evalThink(
         ...(result.usage && { usage: result.usage }),
         ...(result.reasoning?.text && { reasoning: result.reasoning.text }),
       });
-      if (result.usage) world.lastUsage = result.usage;
+      world.lastUsage = result.usage;
       span.setAttribute("outputLength", result.text.length);
       span.setAttribute("toolCallsRequested", result.toolCalls.length);
       span.setAttribute("finishReason", result.finishReason ?? "unknown");
@@ -928,9 +957,17 @@ async function evalThink(
   // Record the assistant's text.  When tool calls follow, evalInvoke merges
   // them into this same message once the tools have run.
   if (llmResult.text) {
-    appendHistory(world, fx, { role: "assistant", content: llmResult.text, ...reasoningFields(llmResult.reasoning) });
+    const only = llmResult.toolCalls.length === 1 ? llmResult.toolCalls[0] : undefined;
+    const summary = only?.function.name === "CompleteTask" && llmResult.finishReason !== "length"
+      ? jsonToolCallsToToolCalls([only], tools)[0]?.args.summary : undefined;
+    const content = summary && summary !== llmResult.text ? `${llmResult.text}\n\n${summary}` : llmResult.text;
+    appendHistory(world, fx, { role: "assistant", content, ...reasoningFields(llmResult.reasoning) });
   }
 
+  if (llmResult.finishReason === "content_filter" ||
+      (llmResult.finishReason === "length" && !llmResult.toolCalls.length)) {
+    throw new Error(`Incomplete model response (${llmResult.finishReason})`);
+  }
   if (llmResult.toolCalls.length > 0) {
     // A response cut off by max_tokens usually ends mid-arguments — say so,
     // so the model retries with a smaller call instead of the same one.
@@ -953,6 +990,9 @@ async function evalThink(
         calls: [...llmResult.toolCalls],
         ...(llmResult.reasoning && { reasoning: llmResult.reasoning }),
       };
+    }
+    if (truncated && toolCalls.some(c => c.name === "CompleteTask")) {
+      throw new Error("Incomplete CompleteTask response (length)");
     }
     const nextForm = toolCallsToForm(toolCalls);
     return eval_(nextForm, world, fx, config);
@@ -1061,9 +1101,10 @@ export function normalizeCompactAt(value: CompactAtTokens | undefined): { trigge
 
 /** Rough token count of the conversation (chars / 4) — used when the provider reports no usage. */
 function estimateTokens(world: World): number {
-  let chars = world.convo.getSystem()?.length ?? 0;
+  let chars = (world.convo.getSystem()?.length ?? 0) + (world.toolSchemaChars ?? 0);
   for (const m of world.convo.getHistory()) {
-    chars += m.content.length;
+    chars += m.content.length + (m.reasoning?.length ?? 0);
+    if (m.reasoningDetails) chars += JSON.stringify(m.reasoningDetails).length;
     for (const tc of m.toolCalls ?? []) chars += tc.function.name.length + tc.function.arguments.length;
   }
   return Math.ceil(chars / 4);
@@ -1071,7 +1112,10 @@ function estimateTokens(world: World): number {
 
 /** The context size the compaction trigger compares against. */
 function contextTokens(world: World): number {
-  return world.lastUsage?.promptTokens ?? estimateTokens(world);
+  const estimate = estimateTokens(world);
+  const base = world.lastUsage?.promptTokens;
+  if (!base || world.requestEstimate === undefined) return estimate;
+  return Math.max(estimate, base + estimate - world.requestEstimate);
 }
 
 /** Did a context strategy change the history?  (`getHistory` copies the array, not the messages.) */
@@ -1122,7 +1166,7 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
   if (threshold > 0) {
     tokens = contextTokens(world);
     if (tokens < threshold) world.compactArmed = true;
-    else if (world.compactArmed !== false) {
+    else if (world.compactArmed !== false || tokens >= (world.compactRetryAt ?? Infinity)) {
       byTokens = true;
       const range = target !== undefined ? `threshold ${threshold}, target ${target}` : `threshold ${threshold}`;
       reason ??= `auto-compacting at ~${tokens} tokens (${range})`;
@@ -1147,9 +1191,11 @@ async function autoCompact(world: World, fx: Effects, config: LoopConfig | undef
     fx.toolDone("ManageContext", false, `Context management failed: ${errorMessage(err)}`, eventId);
     if (mustPropagate(err, config)) throw err;
   }
-  // Only re-arm the token trigger when compaction actually changed
-  // something; otherwise wait until the context is back under the threshold.
-  if (threshold > 0) world.compactArmed = changed;
+  // Retry a no-op after meaningful growth or a return below the trigger.
+  if (threshold > 0) {
+    world.compactArmed = changed;
+    world.compactRetryAt = changed ? undefined : (tokens ?? 0) + Math.max(256, threshold * 0.1);
+  }
 }
 
 /**
@@ -1163,9 +1209,12 @@ async function emitToolEvents(
   preview: string,
   body: () => Promise<{ result: ToolResult; done?: string }>,
   job?: string,
+  signal?: AbortSignal,
 ): Promise<ToolResult> {
   const eventId = fx.toolStart(call.name, preview, call.args, call.id, job ? { job } : undefined) || undefined;
   try {
+    if (fx.beforeTool) await fx.beforeTool();
+    if (signal?.aborted) throw new AbortError();
     const { result, done } = await body();
     fx.toolDone(call.name, result.success, done ?? (result.success ? "ok" : result.output), eventId);
     return result;
@@ -1216,9 +1265,12 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
     description: "Run code against the session's SDK",
     arguments: [{ name: "code", description: "The function body to run" }],
     execute: async (args) => {
+      // Never resolve a later SDK call against a different turn's signal.
+      const signal = world.signal;
       const r = await runCodeForHost(
         args.code ?? "",
         {
+          signal,
           tools: () => world.registry.getAll(),
           skills: () => config?.skills ?? [],
           state: (world.codeState ??= {}),
@@ -1229,7 +1281,7 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
             // job's signal (it outlives the turn) and no turn span.
             const own: World = job
               ? { ...world, signal: job.signal, span: undefined, refreshPending: false }
-              : { ...world, refreshPending: false };
+              : { ...world, signal, refreshPending: false };
             if (own.signal?.aborted) throw new AbortError();
             const usage = own.lastUsage;
             try {
@@ -1237,8 +1289,8 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
               return await invokeOne(call, own, fx, config, { nested: true, ...(job && { job }) });
             } finally {
               // What the call changed that outlives it.
-              if (own.refreshPending) world.refreshPending = true;
-              if (own.lastUsage !== usage) world.lastUsage = own.lastUsage;
+              if (!own.signal?.aborted && own.refreshPending) world.refreshPending = true;
+              if (!own.signal?.aborted && own.lastUsage !== usage) world.lastUsage = own.lastUsage;
             }
           },
           ...(world.jobs && { jobs: world.jobs }),
@@ -1274,7 +1326,7 @@ async function invokeOne(
     c: ToolCall,
     preview: string,
     body: () => Promise<{ result: ToolResult; done?: string }>,
-  ) => emitToolEvents(f, c, preview, body, job?.id);
+  ) => emitToolEvents(f, c, preview, body, job?.id, world.signal);
   const ok = (output: string): ToolResult => ({ name: call.name, output, success: true, id: call.id });
   const fail = (output: string): ToolResult => ({ name: call.name, output, success: false, id: call.id });
 
@@ -1422,6 +1474,7 @@ async function invokeOne(
               withRetry(
                 policy,
                 () => {
+                  if (world.signal?.aborted) throw new AbortError();
                   data = undefined;
                   return resolved.execute(innerCtx.args, {
                     signal: world.signal,
@@ -1463,7 +1516,7 @@ async function invokeOne(
       )(ctx);
 
       // One output policy for every tool — custom ones included.
-      const output = truncateOutput(result.output, cap);
+      const output = result.output;
       span.setAttribute("ok", result.success);
       span.setAttribute("outputLength", result.output.length);
       if (!result.success && "error" in result && result.error !== undefined) {
@@ -1479,7 +1532,7 @@ async function invokeOne(
           id: call.id,
           ...(result.success && result.data !== undefined && { data: result.data }),
         },
-        done: result.success ? "ok" : output,
+        done: result.success ? "ok" : truncateOutput(output, cap),
       };
     },
   ));
@@ -1499,7 +1552,9 @@ async function evalInvoke(
   try {
     for (const call of calls) {
       if (world.signal?.aborted) throw new AbortError();
-      results.push(await invokeOne(call, world, fx, config));
+      const result = await invokeOne(call, world, fx, config);
+      const cap = world.registry.get(call.name)?.maxOutputChars ?? config?.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
+      results.push({ ...result, output: truncateOutput(result.output, cap) });
     }
   } catch (err) {
     // The turn is unwinding mid-batch (interrupt, fatal error).  Still
@@ -1519,7 +1574,8 @@ async function evalInvoke(
   // Record the assistant's tool calls and their results natively in history
   // BEFORE any reload/prune so the model's next request sees a consistent
   // assistant-toolCalls → tool-responses pair.
-  recordNativeToolMessages(world, fx, results);
+  recordNativeToolMessages(world, fx, results,
+    results.some(r => !r.success) ? "Completion deferred because a tool failed." : undefined);
 
   // Refresh the system prompt if a Reload ran (directly, or from code).
   if (world.refreshPending) {

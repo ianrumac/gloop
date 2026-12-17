@@ -82,6 +82,7 @@ export class JobCancelledError extends Error {
 }
 
 export interface JobManagerHooks {
+  acquire?(): (() => void) | undefined;
   onStart?(job: Job): void;
   /** Called once per job, when it leaves `running`. */
   onDone?(job: Job): void;
@@ -158,13 +159,20 @@ export class JobManager {
   private readonly jobs = new Map<string, JobRecord<unknown>>();
   private counter = 0;
 
-  constructor(private readonly hooks: JobManagerHooks = {}) {}
+  constructor(private readonly hooks: JobManagerHooks = {}, private readonly retain = 100) {}
+
+  /** Discard a completed result. Existing handles remain valid. */
+  dispose(id: string): boolean {
+    const job = this.jobs.get(id);
+    return !!job && job.status !== "running" && this.jobs.delete(id);
+  }
 
   /** Start a job.  Returns at once; the work runs on its own. */
   start<T>(spec: JobSpec<T>): Job<T> {
     const id = `j${++this.counter}`;
     const job = new JobRecord<T>(id, spec.kind, spec.title.replace(/\s+/g, " ").trim().slice(0, 200));
 
+    const release = this.hooks.acquire?.();
     let settle!: (status: Exclude<JobStatus, "running">, summary: string, value?: T, error?: unknown) => void;
     job.result = new Promise<T>((resolve, reject) => {
       settle = (status, summary, value, error) => {
@@ -174,6 +182,9 @@ export class JobManager {
         job.endedAt = Date.now();
         if (status === "done") resolve(value as T);
         else reject(error);
+        try {
+          release?.();
+        } catch { /* a bookkeeping error must not strand waiters */ }
         try {
           this.hooks.onDone?.(job as Job);
         } catch {
@@ -198,7 +209,11 @@ export class JobManager {
     }
 
     (async () => spec.run(job.context))().then(
-      (value) => settle("done", spec.describe ? spec.describe(value) : describeValue(value), value),
+      (value) => {
+        if (job.status !== "running") return;
+        try { settle("done", spec.describe ? spec.describe(value) : describeValue(value), value); }
+        catch (err) { settle("failed", String(err), undefined, err); }
+      },
       (error) => settle("failed", error instanceof Error ? error.message : String(error), undefined, error),
     );
     return job;
@@ -240,6 +255,8 @@ export class JobManager {
       job.reported = true;
       if (!job.collected) out.push(job);
     }
+    const archived = [...this.jobs.values()].filter(job => job.reported);
+    for (const job of archived.slice(0, Math.max(0, archived.length - this.retain))) this.dispose(job.id);
     return out;
   }
 

@@ -57,11 +57,14 @@ const adaptStream = (
       try: async () => ({
         toolCalls: await underlying.toolCalls,
         finishReason: await underlying.finishReason,
+        usage: await underlying.usage,
+        reasoning: await underlying.reasoning,
       }),
       catch: toError,
     },
   ).pipe(
-    Effect.map(({ toolCalls, finishReason }): AIResponse => ({
+    Effect.map(({ toolCalls, finishReason, usage, reasoning }): AIResponse => ({
+      usage, reasoning,
       id: "",
       model,
       content: bufferState.text,

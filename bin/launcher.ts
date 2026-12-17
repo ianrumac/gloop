@@ -38,9 +38,8 @@ ARGUMENTS
 
 OPTIONS
   --task "<task>"      Run one task non-interactively and exit with the
-                       agent's summary on stdout.  When set, the agent
-                       auto-completes on the first CompleteTask and does
-                       not open the interactive TUI.
+                       agent's summary on stdout. Waits for background
+                       jobs and their reports before returning.
   --provider <name>    OpenRouter provider routing (e.g. anthropic, openai).
                        Pins the request to a single upstream provider.
   --clone              Self-replicate: copy the agent's own source into
@@ -48,8 +47,8 @@ OPTIONS
                        tool and lets the agent modify its own code.
   --resume [path]      Continue a previous session from its event log
                        (.gloop/sessions/<timestamp>.jsonl).  Without a
-                       path, resumes the most recent session.  A turn that
-                       was cut off mid-way is rolled back and re-run.
+                       path, resumes the most recent session. Review any
+                       unfinished tool effects before retrying.
   --debug              Enable debug logs to .gloop/debug.log.
   --help, -h           Show this help and exit.
   --version, -v        Show the installed version and exit.
@@ -104,6 +103,12 @@ ENVIRONMENT
   OPENROUTER_API_KEY   Required (unless OPENROUTER_BASE_URL is set).
   OPENROUTER_BASE_URL  Optional.  Any OpenAI-compatible API root (a local
                        model, a proxy) — requests go to <url>/chat/completions.
+  GLOOP_RECOVERY       Set to skip or retry for interrupted tool turns.
+  GLOOP_MAX_DEPTH      Subagent nesting limit (4).
+  GLOOP_MAX_JOBS       Concurrent job limit (16).
+  GLOOP_MAX_CALLS      Shared model request limit (0 disables).
+  GLOOP_MAX_TOKENS     Shared reported token limit (0 disables).
+  GLOOP_MAX_ELAPSED_MS Stop admitting new work after this time (0 disables).
   GLOOP_STREAM_USAGE   Optional.  Set to 0 to stop asking for token usage on
                        streamed responses, for a server whose streams fail
                        when stream_options.include_usage is sent.
@@ -211,10 +216,11 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
+const rebootId = crypto.randomUUID();
 async function spawn(): Promise<number> {
   child = Bun.spawn(["bun", entryPoint, ...args], {
     stdio: ["inherit", "inherit", "inherit"],
-    env: process.env,
+    env: { ...process.env, GLOOP_REBOOT_ID: rebootId },
     cwd: process.cwd(),
   });
 

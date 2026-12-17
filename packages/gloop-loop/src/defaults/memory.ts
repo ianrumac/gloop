@@ -26,7 +26,8 @@
  * back-compat with existing callers.
  */
 
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, writeFile, mkdir, rename, unlink, rmdir } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 
 // ============================================================================
@@ -83,7 +84,8 @@ async function ensureDir(cfg: ResolvedConfig): Promise<void> {
 async function readFileSafe(cfg: ResolvedConfig): Promise<string> {
   try {
     return await readFile(getPath(cfg), "utf-8");
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return "";
   }
 }
@@ -103,10 +105,34 @@ function compactEntry(content: string, maxLen: number): string {
 
 // remember / forget are read-modify-write: run them one at a time per file,
 // or concurrent calls (e.g. several Remember tool calls) lose entries.
+// All writers, including separate CLI subagents, acquire the same directory.
+async function locked(key: string, op: () => Promise<void>): Promise<void> {
+  const lock = key + ".lock";
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try { await mkdir(lock); break; }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (Date.now() >= deadline) throw new Error(`Timed out acquiring memory lock ${lock}`);
+      await new Promise(resolve => setTimeout(resolve, 10 + Math.random() * 30));
+    }
+  }
+  try { await op(); } finally { await rmdir(lock); }
+}
+
+async function replaceMemory(path: string, content: string): Promise<void> {
+  const temp = path + "." + randomUUID();
+  await writeFile(temp, content, { flag: "wx", mode: 0o600 });
+  try { await rename(temp, path); } finally { await unlink(temp).catch(() => {}); }
+}
+
 const writeQueues = new Map<string, Promise<void>>();
 function serialized(cfg: ResolvedConfig, op: () => Promise<void>): Promise<void> {
   const key = getPath(cfg);
-  const run = (writeQueues.get(key) ?? Promise.resolve()).then(op);
+  const run = (writeQueues.get(key) ?? Promise.resolve()).then(async () => {
+    await ensureDir(cfg);
+    await locked(key, op);
+  });
   const tail = run.catch(() => {});
   writeQueues.set(key, tail);
   tail.then(() => { if (writeQueues.get(key) === tail) writeQueues.delete(key); });
@@ -127,7 +153,7 @@ async function appendNow(content: string, cfg: ResolvedConfig): Promise<void> {
   await ensureDir(cfg);
   const existing = await readFileSafe(cfg);
   const newContent = existing ? `${existing}\n${normalized}` : normalized;
-  await writeFile(getPath(cfg), newContent, "utf-8");
+  await replaceMemory(getPath(cfg), newContent);
 }
 
 /**
@@ -147,7 +173,7 @@ async function removeNow(content: string, cfg: ResolvedConfig): Promise<void> {
   const lines = existing.split("\n");
   const kept = lines.filter((line) => !line.toLowerCase().includes(needle));
   if (kept.length === lines.length) return;
-  await writeFile(getPath(cfg), kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), "utf-8");
+  await replaceMemory(getPath(cfg), kept.join("\n").replace(/\n{3,}/g, "\n\n").trim());
 }
 
 // ============================================================================

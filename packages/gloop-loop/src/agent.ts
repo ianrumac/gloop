@@ -58,7 +58,7 @@ import {
   normalizeCompactAt,
 } from "./core/core.js";
 import { llmContextStrategy } from "./defaults/context-manager.js";
-import { describeTrim, projectContext, trimContext, type CompactAtTokens, type ContextStrategy } from "./context.js";
+import { describeTrim, contextProjector, trimContext, type CompactAtTokens, type ContextStrategy } from "./context.js";
 import { mergeSkillsIntoSystem } from "./skills.js";
 import { codeModeSdk, resolveCodeMode } from "./codemode/index.js";
 import { JobManager, formatJobReport } from "./jobs.js";
@@ -184,6 +184,12 @@ export interface AgentLoopOptions {
    * on the shared log instead).  Use `AgentLoop.resume` to rebuild from it.
    */
   store?: EventStore;
+  /** Opt out of retaining streaming chunks in long-lived agents. */
+  retainChunks?: boolean;
+  /** Fail the turn if persistence fails. */
+  strictPersistence?: boolean;
+  /** Optional shared concurrency admission, released when the job settles. */
+  acquireJob?: () => () => void;
   /** Hooks attached at construction — same as calling `attach` for each. */
   hooks?: ReadonlyArray<AgentHook<AgentEventType>>;
   /**
@@ -362,12 +368,10 @@ export interface ContextOptions {
    */
   strategy?: ContextStrategy;
   /**
-   * Run the strategy automatically once the context reaches this many
-   * tokens: the last request's `promptTokens` when the provider reports
-   * usage, else a chars/4 estimate of the history.  Checked after tool
-   * results are recorded, before the next model call.  If a run leaves the
-   * history unchanged, it does not fire again until the context has dropped
-   * back under the threshold.  0 / undefined disables.
+   * Check before model calls and after tool results. Estimate the next
+   * prompt using reported usage plus growth, or estimate from the request
+   * when usage is unavailable. A no-op waits for meaningful growth before
+   * retrying. 0 / undefined disables.
    *
    * A range `{ trigger, target }` fires at `trigger` and asks the strategy
    * to bring the context down to `target` (`ContextStrategyContext.targetTokens`;
@@ -386,6 +390,8 @@ export interface HydrateOptions {
    * Default: `true`.
    */
   requeue?: boolean;
+  /** Require manual reconciliation if a crash left a tool-using turn unfinished. */
+  recovery?: "review" | "retry";
   /**
    * `"committed"` (default): roll history back to the last turn boundary so a
    * half-finished turn is re-run from a consistent state.
@@ -418,13 +424,17 @@ export class AgentLoop implements HookTarget {
   // hook a handler was wrapped in.
   private listenerDetach = new Map<(event: LogEvent) => void, () => void>();
 
+  private typedListeners = new Map<AgentEventType, Map<AgentEventListener, () => void>>();
+  private stopping?: Promise<void>;
+  private usedIds = new Set<string>();
+
   // ---- Inbox ----
   private inbox: AgentMessage[] = [];
   private inboxWakers: Array<() => void> = [];
   private running = false;
   private loopPromise: Promise<void> | null = null;
   /** `sendSync` promises still waiting for their turn — rejected by `stop()` / a fatal error. */
-  private pendingSends = new Map<string, (err: Error) => void>();
+  private pendingSends = new Map<string, { resolve(): void; reject(err: Error): void }>();
   /** `awaitIdle()` callers — resolved when the loop exits (stop / fatal). */
   private idleWaiters = new Set<() => void>();
   /** Running token totals (see `usage()`). */
@@ -454,6 +464,7 @@ export class AgentLoop implements HookTarget {
    * collected, the agent is sent a message about it.
    */
   readonly jobs: JobManager = new JobManager({
+    acquire: () => this.options.acquireJob?.(),
     onStart: (job) => {
       const event = this.emit({ type: "job_start", id: job.id, kind: job.kind, title: job.title }, undefined, false);
       this.jobEventIds.set(job.id, event.eventId);
@@ -493,7 +504,7 @@ export class AgentLoop implements HookTarget {
     this.options = opts;
     this.debugLog = opts.log;
     this.id = opts.id ?? "agent";
-    this.log = opts.eventLog ?? new EventLog({ store: opts.store });
+    this.log = opts.eventLog ?? new EventLog({ store: opts.store, strict: opts.strictPersistence, retainChunks: opts.retainChunks });
 
     // 1. Build tool registry — tools override defaults entirely
     this.registry = new ToolRegistry();
@@ -565,13 +576,16 @@ export class AgentLoop implements HookTarget {
   static async resume(
     opts: AgentLoopOptions & HydrateOptions,
   ): Promise<AgentLoop> {
-    const { requeue, history, ...rest } = opts;
-    const log = rest.eventLog ?? new EventLog({ store: rest.store });
+    const { requeue, history, recovery, ...rest } = opts;
+    const log = rest.eventLog ?? new EventLog({ store: rest.store, strict: rest.strictPersistence, retainChunks: rest.retainChunks });
     const loaded = await log.load();
     const id = rest.id ?? "agent";
     const owners = new Set(loaded.map((e) => e.agent));
     if (owners.size > 0 && !owners.has(id)) {
       throw new Error(`Cannot resume "${id}" from a log written by ${[...owners].map((o) => `"${o}"`).join(", ")}`);
+    }
+    if (recovery === "review" && requeue !== false) {
+      AgentLoop.checkRecovery(projectState(loaded, id));
     }
     const agent = new AgentLoop({ ...rest, eventLog: log });
     if (loaded.length > 0) {
@@ -585,6 +599,13 @@ export class AgentLoop implements HookTarget {
   // --------------------------------------------------------------------------
   // Public — event sourcing
   // --------------------------------------------------------------------------
+
+  private static checkRecovery(state: AgentState): void {
+    const active = state.currentTurn;
+    if (active && active.toolCalls > 0) {
+      throw new Error(`Unfinished turn ${active.id} ran tools. Inspect the session before resuming. Use recovery: 'retry' or requeue: false (CLI: GLOOP_RECOVERY=retry or skip).`);
+    }
+  }
 
   /** Fold this agent's events into a state snapshot. */
   snapshot(): AgentState {
@@ -608,6 +629,7 @@ export class AgentLoop implements HookTarget {
       throw new Error("hydrate() must be called before start()");
     }
     const state = events ? projectState(events, this.id) : this.snapshot();
+    if (options.recovery === "review" && options.requeue !== false) AgentLoop.checkRecovery(state);
     const useLatest = options.history === "latest";
     const history = useLatest ? state.history : state.committedHistory;
     const system = systemOverride ?? (useLatest ? state.system : state.committedSystem);
@@ -624,8 +646,11 @@ export class AgentLoop implements HookTarget {
     // and queued messages that are NOT re-queued (`requeue: false`).
     const known = [...state.turns.map((t) => t.id), ...messagesToRequeue(state).map((m) => m.id ?? "")];
     for (const id of known) {
+      this.usedIds.add(id);
       const n = /^msg_(\d+)$/.exec(id);
-      if (n) this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
+      if (n && Number.isSafeInteger(Number(n[1]))) {
+        this.messageIdCounter = Math.max(this.messageIdCounter, Number(n[1]));
+      }
     }
 
     this.emit({
@@ -636,7 +661,10 @@ export class AgentLoop implements HookTarget {
       history: [...history],
       ...(system !== undefined && { system }),
     });
-    for (const m of messages) this.enqueue(m);
+    for (const m of messages) {
+      if (m.id) this.usedIds.delete(m.id);
+      this.enqueue(m);
+    }
     return state;
   }
 
@@ -706,8 +734,10 @@ export class AgentLoop implements HookTarget {
     handler: (event: LogEvent<T>) => void,
   ): this {
     const key = handler as (event: LogEvent) => void;
-    if (!this.listenerDetach.has(key)) {
-      this.listenerDetach.set(key, this.attach({ name: `listener:${type}`, types: [type], handle: handler }));
+    let handlers = this.typedListeners.get(type);
+    if (!handlers) this.typedListeners.set(type, handlers = new Map());
+    if (!handlers.has(key)) {
+      handlers.set(key, this.attach({ name: `listener:${type}`, types: [type], handle: handler }));
     }
     return this;
   }
@@ -720,7 +750,11 @@ export class AgentLoop implements HookTarget {
     _type: T,
     handler: (event: LogEvent<T>) => void,
   ): this {
-    return this.offEvent(handler as (event: LogEvent) => void);
+    const handlers = this.typedListeners.get(_type);
+    const key = handler as AgentEventListener;
+    handlers?.get(key)?.();
+    handlers?.delete(key);
+    return this;
   }
 
   // --------------------------------------------------------------------------
@@ -729,6 +763,7 @@ export class AgentLoop implements HookTarget {
 
   /** Start the actor's message loop.  Idempotent.  Chainable. */
   start(): this {
+    if (this.stopping) throw new AbortError();
     if (this.running) return this;
     this.running = true;
     this.loopPromise = this.runLoop();
@@ -754,32 +789,8 @@ export class AgentLoop implements HookTarget {
    */
   async sendSync(message: AgentMessage | string, options?: SendOptions): Promise<void> {
     if (!this.running) this.start();
-    const id = this.enqueue(message, options);
-    let ours = false;
-    let caught: Error | undefined;
     return new Promise<void>((resolve, reject) => {
-      // If stop() drops the message before its turn starts, fail fast
-      // instead of hanging forever.
-      this.pendingSends.set(id, (err) => { this.offEvent(handler); reject(err); });
-      const handler = (event: LogEvent): void => {
-        if (event.type === "turn_start" && event.message.id === id) {
-          ours = true;
-          this.pendingSends.delete(id);
-          return;
-        }
-        if (!ours) return;
-        if (event.type === "error" || event.type === "fatal") {
-          caught = event.error instanceof Error ? event.error : Object.assign(new Error(event.error.message), { name: event.error.name });
-        } else if (event.type === "interrupted") {
-          caught = new AbortError();
-        } else if (event.type === "turn_end") {
-          this.offEvent(handler);
-          // Settle only once the turn's events are durable in the store.
-          const err = caught;
-          this.flush().then(() => (err ? reject(err) : resolve()));
-        }
-      };
-      this.onEvent(handler);
+      this.enqueue(message, options, { resolve, reject });
     });
   }
 
@@ -845,26 +856,42 @@ export class AgentLoop implements HookTarget {
    * Stop the actor.  Interrupts the current turn, clears the inbox, and
    * resolves once the loop has exited and the log is flushed.
    */
-  async stop(): Promise<void> {
-    if (!this.running) {
-      await this.flush();
-      return;
-    }
-    this.running = false;
-    this.dropInbox("stop");
-    for (const [, reject] of this.pendingSends) reject(new AbortError());
-    this.pendingSends.clear();
-    this.jobs.cancelAll();
-    this.interrupt();
-    this.wakeInbox();
-    if (this.loopPromise) {
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    let finish!: () => void;
+    let fail!: (e: unknown) => void;
+    const promise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+    this.stopping = promise;
+    this.shutdown().then(finish, fail);
+    return promise;
+  }
+
+  private async shutdown(): Promise<void> {
+    try {
+      this.running = false;
+      this.dropInbox("stop");
+      this.jobs.cancelAll();
+      this.interrupt();
+      this.wakeInbox();
       await this.loopPromise;
       this.loopPromise = null;
+      await this.flush();
+    } finally {
+      this.stopping = undefined;
+    }
+  }
+
+  /** Drain foreground work and all follow-up turns produced by background jobs. */
+  async drain(): Promise<void> {
+    while (this.running) {
+      await this.awaitIdle();
+      await this.jobs.idle();
+      this.reportJobs();
+      if (!this.turnPending && !this.inbox.length && !this.jobs.running().length) break;
     }
     await this.flush();
   }
 
-  /** Is the actor currently running? */
   isRunning(): boolean {
     return this.running;
   }
@@ -915,6 +942,7 @@ export class AgentLoop implements HookTarget {
 
   /** Clear the conversation history. */
   clear(): this {
+    if (this.turnPending) throw new Error('Cannot clear during a turn. Interrupt and awaitIdle() first.');
     this.convo.clear();
     this.resetWorld();
     this.emit({ type: "history_cleared" });
@@ -1004,10 +1032,16 @@ export class AgentLoop implements HookTarget {
   }
 
   /** Core enqueue step shared by `send` and `sendSync`.  Returns the id. */
-  private enqueue(message: AgentMessage | string, options?: SendOptions): string {
-    const id = typeof message === "object" && message.id
-      ? message.id
-      : `msg_${++this.messageIdCounter}`;
+  private enqueue(message: AgentMessage | string, options?: SendOptions,
+    waiter?: { resolve(): void; reject(err: Error): void }): string {
+    if (this.stopping) throw new AbortError();
+    let id = typeof message === "object" ? message.id : undefined;
+    while (!id || this.usedIds.has(id)) {
+      if (this.messageIdCounter >= Number.MAX_SAFE_INTEGER) this.messageIdCounter = 0;
+      id = `msg_${++this.messageIdCounter}`;
+    }
+    this.usedIds.add(id);
+    if (waiter) this.pendingSends.set(id, waiter);
     const msg: AgentMessage = typeof message === "string"
       ? { id, role: "user", content: message }
       : { ...message, id };
@@ -1035,7 +1069,7 @@ export class AgentLoop implements HookTarget {
       turn,
       parent: parent ?? (turn ? this.cursor : undefined),
     });
-    if (turn) this.cursor = event.eventId;
+    if (turn && event.type !== "stream_chunk") this.cursor = event.eventId;
     return event as LogEvent;
   }
 
@@ -1043,11 +1077,15 @@ export class AgentLoop implements HookTarget {
    * Discard everything still queued and record it (`messages_dropped`), so
    * the folded inbox matches the live one and a resume does not re-run it.
    */
-  private dropInbox(reason: "stop" | "fatal"): void {
+  private dropInbox(reason: "stop" | "fatal", error: Error = new AbortError()): void {
     if (this.inbox.length === 0) return;
     const ids = this.inbox.map((m) => m.id ?? "");
     this.inbox.length = 0;
-    for (const id of ids) this.queuedEventIds.delete(id);
+    for (const id of ids) {
+      this.queuedEventIds.delete(id);
+      this.pendingSends.get(id)?.reject(error);
+      this.pendingSends.delete(id);
+    }
     this.emit({ type: "messages_dropped", ids, reason }, undefined, false);
     this.emit({ type: "queue_changed", pending: 0 }, undefined, false);
   }
@@ -1083,7 +1121,11 @@ export class AgentLoop implements HookTarget {
     this.emit({ type: "idle" });
     while (this.running) {
       const msg = await this.takeFromInbox();
-      if (!msg || !this.running) break;
+      if (!msg) break;
+      // Even if stop() raced the dequeue, record the interrupted turn.
+      const waiter = this.pendingSends.get(msg.id!);
+      this.pendingSends.delete(msg.id!);
+      let failure: Error | undefined;
 
       // Fresh abort controller per turn (created at dequeue) — `interrupt()`
       // only kills the turn, not the whole loop.
@@ -1137,19 +1179,19 @@ export class AgentLoop implements HookTarget {
         );
       } catch (err) {
         if (err instanceof AbortError) {
+          failure = err;
           this.turnStatus = "interrupted";
           this.emit({ type: "interrupted" });
         } else {
           // Coerce non-Error throws so subscribers don't have to narrow `unknown`.
           const error = err instanceof Error ? err : new Error(String(err));
+          failure = error;
           if (this.options.isFatal?.(error)) {
             // Fatal error: stop the loop, clear the inbox, emit `fatal`.
             // The host listens for `fatal` and tears down.
             this.running = false;
-            this.dropInbox("fatal");
-            // Queued `sendSync` callers will never get a turn — fail them now.
-            for (const [, reject] of this.pendingSends) reject(error);
-            this.pendingSends.clear();
+            this.dropInbox("fatal", error);
+            this.jobs.cancelAll();
             this.turnStatus = "fatal";
             this.emit({ type: "fatal", error });
           } else {
@@ -1170,7 +1212,17 @@ export class AgentLoop implements HookTarget {
       this.reportJobs();
 
       // A turn is only "done" once it is durable.
-      await this.flush();
+      try {
+        await this.flush();
+      } catch (err) {
+        failure = err instanceof Error ? err : new Error(String(err));
+        this.running = false;
+        this.dropInbox("fatal", failure);
+        this.jobs.cancelAll();
+        this.emit({ type: "fatal", error: failure });
+      }
+      if (failure) waiter?.reject(failure);
+      else waiter?.resolve();
 
       if (this.running && this.inbox.length === 0) {
         this.emit({ type: "idle" });
@@ -1272,6 +1324,8 @@ export class AgentLoop implements HookTarget {
 
   private buildEffects(): Effects {
     const opts = this.options;
+    const project = contextProjector(this.id);
+    let cursor = 0;
 
     const record = (event: CoreEvent): CoreEvent & EventEnvelope => {
       switch (event.type) {
@@ -1292,6 +1346,7 @@ export class AgentLoop implements HookTarget {
 
     return {
       record,
+      beforeTool: this.log.persistent ? () => this.flush() : undefined,
 
       streamChunk: (text) => { this.emit({ type: "stream_chunk", text }, this.lastLlmRequestId); },
 
@@ -1379,7 +1434,10 @@ export class AgentLoop implements HookTarget {
       },
 
       manageContext: async (instructions, trigger = "tool", info) => {
-        const graph = projectContext(this.log.eventsFor(this.id), this.id, this.convo.getHistory());
+        const graph = project(this.log.since(cursor), this.convo.getHistory());
+        cursor = this.log.cursor;
+        const log = this.log;
+        const signal = this.currentAbort?.signal;
         this.debugLog?.("MANAGE_CONTEXT", `Starting context management, ${graph.nodes.length} messages: ${instructions}`);
         const strategy = opts.context?.strategy ?? opts.contextStrategy ?? llmContextStrategy();
         const trim = await trimContext(strategy, graph, {
@@ -1388,13 +1446,20 @@ export class AgentLoop implements HookTarget {
           trigger,
           ...(info?.tokens !== undefined && { tokens: info.tokens }),
           ...(info?.targetTokens !== undefined && { targetTokens: info.targetTokens }),
-          events: this.log.events(),
+          get events() { return log.events(); },
+          threshold: normalizeCompactAt(this.loopConfig.compactAtTokens).trigger,
+          routing: this.convo.getProviderRouting(),
+          retry: opts.retry,
+          maxIterations: opts.maxIterations,
+          llmIdleTimeoutMs: opts.llmIdleTimeoutMs,
+          maxTokens: opts.maxTokens,
           eventLog: this.log,
           provider: this.convo.provider,
           model: this.convo.model,
           ...(this.currentAbort && { signal: this.currentAbort.signal }),
           ...(this.debugLog && { log: this.debugLog }),
         });
+        if (signal?.aborted) throw new AbortError();
         if (trim.changed) {
           this.convo.setHistory(trim.history);
           this.emit({ type: "history_replaced", history: trim.history, reason: `context_pruned:${trim.removed}` });

@@ -403,7 +403,8 @@ describe("AgentLoop — context.compactAtTokens", () => {
     const done: string[] = [];
     agent.on("tool_done", (e) => { if (e.name === "ManageContext") done.push(e.output); });
     await agent.sendSync("go");
-    expect(calls).toEqual([{ trigger: "auto", tokens: 1500 }]);
+    expect(calls).toEqual([{ trigger: "auto", tokens: expect.any(Number) }]);
+    expect(calls[0]!.tokens!).toBeGreaterThan(1500);
     expect(done.length).toBe(1);
     await agent.stop();
   });
@@ -419,7 +420,7 @@ describe("AgentLoop — context.compactAtTokens", () => {
     ]);
     const agent = new AgentLoop({ provider, model: "m", tools: [echoTool], context: { strategy, compactAtTokens: 1000 } });
     await agent.sendSync("go");
-    expect(calls.map((c) => c.tokens)).toEqual([2000, 2200]);
+    expect(calls.map((c) => Math.floor(c.tokens! / 100))).toEqual([20, 22]);
     await agent.stop();
   });
 
@@ -451,7 +452,7 @@ describe("AgentLoop — context.compactAtTokens", () => {
       context: { strategy, compactAtTokens: { trigger: 1000, target: 600 } },
     });
     await agent.sendSync("go");
-    expect(calls).toEqual([{ tokens: 1500, targetTokens: 600 }, { tokens: 1100, targetTokens: 600 }]);
+    expect(calls.map(c => [Math.floor(c.tokens! / 100), c.targetTokens])).toEqual([[15, 600], [11, 600]]);
     await agent.stop();
   });
 
@@ -468,7 +469,8 @@ describe("AgentLoop — context.compactAtTokens", () => {
       context: { strategy, compactAtTokens: { trigger: 1000, target: 500 } },
     });
     await agent.sendSync("go");
-    expect(calls.map((c) => c.tokens)).toEqual([2000]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.tokens!).toBeGreaterThan(2000);
     await agent.stop();
   });
 

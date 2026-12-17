@@ -26,7 +26,10 @@ import { RebootError } from "../tools/builtins.ts";
 
 const GLOOP_DIR = () => join(process.cwd(), ".gloop");
 const SESSIONS_DIR = () => join(GLOOP_DIR(), "sessions");
-const REBOOT_SESSION_PATH = () => join(GLOOP_DIR(), "reboot_session.json");
+const REBOOT_SESSION_PATH = () => {
+  const id = process.env.GLOOP_REBOOT_ID;
+  return join(GLOOP_DIR(), id && /^[a-z0-9-]+$/i.test(id) ? `reboot_${id}.json` : "reboot_session.json");
+};
 
 export interface RebootSession {
   /** Why the agent asked to restart. */
@@ -43,7 +46,7 @@ export interface RebootSession {
 export function newSessionLogPath(now: Date = new Date(), label?: string): string {
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const suffix = label ? `-${label.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
-  return join(SESSIONS_DIR(), `${stamp}${suffix}.jsonl`);
+  return join(SESSIONS_DIR(), `${stamp}-${crypto.randomUUID().slice(0, 8)}${suffix}.jsonl`);
 }
 
 /** Does this session file belong to a spawned `--task` subagent? */

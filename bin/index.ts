@@ -8,6 +8,7 @@
 import React from "react";
 import { relative } from "path";
 import { render } from "ink";
+import { executionBudget } from "../src/core/execution-budget.ts";
 import { OpenRouterProvider } from "@hypen-space/gloop-loop";
 import { registerBuiltins } from "../src/tools/index.ts";
 import { ensureGloopDir, appendMemory, removeMemory } from "../src/core/memory.ts";
@@ -125,6 +126,7 @@ debugLog("SESSION", sessionLogPath);
 // BUILD THE ACTOR
 // ============================================================================
 
+const budget = executionBudget();
 const provider = new OpenRouterProvider({
   apiKey: process.env.OPENROUTER_API_KEY!,
   ...providerEnvOptions(),
@@ -133,12 +135,16 @@ const provider = new OpenRouterProvider({
 const debugInt = debugInterceptor();
 
 const agent: AgentLoop = await AgentLoop.resume({
-  provider,
+  provider: budget.wrap(provider),
+  acquireJob: budget.acquire,
   model,
   system: systemPrompt,
   skills,
   id: "gloop",
   store: openSessionStore(sessionLogPath),
+  retainChunks: false,
+  recovery: process.env.GLOOP_RECOVERY === "retry" ? "retry" : "review",
+  requeue: process.env.GLOOP_RECOVERY !== "skip",
   // Start with no tools; we register builtins into the actor's own registry
   // below so Reload/installTool see the same registry the loop uses.
   tools: [],
@@ -156,6 +162,7 @@ const agent: AgentLoop = await AgentLoop.resume({
   // `gloop --task "..."` in a Bash call runs as a linked subagent that
   // inherits these settings and is killed when the turn is interrupted.
   ...taskSpawnOptions({
+    budget,
     model,
     provider: providerName,
     cwd: process.cwd(),
@@ -206,6 +213,9 @@ if (rebootSession) {
 }
 
 // What a resumed session restored — shown as the first line of the TUI.
+agent.on("fatal", event => {
+  if (!rebootIsFatal(event.error)) console.error(event.error.message);
+});
 const restored = agent.snapshot();
 const resumed = (resume.requested || rebootSession) && restored.eventCount > 0
   ? { file: relative(process.cwd(), sessionLogPath), turns: restored.turns.length }

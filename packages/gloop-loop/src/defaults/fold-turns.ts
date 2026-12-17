@@ -446,7 +446,10 @@ export function foldTurns(options: FoldTurnsOptions = {}): ContextStrategy {
   return (graph, ctx) => {
     const turns = turnsOf(reattributeFolds(graph));
     const cache = new Map<string, ContextNode>();
-    const target = ctx?.targetTokens;
+    // Under token pressure, also compact a single long tool loop.
+    const active = turns.at(-1);
+    const pressure = ctx?.trigger === "auto" && ctx.threshold && (ctx.tokens ?? 0) >= ctx.threshold;
+    const target = ctx?.targetTokens ?? (pressure ? Math.floor(ctx.threshold! * 0.8) : undefined);
     if (target === undefined) return foldWith(graph, turns, keep, budget, cache) ?? graph;
 
     // Range mode: the caller decided compaction is due — no budget gate.
@@ -461,7 +464,20 @@ export function foldTurns(options: FoldTurnsOptions = {}): ContextStrategy {
       best = foldWith(graph, turns, k, null, cache) ?? best;
       if (fits(best)) break;
     }
-    return best;
+    if (!pressure || !active || fits(best)) return best;
+    const groups = active.nodes.filter(n => n.message.role === "assistant" && n.message.toolCalls?.length);
+    if (groups.length < 2) return best;
+    const older = new Set(groups.slice(0, -1).map(n => n.id));
+    const drop = new Set(best.edges.filter(e => older.has(e.from)).map(e => e.to));
+    const nodes = best.nodes.flatMap(n => {
+      if (drop.has(n.id)) return [];
+      if (!older.has(n.id)) return [n];
+      const calls = n.message.toolCalls!.map(c => `${c.function.name}(${argPreview(c)})`).join(", ");
+      return [{ ...n, id: "summary#" + n.id, message: {
+        role: "assistant" as const, content: truncate(`[Earlier tools: ${calls}] ${n.message.content}`, 512),
+      } }];
+    });
+    return graphTokens(nodes, estimate) < graphTokens(best.nodes, estimate) ? contextGraph(graph.agent, nodes) : best;
   };
 }
 

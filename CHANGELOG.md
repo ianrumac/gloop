@@ -2,6 +2,20 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0]
+
+### Fixed
+- Task mode waits for background reports and returns the final answer. Truncated answers, invalid completions and failed turns exit with an error.
+- Session recovery requires review before repeating an unfinished turn that started tools. Each launcher and subagent uses its own reboot pointer.
+- Concurrent agents keep their memory updates. Patch creation refuses to overwrite an existing destination.
+
+### Added
+- Shared subagent limits for depth, concurrent jobs, model calls, reported tokens and elapsed time. See the README for environment settings.
+- Bounded file reads with byte ranges, rotating shell logs, and smaller live terminal and event buffers.
+
+### Changed
+- Uses gloop-loop 0.8.0. Session write failures are visible and stop the actor.
+
 ## [0.6.0]
 
 ### Added
