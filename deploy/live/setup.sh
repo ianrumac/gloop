@@ -71,9 +71,18 @@ fi
 # --- the agent's world and its own harness ----------------------------------
 mkdir -p "$WORLD/.gloop/sessions"
 if [ ! -d "$WORLD/.gloop/src/.git" ]; then
-  git clone -q --branch "$BRANCH" "$REPO" "$WORLD/.gloop/src"
+  # The agent's harness: the gloop source with no git history and without
+  # this deployment (deploy/, lander/, CI), as a fresh repo of its own.
+  TMP="$(mktemp -d)"
+  git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$TMP/src"
+  rm -rf "$TMP/src/.git" "$TMP/src/deploy" "$TMP/src/lander" "$TMP/src/.github"
+  mv "$TMP/src" "$WORLD/.gloop/src"
+  rm -rf "$TMP"
+  git -C "$WORLD/.gloop/src" init -q -b main
   git -C "$WORLD/.gloop/src" config user.name gloop
   git -C "$WORLD/.gloop/src" config user.email gloop@localhost
+  git -C "$WORLD/.gloop/src" add -A
+  git -C "$WORLD/.gloop/src" commit -q -m "gloop"
   git -C "$WORLD/.gloop/src" tag -f gloop-last-good
 fi
 [ -f "$WORLD/.gloop/live-model" ] || echo "${MODELS%%,*}" > "$WORLD/.gloop/live-model"
