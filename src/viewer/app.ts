@@ -45,6 +45,8 @@ let selectedTurn: string | null = null;
 let selectedEvent: string | null = null;
 let cursor = 0;
 let agentFilter = "*";
+let historyLimit = 100;
+const checkpoints = new Map<number, AgentState>();
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -53,6 +55,8 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getEl
 // ---------------------------------------------------------------------------
 
 async function setEvents(next: LogEvent[], names: string[]): Promise<void> {
+  checkpoints.clear();
+  historyLimit = 100;
   events = mergeEvents(events, next);
   sources = [...new Set([...sources, ...names])];
   log = new EventLog({ store: new MemoryEventStore(events) });
@@ -204,22 +208,39 @@ function renderScrubber(): void {
   const agents = [...new Set(events.map((e) => e.agent))];
   sel.innerHTML = [`<option value="*">all agents</option>`, ...agents.map((a) => `<option value="${esc(a)}"${a === agentFilter ? " selected" : ""}>${esc(a)}</option>`)].join("");
   if (agentFilter !== "*" && !agents.includes(agentFilter)) agentFilter = "*";
+  renderCursor();
+}
+
+function renderCursor(): void {
   const at = events[cursor - 1];
   $("scrubLabel").textContent = at ? `${cursor}/${events.length} · ${at.agent} · ${at.type} #${at.seq}` : `0/${events.length}`;
 }
 
 function renderState(): void {
-  const slice = events.slice(0, cursor);
-  const state: AgentState = projectState(slice, agentFilter === "*" ? undefined : agentFilter);
+  // Bound memory to eight checkpoints per file selection/filter.
+  const agent = agentFilter === "*" ? undefined : agentFilter;
+  const stride = Math.max(1000, Math.ceil(events.length / 8));
+  const boundary = cursor - cursor % stride;
+  if (boundary && !checkpoints.has(boundary)) {
+    const from = Math.max(0, ...[...checkpoints.keys()].filter(n => n < boundary));
+    checkpoints.set(boundary, projectState(events.slice(from, boundary), agent, checkpoints.get(from)));
+  }
+  const state = projectState(events.slice(boundary, cursor), agent, checkpoints.get(boundary));
   const hist = $("history");
   hist.innerHTML = `<h2>Conversation (${state.history.length} messages${agentFilter === "*" ? ", all agents folded" : ""})</h2>` +
-    (state.history.length ? state.history.map((m) => `<div class="msg ${m.role}"><div class="role">${m.role}${m.toolCallId ? " · " + esc(m.toolCallId) : ""}${m.toolCalls ? ` · ${m.toolCalls.length} tool call(s)` : ""}</div><div class="body">${esc(clip(m.content, 600))}</div></div>`).join("") : `<div class="empty">empty</div>`);
+    (state.history.length > historyLimit ? '<button id="older">Show earlier messages</button>' : "") +
+    (state.history.length ? state.history.slice(-historyLimit).map((m) => `<div class="msg ${m.role}"><div class="role">${m.role}${m.toolCallId ? " · " + esc(m.toolCallId) : ""}${m.toolCalls ? ` · ${m.toolCalls.length} tool call(s)` : ""}</div><div class="body">${esc(clip(m.content, 600))}</div></div>`).join("") : `<div class="empty">empty</div>`);
+  document.getElementById("older")?.addEventListener("click", () => {
+    historyLimit += 100;
+    renderState();
+  });
   const meta = $("meta");
   const turn = state.currentTurn;
   meta.innerHTML = `<h2>Agent state</h2>` +
     `<div class="kv"><b>system</b> ${state.system ? esc(clip(state.system, 120)) : "—"}</div>` +
     `<div class="kv"><b>turns</b> ${state.turns.length} done${turn ? `, running: ${esc(turn.id)} (${turn.llmCalls} llm, ${turn.toolCalls} tools)` : ""}</div>` +
     `<div class="kv"><b>inbox</b> ${state.inbox.length ? state.inbox.map((m) => esc(clip(m.content, 40))).join(" | ") : "empty"}</div>` +
+    (state.pendingCall ? `<div class="kv"><b>waiting for</b> ${esc(state.pendingCall.toolName)} · ${esc(state.pendingCall.callId)}</div>` : "") +
     `<div class="kv"><b>tools</b> ${state.tools.length ? esc(state.tools.join(", ")) : "—"}</div>` +
     `<div class="kv"><b>memory</b></div>` + (state.memory.length ? `<ul class="plain">${state.memory.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : `<div class="empty">nothing remembered</div>`) +
     (state.pendingConfirms.length || state.pendingAsks.length ? `<div class="kv"><b>waiting on</b> ${[...state.pendingConfirms.map((c) => "confirm: " + c.command), ...state.pendingAsks.map((a) => "ask: " + a.question)].map((s) => esc(clip(s, 60))).join("; ")}</div>` : "") +
@@ -245,11 +266,17 @@ document.addEventListener("drop", (ev) => {
   document.body.classList.remove("dragging");
   if (ev.dataTransfer?.files.length) void loadFiles(ev.dataTransfer.files);
 });
+let frame = 0;
 $<HTMLInputElement>("scrub").addEventListener("input", (ev) => {
   cursor = Number((ev.target as HTMLInputElement).value);
-  renderScrubber(); renderState();
+  historyLimit = 100;
+  renderCursor();
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(renderState);
 });
 $<HTMLSelectElement>("agent").addEventListener("change", (ev) => {
+  checkpoints.clear();
+  historyLimit = 100;
   agentFilter = (ev.target as HTMLSelectElement).value;
   renderState();
 });

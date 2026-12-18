@@ -7,7 +7,7 @@
 import type { AIConversation } from "../ai/builder.js";
 import type { Message } from "../ai/types.js";
 import { AbortError } from "../core/abort.js";
-import { AgentLoop } from "../agent.js";
+import { AgentLoop } from "../actor.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { EventLog } from "../log.js";
 import {

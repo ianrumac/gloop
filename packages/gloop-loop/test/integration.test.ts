@@ -8,7 +8,7 @@
  * After the test, the original file is restored from memory (no git).
  *
  * Requires OPENROUTER_API_KEY in environment. Skipped otherwise.
- * Run with: bun test test/integration.test.ts
+ * Run with: GLOOP_LIVE_TEST=1 bun test test/integration.test.ts
  */
 
 import { test, expect, describe } from "bun:test";
@@ -36,8 +36,8 @@ const TEST_FILE = resolve(PIZZA_DIR, "src/pizza-delivery.test.ts");
 // ---------------------------------------------------------------------------
 
 describe("integration — pizza delivery", () => {
-  if (!API_KEY) {
-    test.skip("skipped — OPENROUTER_API_KEY not set", () => {});
+  if (process.env.GLOOP_LIVE_TEST !== "1" || !API_KEY) {
+    test.skip("requires GLOOP_LIVE_TEST=1 and OPENROUTER_API_KEY", () => {});
     return;
   }
 

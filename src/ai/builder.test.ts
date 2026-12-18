@@ -1,11 +1,11 @@
 import { test, expect, describe } from "bun:test";
-import { AIBuilder, AI, AIConversation } from "./builder.ts";
+import { AIBuilder, AI, AIConversation } from "@hypen-space/gloop-loop";
 import type {
   AIProvider,
   AIRequestConfig,
   AIResponse,
   StreamResult,
-} from "./types.ts";
+} from "@hypen-space/gloop-loop";
 
 // ---------------------------------------------------------------------------
 // Mock provider

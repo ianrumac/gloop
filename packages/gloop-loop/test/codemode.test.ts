@@ -5,7 +5,8 @@
 
 import { test, expect, describe } from "bun:test";
 import { AgentLoop, type AgentEvent } from "../src/agent.js";
-import { buildSdk, runCode, ToolError, type SdkInvoke } from "../src/codemode/index.js";
+import { runCode } from "../src/codemode/run.js";
+import { buildSdk, ToolError, type SdkInvoke } from "../src/codemode/index.js";
 import { primitiveTools } from "../src/tools/builtins.js";
 import type { ToolDefinition } from "../src/tools/types.js";
 import type { Skill } from "../src/skills.js";
@@ -55,7 +56,9 @@ function direct(tools: ToolDefinition[]): SdkInvoke {
   return async (name, args) => {
     const tool = tools.find((t) => t.name === name)!;
     try {
-      return { success: true, output: await tool.execute(args) };
+      const output = await tool.execute(args);
+      if (typeof output !== "string") throw output;
+      return { success: true, output };
     } catch (err) {
       return { success: false, output: (err as Error).message };
     }
@@ -88,11 +91,56 @@ describe("buildSdk — declarations", () => {
     ]);
   });
 
-  test("excluded tools and reserved or clashing paths", () => {
+  test("only exposed methods reserve paths and reserved namespaces still fall back", () => {
     const clash: ToolDefinition = { ...echoTool, name: "Other", sdk: "fs.read" };
     const reserved: ToolDefinition = { ...echoTool, name: "Sneaky", sdk: "state.set" };
-    const sdk = buildSdk([fsRead, clash, reserved, completeTool], [], { exclude: ["CompleteTask"] });
-    expect(sdk.methods.map((m) => `${m.object}.${m.method}`)).toEqual(["fs.read", "tools.Other", "tools.Sneaky"]);
+    const sdk = buildSdk([fsRead, clash, reserved, completeTool], [], { exclude: ["Other", "CompleteTask"] });
+    expect(sdk.methods.map((m) => `${m.object}.${m.method}`)).toEqual(["fs.read", "tools.Sneaky"]);
+  });
+
+  test("rejects duplicate declarations, normalized names and hidden aliases in either order", () => {
+    const cases: [ToolDefinition, ToolDefinition, string][] = [
+      [fsRead, { ...echoTool, sdk: "fs.read" }, "fs.read"],
+      [{ ...echoTool, name: "read-file" }, { ...echoTool, name: "read_file" }, "tools.read_file"],
+      [fsRead, { ...echoTool, sdk: "tools.ReadFile" }, "tools.ReadFile"],
+      [{ ...fsRead, name: "read-file" }, { ...echoTool, name: "read_file", sdk: "text.echo" }, "tools.read_file"],
+    ];
+    for (const [a, b, path] of cases) {
+      expect(() => buildSdk([a, b])).toThrow(`Duplicate SDK path "${path}" for tools "${a.name}" and "${b.name}"`);
+      expect(() => buildSdk([b, a])).toThrow(`Duplicate SDK path "${path}" for tools "${b.name}" and "${a.name}"`);
+    }
+    expect(buildSdk([{ ...echoTool, sdk: "tools.Echo" }]).methods).toHaveLength(1);
+  });
+
+  test("a rejected registration leaves the current methods and event log intact", async () => {
+    const other = { ...echoTool, sdk: "fs.read" };
+    const options = { provider: new ScriptedProvider([]), model: "test", codeMode: true };
+    expect(() => new AgentLoop({ ...options, tools: [fsRead, other] })).toThrow('Duplicate SDK path "fs.read"');
+    const agent = new AgentLoop({ ...options, tools: [fsRead, echoTool] });
+    const cursor = agent.log.cursor;
+    expect(() => agent.addTool(other)).toThrow('Duplicate SDK path "fs.read"');
+    expect(() => agent.registry.register({ ...other, name: "Third" })).toThrow('Duplicate SDK path "fs.read"');
+    expect(() => agent.setTools([wide, fsRead, other])).toThrow('Duplicate SDK path "fs.read"');
+    expect(agent.log.cursor).toBe(cursor);
+    expect(agent.registry.getAll()).toEqual([fsRead, echoTool]);
+    const globals = agent.sdk().bind(direct(agent.registry.getAll())) as any;
+    expect(await globals.fs.read("A")).toEqual({ ok: true, value: "contents of A" });
+    agent.addTool({ ...fsRead, sdk: "fs.open" });
+    agent.addTool(other);
+    expect(agent.registry.get("Echo")).toBe(other);
+    agent.removeTool("Echo").addTool({ ...other, name: "Third" });
+    expect(agent.sdk().methods.map(m => m.method)).toEqual(["open", "read"]);
+    await agent.stop();
+  });
+
+  test("native and excluded tools do not claim SDK paths at registration", async () => {
+    const agent = new AgentLoop({
+      model: "test", provider: new ScriptedProvider([]),
+      tools: [fsRead, { ...echoTool, sdk: "fs.read" }, { ...wide, sdk: "fs.read" }],
+      codeMode: { nativeTools: ["Echo"], exclude: ["Search"] },
+    });
+    expect(agent.sdk().methods.map(m => m.tool.name)).toEqual(["ReadFile"]);
+    await agent.stop();
   });
 
   test("skills are declared as objects", () => {
@@ -628,7 +676,9 @@ describe("AgentLoop — codeMode", () => {
       execute: async () => { agent.addTool(echoTool); return "installed"; },
     });
     await agent.sendSync("go");
-    expect(JSON.parse(toolMessages(agent)[0]!)).toEqual([["Install"], "echo:late"]);
+    const [value, declarations] = toolMessages(agent)[0]!.split("\n\nLoaded SDK methods:\n");
+    expect(JSON.parse(value!)).toEqual([["Install"], "echo:late"]);
+    expect(declarations).toContain("Echo(text: string)");
     await agent.stop();
   });
 
@@ -648,7 +698,7 @@ describe("AgentLoop — codeMode", () => {
       execute: async () => { agent.removeTool("Old"); agent.addTool(placed); return "swapped"; },
     });
     await agent.sendSync("go");
-    const out = JSON.parse(toolMessages(agent)[0]!);
+    const out = JSON.parse(toolMessages(agent)[0]!.split("\n\nLoaded SDK methods:\n")[0]!);
     expect(out.viaAlias).toBe("echo:x");
     expect(out.gone).toContain("old.echo is not available any more");
     expect(out.listed).toEqual(["Swap"]);

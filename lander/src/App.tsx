@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { Terminal, Zap, Code2, GitBranch, Infinity, ArrowRight, CornerRightDown, Copy, Check, Wrench, Globe, GitFork, Cpu, Layers } from 'lucide-react';
 import { Button } from './components/Button';
 import './index.css';
@@ -305,29 +305,39 @@ const philosophy = [
 ];
 
 function CopyBlock({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout>>();
+  const [status, setStatus] = useState<'idle' | 'pending' | 'copied' | 'failed'>('idle');
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    timeoutRef.current = setTimeout(() => setCopied(false), 2000);
+  useEffect(() => {
+    if (status !== 'copied') return;
+    const timeout = setTimeout(() => setStatus('idle'), 2000);
+    return () => clearTimeout(timeout);
+  }, [status]);
+
+  const handleCopy = async () => {
+    setStatus('pending');
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('copied');
+    } catch {
+      setStatus('failed');
+    }
   };
 
   return (
     <div className="relative group">
       <div className="bg-foreground text-background font-mono text-sm p-4 pr-14 border-4 border-foreground overflow-x-auto">
         <span className="text-accent mr-2">$</span>
-        {text}
+        <span className="select-all">{text}</span>
       </div>
       <button
+        disabled={status === 'pending'}
         onClick={handleCopy}
         className="absolute top-1/2 -translate-y-1/2 right-3 p-2 text-background/60 hover:text-[#F0B323] transition-colors cursor-pointer"
         aria-label="Copy to clipboard"
       >
-        {copied ? <Check className="w-5 h-5 text-[#F0B323]" /> : <Copy className="w-5 h-5" />}
+        {status === 'copied' ? <Check className="w-5 h-5 text-[#F0B323]" /> : <Copy className="w-5 h-5" />}
       </button>
+      {status === 'failed' && <p role="status">Copy failed. Select the command to copy it manually.</p>}
     </div>
   );
 }

@@ -31,9 +31,13 @@ export const toEffectTool = (
   askPermission: def.askPermission
     ? (args) => Option.fromNullable(def.askPermission!(args))
     : undefined,
-  execute: (args) =>
+  execute: (args, ctx) =>
     Effect.tryPromise({
-      try: () => def.execute(args),
+      try: async (signal) => {
+        const value = await def.execute(args, { ...ctx, signal })
+        if (typeof value !== "string") throw new Error("Durable tool suspension requires AgentLoop")
+        return value
+      },
       catch: (e) =>
         new ToolExecutionError({
           name: def.name,

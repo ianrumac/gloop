@@ -11,6 +11,7 @@
  * final `shutdown` + `usage` event and exit non-zero.
  */
 
+import { stopTrackedChildren } from "./children.ts";
 import { executionBudget } from "./execution-budget.ts";
 import { OpenRouterProvider } from "@hypen-space/gloop-loop";
 import { registerBuiltins } from "../tools/index.ts";
@@ -181,7 +182,7 @@ const agent: AgentLoop = await AgentLoop.resume({
     return systemPrompt;
   },
 
-  installTool: (source) => installTool(source, agent.registry),
+  installTool: (source, signal) => installTool(source, agent.registry, signal),
 });
 
 // Register builtins into the actor's registry.
@@ -327,6 +328,7 @@ wireRebootHandler(agent, sessionLogPath, async (reason) => {
   rebooting = true;
   logEvent({ type: "reboot", reason });
   await agent.stop();
+  await stopTrackedChildren();
   const argv = process.argv;
   Bun.spawn([argv[0]!, ...argv.slice(1)], {
     stdio: ["inherit", "inherit", "inherit"],
@@ -368,6 +370,7 @@ if (rebooting) await new Promise(() => {});
 if (shutdown.inProgress) await new Promise(() => {});
 
 await agent.stop();
+await stopTrackedChildren();
 if (!failed && summary.trim()) {
   console.log(`\n[complete] ${summary}`);
   logEvent({ type: "complete", summary, usage: usageTotals(), implicit: !completedThisTurn });

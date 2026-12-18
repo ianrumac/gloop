@@ -80,15 +80,13 @@ export function splitKey(key: string): [string, string] {
 
 /**
  * Events that belong to one turn attempt: its `message_queued`, then every
- * event stamped with the turn between its start and end.  With `node`
- * omitted (or a node without a seq range) all attempts are included.
+ * event stamped with the turn between its start and end. A queued attempt
+ * only has a queue event. Omit the node to include all attempts.
  */
-export function turnEvents(events: LogEvent[], key: string, node?: Pick<TurnNode, "queuedEventId" | "startSeq" | "endSeq">): LogEvent[] {
-  const [agent, turn] = splitKey(key);
+export function turnEvents(events: LogEvent[], key: string, node?: Pick<TurnNode, "agent" | "turn" | "queuedEventId" | "startSeq" | "endSeq">): LogEvent[] {
+  const [agent, turn] = node ? [node.agent, node.turn] : splitKey(key);
   const inRange = (e: LogEvent) =>
-    !node || node.startSeq === undefined
-      ? true
-      : e.seq >= node.startSeq && (node.endSeq === undefined || e.seq <= node.endSeq);
+    !node || (node.startSeq !== undefined && e.seq >= node.startSeq && (node.endSeq === undefined || e.seq <= node.endSeq));
   return events.filter((e) => {
     if (e.agent !== agent) return false;
     if (e.type === "message_queued") return node ? e.eventId === node.queuedEventId : e.message.id === turn;
@@ -110,7 +108,8 @@ export function summarize(e: LogEvent): string {
     case "llm_error": return `attempt ${e.attempt}: ${e.error.message}`;
     case "stream_chunk": return e.text;
     case "tool_start": return `${e.name}(${e.preview})`;
-    case "tool_done": return `${e.name} ${e.ok ? "ok" : "failed"}: ${e.output}`;
+    case "pending_resolved": return `${e.callId}: ${e.result}`;
+    case "tool_done": return `${e.name} ${e.waiting ? "waiting" : e.ok ? "ok" : "failed"}: ${e.output}`;
     case "retry": return `${e.boundary}${e.name ? ":" + e.name : ""} attempt ${e.attempt}/${e.maxAttempts} in ${e.delayMs}ms — ${e.error.message}`;
     case "memory": return `${e.op}: ${e.content}`;
     case "confirm_request": return e.command;
@@ -121,6 +120,7 @@ export function summarize(e: LogEvent): string {
     case "spawn_done": return `${e.ok ? "ok" : "failed"} (${e.exitCode}) ${e.summary}${e.child ? ` → ${e.child.agent}` : ""}`;
     case "task_complete": return e.summary;
     case "system_set": return e.system;
+    case "tool_registered": return e.name;
     case "tools_changed": return e.names.join(", ");
     case "history_replaced": return `${e.reason} → ${e.history.length} messages`;
     case "error": case "fatal": return e.error.message;
@@ -134,5 +134,5 @@ export function summarize(e: LogEvent): string {
 /** Colour token for a turn status. */
 export const statusColor: Record<string, string> = {
   ok: "var(--ok)", error: "var(--err)", fatal: "var(--err)", interrupted: "var(--int)",
-  abandoned: "var(--warn)", running: "var(--accent)", queued: "var(--queued)",
+  waiting: "var(--warn)", abandoned: "var(--warn)", running: "var(--accent)", queued: "var(--queued)",
 };

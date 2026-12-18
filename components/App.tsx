@@ -324,7 +324,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           break;
 
         case "fatal":
-          // Silently drop — the reboot handler will unmount us momentarily.
+          clearStreaming(); // The host unmounts and reports fatal errors.
           break;
 
         case "confirm_response":
@@ -359,6 +359,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
 
   const handleSubmit = useCallback(
     (input: string) => {
+      if (!agent.isRunning()) return;
       // Commit the user entry immediately — feels responsive.
       setCommitted((c) => [...c, { kind: "user", id: uid(), content: input }]);
       agent.send(input);

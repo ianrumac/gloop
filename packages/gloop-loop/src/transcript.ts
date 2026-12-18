@@ -46,7 +46,7 @@ export function formatTranscript(events: Iterable<AgentEvent | Record<string, un
     switch (e.type) {
       case "turn_start":
         open.length = 0;
-        if (e.message?.role === "user") out.push(`── ${clipText(e.message.content, clip)}`);
+        if (!e.continued && e.message?.role === "user") out.push(`── ${clipText(e.message.content, clip)}`);
         break;
 
       case "llm_response":
@@ -74,9 +74,14 @@ export function formatTranscript(events: Iterable<AgentEvent | Record<string, un
         const pad = "  ".repeat(e.job ? 0 : open.length);
         const tag = e.job ? `[${e.job}] ` : "";
         // A successful call's result follows as a tool_message; say so only when it failed.
-        if (!e.ok) out.push(`${pad}${tag}✗ ${e.name}: ${clipText((e.output ?? "").split("\n")[0]!, short)}`);
+        if (e.waiting) out.push(`${pad}${tag}… ${e.name} waiting`);
+        else if (!e.ok) out.push(`${pad}${tag}✗ ${e.name}: ${clipText((e.output ?? "").split("\n")[0]!, short)}`);
         break;
       }
+
+      case "pending_resolved":
+        out.push(indent(`= ${clipText(e.result, clip)}`, "  "));
+        break;
 
       case "tool_message":
         out.push(indent(`= ${clipText(e.content ?? "", clip)}`, "  "));

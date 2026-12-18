@@ -1,0 +1,6 @@
+{
+  "name": "gloop-worker-example",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-01",
+  "worker_loaders": [{ "binding": "LOADER" }]
+}

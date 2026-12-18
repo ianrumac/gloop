@@ -112,6 +112,7 @@ describe("Bash tool: background handling", () => {
     const registry = new ToolRegistry();
     registerBuiltins(registry, { bashBackgroundAfterMs: 150 });
     const output = await registry.get("Bash")!.execute({ command: "echo serving; sleep 5" });
+    if (typeof output !== "string") throw new Error("Unexpected Bash suspension");
     const pid = Number(/PID (\d+)/.exec(output)?.[1]);
     try {
       expect(output).toContain("Still running in the background");

@@ -8,13 +8,15 @@
  * The interpreter evaluates forms, producing new forms, until termination.
  */
 
+import { methodDeclarations, placeTools, usageOf } from "../codemode/sdk.js";
+import { SuspendedCall, Suspension } from "../suspend.js";
 import type { AIConversation } from "../ai/builder.js";
 import type { JsonTool, JsonToolCall, Reasoning, Usage } from "../ai/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { ToolCall, ToolResult } from "../tools/types.js";
 import { jsonToolCallsToToolCalls } from "../tools/parser.js";
 import { requiresConfirmation } from "../tools/validator.js";
-import { truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "../tools/output.js";
+import { toolOutput, truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "../tools/output.js";
 import type { Skill } from "../skills.js";
 import {
   formatSkillsListing,
@@ -52,6 +54,7 @@ import {
   codeModeSdk,
   codeToolJson,
   resolveCodeMode,
+  sdkExclusions,
   runCodeForHost,
 } from "../codemode/index.js";
 
@@ -209,6 +212,8 @@ export interface World {
   jobs?: JobManager;
   /** Code mode: the `state` object that persists between code runs. */
   codeState?: Record<string, unknown>;
+  codeTools?: JsonTool[];
+  localCode?: import("../codemode/runtime.js").LocalRuntime;
   /** Code mode: a `Reload` ran inside a code run — refresh the system prompt after the batch. */
   refreshPending?: boolean;
 }
@@ -280,6 +285,7 @@ export type CoreEvent = Extract<
   AgentEvent,
   {
     type:
+      | "code_tools"
       | "user_message"
       | "assistant_message"
       | "assistant_tool_calls"
@@ -312,7 +318,7 @@ export interface Effects {
     meta?: { job?: string },
   ) => string | void;
   /** A tool finished.  `id` is what the matching `toolStart` returned. */
-  toolDone: (name: string, ok: boolean, output: string, id?: string) => void;
+  toolDone: (name: string, ok: boolean, output: string, id?: string, waiting?: boolean) => void;
   /**
    * Record an interpreter event (history writes, LLM request/response,
    * retries, spawns).  Optional — when omitted the interpreter still keeps
@@ -328,9 +334,9 @@ export interface Effects {
   confirm: (command: string, signal?: AbortSignal) => Promise<boolean>;
   /** Ask a person a question.  `signal` as for `confirm` (withdrawn = `""`). */
   ask: (question: string, signal?: AbortSignal) => Promise<string>;
-  remember: (content: string) => Promise<void>;
-  forget: (content: string) => Promise<void>;
-  refreshSystem: () => Promise<void>;
+  remember: (content: string, signal?: AbortSignal) => Promise<void>;
+  forget: (content: string, signal?: AbortSignal) => Promise<void>;
+  refreshSystem: (signal?: AbortSignal) => Promise<void>;
   /**
    * `trigger` says who asked: the model's ManageContext call (`"tool"`) or
    * an automatic trigger (`"auto"` — `contextPruneInterval` /
@@ -343,9 +349,10 @@ export interface Effects {
     instructions: string,
     trigger?: ContextTrigger,
     info?: { tokens?: number; targetTokens?: number },
+    signal?: AbortSignal,
   ) => Promise<string>;
   complete: (summary: string) => void;
-  installTool: (source: string) => Promise<string>;
+  installTool: (source: string, signal?: AbortSignal) => Promise<string>;
   listTools: () => string;
   spawn: (task: string, call: SpawnCall) => Promise<SpawnResult>;
   /** Optional debug logger — receives (label, content) pairs */
@@ -519,17 +526,17 @@ function chainSpawns(tasks: string[], then: Continuation): Form {
  * tool_start / tool_done).  The parameter stays for hosts with their own
  * interpreter over the Form ADT (gloop-effect).
  */
-export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: ToolCall) => string | null): Form {
+export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: ToolCall) => string | null, completionEnabled = true): Form {
   if (toolCalls.length === 0) return Nil;
 
   // Separate control forms from regular calls
-  const completions = toolCalls.filter(c => c.name === "CompleteTask");
+  const completions = completionEnabled ? toolCalls.filter(c => c.name === "CompleteTask") : [];
   const completeCall = completions[0];
   if (completions.length > 1 || completeCall?.parseError !== undefined) {
     throw new Error(`Invalid CompleteTask: ${completeCall?.parseError ?? "multiple completions"}`);
   }
   const regularCalls = toolCalls.filter(
-    c => c.name !== "CompleteTask"
+    c => !completionEnabled || c.name !== "CompleteTask"
   );
 
   // Terminal forms: complete (optionally preceded by tool invocations)
@@ -537,7 +544,7 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
     const summary = completeCall.args.summary ?? "Task complete";
     if (!regularCalls.length) return Done(summary);
     return Invoke(regularCalls, (results) => {
-      if (results.some(r => !r.success)) {
+      if (results.some(r => !r.success || r.deferCompletion)) {
         return regularCalls.every(c => c.id) ? Continue() : Think(formatResults(results));
       }
       return Done(summary);
@@ -588,11 +595,11 @@ async function runSpawn(world: World, fx: Effects, task: string, job?: JobChanne
       ...(world.signal && { signal: world.signal }),
       ...(job && { job }),
     };
-    const r = await chainBoundary(
+    const r = await raceAbort(call.signal, chainBoundary(
       world.interceptors,
       "spawn",
       (ctx) => fx.spawn(ctx.task, call),
-    )({ task } as SpawnContext);
+    )({ task } as SpawnContext));
     fx.record?.({
       type: "spawn_done",
       ok: r.success,
@@ -608,15 +615,16 @@ async function runSpawn(world: World, fx: Effects, task: string, job?: JobChanne
 
 /** Run the memory boundary (interceptors + `fx.remember` / `fx.forget`). */
 function runMemory(world: World, fx: Effects, op: "remember" | "forget", content: string): Promise<void> {
-  return withWorldSpan(
+  const signal = world.signal;
+  return raceAbort(signal, withWorldSpan(
     world,
     `memory.${op}`,
     { contentLength: content.length },
     () =>
       chainBoundary(world.interceptors, "memory", (ctx) =>
-        ctx.op === "remember" ? fx.remember(ctx.content) : fx.forget(ctx.content),
+        ctx.op === "remember" ? fx.remember(ctx.content, signal) : fx.forget(ctx.content, signal),
       )({ op, content } as MemoryContext),
-  );
+  ));
 }
 
 /** Run the ask boundary (interceptors + `fx.ask`). */
@@ -719,7 +727,7 @@ export async function eval_(
     }
 
     case "refresh":
-      await fx.refreshSystem();
+      await raceAbort(world.signal, fx.refreshSystem(world.signal));
       return;
 
     case "seq":
@@ -735,7 +743,7 @@ export async function eval_(
       return evalInvoke(form.calls, form.then, world, fx, config);
 
     case "install": {
-      const result = await fx.installTool(form.source);
+      const result = await raceAbort(world.signal, fx.installTool(form.source, world.signal));
       fx.streamChunk(result);
       fx.streamDone();
       return;
@@ -994,7 +1002,7 @@ async function evalThink(
     if (truncated && toolCalls.some(c => c.name === "CompleteTask")) {
       throw new Error("Incomplete CompleteTask response (length)");
     }
-    const nextForm = toolCallsToForm(toolCalls);
+    const nextForm = toolCallsToForm(toolCalls, undefined, !!tools.get("CompleteTask"));
     return eval_(nextForm, world, fx, config);
   }
 
@@ -1025,6 +1033,7 @@ function recordNativeToolMessages(
   fx: Effects,
   results: ToolResult[],
   unanswered = "(handled by the host — no tool output)",
+  waitingId?: string,
 ): void {
   const pending = world.pendingToolCalls;
   if (!pending) return;
@@ -1050,6 +1059,7 @@ function recordNativeToolMessages(
 
   const byId = new Map(results.filter((r) => r.id).map((r) => [r.id!, r]));
   for (const call of pending.calls) {
+    if (call.id === waitingId) continue;
     const r = byId.get(call.id);
     appendHistory(world, fx, {
       role: "tool",
@@ -1071,7 +1081,7 @@ function errorMessage(err: unknown): string {
 
 /** Is `err` one that must unwind the turn rather than become a tool result? */
 function mustPropagate(err: unknown, config?: LoopConfig): boolean {
-  return err instanceof AbortError || (err instanceof Error && (config?.isFatal?.(err) ?? false));
+  return err instanceof SuspendedCall || err instanceof Suspension || err instanceof AbortError || (err instanceof Error && (config?.isFatal?.(err) ?? false));
 }
 
 /**
@@ -1136,10 +1146,10 @@ async function runManageContext(
   targetTokens?: number,
 ): Promise<{ output: string; changed: boolean }> {
   const before = world.convo.getHistory();
-  const output = await fx.manageContext(instructions, trigger, {
+  const output = await raceAbort(world.signal, fx.manageContext(instructions, trigger, {
     tokens,
     ...(targetTokens !== undefined && { targetTokens }),
-  });
+  }, world.signal));
   const changed = historyChanged(before, world.convo.getHistory());
   if (changed) world.lastUsage = undefined;
   return { output, changed };
@@ -1219,6 +1229,10 @@ async function emitToolEvents(
     fx.toolDone(call.name, result.success, done ?? (result.success ? "ok" : result.output), eventId);
     return result;
   } catch (err) {
+    if (err instanceof SuspendedCall || err instanceof Suspension) {
+      fx.toolDone(call.name, false, "waiting", eventId, true);
+      throw err instanceof SuspendedCall ? err : new SuspendedCall(call.name, call.args, err.payload);
+    }
     fx.toolDone(call.name, false, err instanceof AbortError ? "interrupted" : errorMessage(err), eventId);
     throw err;
   }
@@ -1245,11 +1259,17 @@ function turnTools(world: World, fx: Effects, config: LoopConfig | undefined): T
   return {
     get: (name) => (name === mode.toolName ? code : world.registry.get(name)),
     toJsonTools: () => {
+      if (world.codeTools) return world.codeTools;
       const sdk = codeModeSdk(world.registry.getAll(), config?.skills ?? [], mode);
       const native = world.registry
         .toJsonTools()
         .filter((t) => mode.nativeTools.includes(t.function.name) && t.function.name !== mode.toolName);
-      return [codeToolJson(sdk, mode, native.map((t) => t.function.name), { jobs: !!world.jobs }), ...native];
+      world.codeTools = [codeToolJson(sdk, mode, native.map(t => t.function.name), {
+        jobs: !!world.jobs && !mode.executor,
+        typescript: !mode.executor && !!world.localCode?.supportsTypeScript(),
+      }), ...native];
+      fx.record?.({ type: "code_tools", tools: world.codeTools });
+      return world.codeTools;
     },
   };
 }
@@ -1264,29 +1284,42 @@ function codeTool(world: World, fx: Effects, config: LoopConfig | undefined, mod
     name: mode.toolName,
     description: "Run code against the session's SDK",
     arguments: [{ name: "code", description: "The function body to run" }],
-    execute: async (args) => {
+    execute: async (args, ctx) => {
       // Never resolve a later SDK call against a different turn's signal.
       const signal = world.signal;
       const r = await runCodeForHost(
         args.code ?? "",
         {
           signal,
+          localCode: world.localCode,
           tools: () => world.registry.getAll(),
+          revision: () => world.registry.revision,
           skills: () => config?.skills ?? [],
           state: (world.codeState ??= {}),
           invoke: async (name, toolArgs, extra) => {
+            // A queued or captured SDK function must never dispatch to a
+            // replacement implementation registered under the same name.
+            if (extra?.tool && world.registry.get(name) !== extra.tool) {
+              return { success: false, output: `Tool ${name} changed or was removed. Look up the method again.` };
+            }
             const job = extra?.job;
             // Calls from code can overlap, so each runs on its own view of
             // the world: its span stays its own.  A job's view also has the
             // job's signal (it outlives the turn) and no turn span.
             const own: World = job
               ? { ...world, signal: job.signal, span: undefined, refreshPending: false }
-              : { ...world, signal, refreshPending: false };
+              : { ...world, signal: extra?.signal ?? signal, refreshPending: false };
             if (own.signal?.aborted) throw new AbortError();
             const usage = own.lastUsage;
             try {
               const call: ToolCall = { name, args: toolArgs, ...(extra?.input && { input: extra.input }) };
-              return await invokeOne(call, own, fx, config, { nested: true, ...(job && { job }) });
+              const result = await invokeOne(call, own, fx, config, { nested: true, ...(job && { job }) });
+              if (!job && result.deferCompletion) ctx?.deferCompletion?.();
+              return result;
+            } catch (error) {
+              // A permission callback can suspend before the tool itself starts.
+              if (error instanceof Suspension) throw new SuspendedCall(name, toolArgs, error.payload);
+              throw error;
             } finally {
               // What the call changed that outlives it.
               if (!own.signal?.aborted && own.refreshPending) world.refreshPending = true;
@@ -1337,6 +1370,12 @@ async function invokeOne(
       `The arguments for ${call.name} were not valid JSON (${call.parseError}), so the tool was not run. ` +
       `Re-issue the call with complete, valid JSON arguments.`;
     return withToolEvents(fx, call, "(malformed arguments)", async () => ({ result: fail(output) }));
+  }
+
+  // Special tools and spawn classification also require a registered definition.
+  const tool = turnTools(world, fx, config).get(call.name);
+  if (!tool) {
+    return withToolEvents(fx, call, "(unknown tool)", async () => ({ result: fail(`Unknown tool: ${call.name}`) }));
   }
 
   // A spawn-classified call (e.g. `Bash("gloop --task …")`) is a tool call
@@ -1405,12 +1444,6 @@ async function invokeOne(
     .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
     .join(", ");
 
-  // Resolve the tool early so askPermission is available.
-  const tool = turnTools(world, fx, config).get(call.name);
-  if (!tool) {
-    return withToolEvents(fx, call, preview, async () => ({ result: fail(`Unknown tool: ${call.name}`) }));
-  }
-
   // Check if confirmation needed — first the legacy Bash check, then tool's own askPermission
   let danger = requiresConfirmation(call);
   if (danger === null && tool.askPermission) {
@@ -1441,6 +1474,7 @@ async function invokeOne(
     `tool.${call.name}`,
     { tool: call.name, argCount: Object.keys(call.args).length },
     async (span) => {
+      let deferCompletion = false;
       const ctx: ToolCallContext = { name: call.name, args: call.args };
       const result = await chainBoundary(
         world.interceptors,
@@ -1473,10 +1507,11 @@ async function invokeOne(
               world.signal,
               withRetry(
                 policy,
-                () => {
+                async () => {
                   if (world.signal?.aborted) throw new AbortError();
                   data = undefined;
-                  return resolved.execute(innerCtx.args, {
+                  deferCompletion = false;
+                  const value = await resolved.execute(innerCtx.args, {
                     signal: world.signal,
                     // Typed arguments: what the caller sent, unless an
                     // interceptor rewrote the strings.
@@ -1484,9 +1519,12 @@ async function invokeOne(
                       resolved.arguments,
                       innerCtx.args === call.args && call.input ? call.input : innerCtx.args,
                     ),
+                    deferCompletion: () => { deferCompletion = true; },
                     setData: (value) => { data = value; },
                     ...(job && { job }),
                   });
+                  if (value instanceof Suspension) throw value;
+                  return value;
                 },
                 {
                   signal: world.signal,
@@ -1505,6 +1543,9 @@ async function invokeOne(
             );
             return { success: true, output, ...(data !== undefined && { data }) };
           } catch (err) {
+            if (job && (err instanceof Suspension || err instanceof SuspendedCall)) {
+              return { success: false, output: "Background jobs cannot suspend a foreground turn." };
+            }
             // Interrupts and fatal errors (e.g. a Reboot signal) unwind the turn.
             if (mustPropagate(err, config)) throw err;
             const msg = err instanceof Error
@@ -1529,6 +1570,7 @@ async function invokeOne(
           name: call.name,
           output,
           success: result.success,
+          ...(deferCompletion ? { deferCompletion: true } : {}),
           id: call.id,
           ...(result.success && result.data !== undefined && { data: result.data }),
         },
@@ -1548,15 +1590,48 @@ async function evalInvoke(
 ): Promise<void> {
   const results: ToolResult[] = [];
 
-  // Process each tool call
+  const mode = resolveCodeMode(config?.codeMode);
+  let before: Set<ToolDefinition> | undefined;
+  let revision = 0;
+  let cap = config?.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
+  // The provider catalog stays fixed. Deliver the delta with the result,
+  // even when a later call in this same snippet pauses for a person.
+  const loadedMethods = () => {
+    if (!mode || !before || world.registry.revision === revision) return;
+    const added = world.registry.getAll().filter(tool => !before!.has(tool));
+    const methods = placeTools(added, new Set(sdkExclusions(mode)));
+    if (!methods.length) return;
+    const declarations = methodDeclarations(methods, mode.throwOnFailure);
+    if (!(cap > 0) || declarations.length <= cap) return declarations;
+    // Large descriptions should not crowd out the actual call signatures.
+    return methods.map(usageOf).join("\n").slice(0, cap);
+  };
+
   try {
     for (const call of calls) {
       if (world.signal?.aborted) throw new AbortError();
+      revision = world.registry.revision;
+      if (mode) before = new Set(world.registry.getAll());
+      cap = world.registry.get(call.name)?.maxOutputChars ?? config?.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
       const result = await invokeOne(call, world, fx, config);
-      const cap = world.registry.get(call.name)?.maxOutputChars ?? config?.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
-      results.push({ ...result, output: truncateOutput(result.output, cap) });
+      const output = toolOutput(result.output, cap, loadedMethods());
+      results.push({ ...result, output });
     }
   } catch (err) {
+    if (err instanceof SuspendedCall || err instanceof Suspension) {
+      const call = calls[results.length]!;
+      const pause = err instanceof SuspendedCall ? err : new SuspendedCall(call.name, call.args, err.payload);
+      pause.toolCallId = call.id || crypto.randomUUID();
+      pause.loadedMethods = loadedMethods();
+      // Keep native history well-formed even with an id-less provider. Never
+      // run trailing calls or accept a completion from the suspended batch.
+      world.pendingToolCalls ??= {
+        text: "",
+        calls: [{ id: pause.toolCallId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }],
+      };
+      recordNativeToolMessages(world, fx, results, "Skipped while waiting for a response.", pause.toolCallId);
+      throw pause;
+    }
     // The turn is unwinding mid-batch (interrupt, fatal error).  Still
     // record what already ran — plus a note for every call that didn't —
     // so history stays provider-valid and the model knows what happened.
@@ -1575,12 +1650,12 @@ async function evalInvoke(
   // BEFORE any reload/prune so the model's next request sees a consistent
   // assistant-toolCalls → tool-responses pair.
   recordNativeToolMessages(world, fx, results,
-    results.some(r => !r.success) ? "Completion deferred because a tool failed." : undefined);
+    results.some(r => !r.success || r.deferCompletion) ? "Completion deferred because a tool failed or requires review." : undefined);
 
   // Refresh the system prompt if a Reload ran (directly, or from code).
   if (world.refreshPending) {
     world.refreshPending = false;
-    await fx.refreshSystem();
+    await raceAbort(world.signal, fx.refreshSystem(world.signal));
   }
 
   // Automatic context compaction (tool-call interval / token threshold)

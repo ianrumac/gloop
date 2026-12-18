@@ -6,19 +6,20 @@
  * validates what the model sent, and it types `execute`'s first parameter.
  */
 
+import { Suspension } from "../suspend.js";
 import * as z from "zod";
 import type { ToolArgument, ToolContext, ToolDefinition } from "./types.js";
 import { typedInput, type JsonSchema } from "./schema.js";
 
 /** What a defined tool may return: its text, or text plus a structured value for code. */
-export type ToolReturn = string | { output: string; data: unknown };
+export type ToolReturn = string | Suspension | { output: string; data: unknown };
 
 export interface ToolSpec<S extends z.ZodObject> {
   name: string;
   description: string;
   /** The arguments, as a zod object.  `.describe()` on a field is its description. */
   input: S;
-  execute: (input: z.infer<S>, ctx: ToolContext) => Promise<ToolReturn>;
+  execute: (input: z.infer<S>, ctx: ToolContext) => Promise<ToolReturn> | Suspension;
   /** See `ToolDefinition`. */
   askPermission?: (input: z.infer<S>) => string | null;
   sdk?: string;
@@ -85,7 +86,7 @@ export function defineTool<S extends z.ZodObject>(spec: ToolSpec<S>): ToolDefini
     execute: async (raw, ctx) => {
       const input = parse(spec, ctx?.input ?? typedFromStrings(args, raw));
       const out = await spec.execute(input, ctx ?? {});
-      if (typeof out === "string") return out;
+      if (typeof out === "string" || out instanceof Suspension) return out;
       ctx?.setData?.(out.data);
       return out.output;
     },

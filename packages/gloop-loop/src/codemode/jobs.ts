@@ -6,7 +6,7 @@
  */
 
 import type { Job, JobContext, JobManager } from "../jobs.js";
-import { formatValue, optionalNodeModule } from "./run.js";
+import { formatValue } from "./runtime.js";
 import { unwrapOutcome, type SdkInvoke, type SdkMethod } from "./sdk.js";
 
 /**
@@ -64,27 +64,10 @@ export interface JobLane {
   pool: CallPool;
 }
 
-interface Als<T> {
+export interface Als<T> {
   run<R>(store: T, fn: () => R): R;
   getStore(): T | undefined;
 }
-
-let lanes: Als<JobLane> | null | undefined;
-
-/**
- * Async-context storage for job lanes — how an SDK call made deep inside a
- * background function finds the job it belongs to.  `null` on runtimes
- * without `node:async_hooks` (browsers): `jobs.start(fn)` is unavailable
- * there, `<method>.start()` still works.
- */
-export async function jobLanes(): Promise<Als<JobLane> | null> {
-  if (lanes === undefined) {
-    const mod = await optionalNodeModule<{ AsyncLocalStorage: new () => Als<JobLane> }>("node:async_hooks");
-    lanes = mod ? new mod.AsyncLocalStorage() : null;
-  }
-  return lanes;
-}
-
 
 export const JOBS_DECLARATIONS = [
   "interface Job<T = unknown> {",
@@ -256,7 +239,7 @@ export function createJobsApi(
         title: preview(Object.values(args)[0] ?? ""),
         describe: () => text,
         run: async (ctx) => {
-          const r = await invoke(m.tool.name, args, { job: ctx, input });
+          const r = await invoke(m.tool.name, args, { job: ctx, input, tool: m.tool });
           text = r.output;
           return unwrapOutcome(path, r);
         },

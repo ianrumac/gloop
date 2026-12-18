@@ -17,7 +17,8 @@
  * taken at different points never alias each other.
  */
 
-import type { Message, Usage } from "./ai/types.js";
+import type { PendingCall, ContinuationState } from "./suspend.js";
+import type { JsonTool, Message, Usage } from "./ai/types.js";
 import type { AgentMessage, LogEvent, TurnStatus } from "./events.js";
 
 // ============================================================================
@@ -55,7 +56,7 @@ export interface AgentState {
   committedSystem?: string;
   /** Remembered entries still present (forget removes matching entries). */
   memory: string[];
-  /** Registered tool names as of the last `tools_changed`. */
+  /** Registered tool names in registry order. */
   tools: string[];
   /** Messages queued but not yet started. */
   inbox: AgentMessage[];
@@ -63,6 +64,9 @@ export interface AgentState {
   currentTurn: TurnRecord | null;
   /** Finished turns, oldest first. */
   turns: TurnRecord[];
+  pendingCall?: PendingCall;
+  continuation?: ContinuationState;
+  codeTools?: JsonTool[];
   pendingConfirms: Array<{ id: string; command: string }>;
   pendingAsks: Array<{ id: string; question: string }>;
   /** Summaries from every `task_complete`. */
@@ -122,7 +126,7 @@ function withTurn(state: AgentState, patch: Partial<TurnRecord>): AgentState {
 
 /**
  * Arrays a fold owns outright (created by it and not shared with any other
- * state or with `committedHistory`), which may therefore be appended to in
+ * public state), which may therefore be appended to in
  * place.  `reduce` passes none, so every step copies; `projectState` passes
  * one, so a long log folds in linear time instead of copying the whole
  * history on every message.
@@ -171,8 +175,6 @@ export function reduceOwned(state: AgentState, event: LogEvent, own: OwnedArrays
     if (next.committedHistory !== next.history || next.committedSystem !== next.system) {
       next = { ...next, committedHistory: next.history, committedSystem: next.system };
     }
-    // `history` is now shared with `committedHistory` — never mutate it.
-    own?.delete(next.history);
   }
   return next;
 }
@@ -181,6 +183,7 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
   switch (e.type) {
     // ---- inbox / turns -----------------------------------------------------
     case "message_queued":
+      if (e.restored) return s; // Already committed atomically in restored.inbox.
       return { ...s, inbox: pushed(s.inbox, e.message, own) };
 
     case "messages_dropped": {
@@ -204,9 +207,25 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
         ...s,
         currentTurn: null,
         turns: pushed(s.turns, finished, own),
+        pendingCall: e.pending,
+        continuation: undefined,
         // Unanswered requests die with the turn.
         pendingConfirms: [],
         pendingAsks: [],
+      };
+    }
+
+    case "code_tools":
+      return { ...s, codeTools: e.tools };
+
+    case "pending_resolved": {
+      const pending = s.pendingCall;
+      if (!pending || e.callId !== pending.callId) return s;
+      return {
+        ...s,
+        pendingCall: undefined,
+        continuation: { message: pending.message, llmCalls: pending.llmCalls },
+        history: pushed<Message>(s.history, { role: "tool", toolCallId: pending.toolCallId, content: e.result }, own),
       };
     }
 
@@ -245,6 +264,9 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
 
     case "system_set":
       return { ...s, system: e.system };
+
+    case "tool_registered":
+      return { ...s, tools: pushed(s.tools, e.name, own) };
 
     case "tools_changed":
       return { ...s, tools: [...e.names] };
@@ -294,8 +316,7 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
 
     // ---- restore -------------------------------------------------------------
     case "restored": {
-      // Close a dangling turn, drop the stale inbox (the actor re-queues what
-      // it wants right after this event), and adopt the rolled-back state.
+      // Old logs repopulate the inbox via ordinary message_queued events.
       const turns = s.currentTurn
         ? [...s.turns, { ...s.currentTurn, endSeq: e.seq, status: "abandoned" as const }]
         : s.turns;
@@ -303,7 +324,9 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
         ...s,
         turns,
         currentTurn: null,
-        inbox: [],
+        inbox: [...(e.inbox ?? [])],
+        pendingCall: e.pending,
+        continuation: e.continuation,
         pendingConfirms: [],
         pendingAsks: [],
         history: [...e.history],
@@ -323,16 +346,30 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
 
 /**
  * Fold a log into state.  Pass `agent` to project a single agent out of a
- * shared log; omit it to fold every event.
+ * shared log; omit it to fold every event. Supply a previous projection
+ * with the same filter to fold only its subsequent events.
  */
-export function projectState(events: Iterable<LogEvent>, agent?: string): AgentState {
-  let state = initialState(agent ?? "*");
+export function projectState(events: Iterable<LogEvent>, agent?: string, checkpoint?: AgentState): AgentState {
+  let state = checkpoint ? { ...checkpoint } : initialState(agent ?? "*");
   // Intermediate states are private to this loop, so arrays it created can
   // grow in place — linear in the log instead of quadratic.
   const own: OwnedArrays = new WeakSet();
+  // During a turn only appends and a last-message replacement can mutate
+  // the committed array. Save its boundary and materialize it only if the
+  // projection actually ends on an unfinished turn.
+  let length = state.committedHistory.length;
+  let last = state.committedHistory.at(-1);
   for (const event of events) {
     if (agent !== undefined && event.agent !== agent) continue;
     state = reduceOwned(state, event, own);
+    if (!state.currentTurn) {
+      length = state.history.length;
+      last = state.history.at(-1);
+    }
+  }
+  if (state.currentTurn) {
+    state.committedHistory = state.committedHistory.slice(0, length);
+    if (last) state.committedHistory[length - 1] = last;
   }
   return state;
 }
@@ -344,7 +381,7 @@ export function projectState(events: Iterable<LogEvent>, agent?: string): AgentS
  */
 export function messagesToRequeue(state: AgentState): AgentMessage[] {
   const out: AgentMessage[] = [];
-  if (state.currentTurn) out.push(state.currentTurn.message);
+  if (state.currentTurn && !state.continuation) out.push(state.currentTurn.message);
   out.push(...state.inbox);
   return out;
 }

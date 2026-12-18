@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, rmSync, readdirSync, writeFileSync } from "fs";
+import { readFileSync, mkdtempSync, rmSync, readdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -24,7 +24,8 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { messages: Msg[] };
       requests.push(body.messages);
-      const sse = (reply?.(requests.length) ?? chunk({ content: "ok" }) + chunk({}, "stop")) + "data: [DONE]\n\n";
+      const bodyChunks = reply?.(requests.length) ?? chunk({ content: "ok" }) + chunk({}, "stop");
+      const sse = bodyChunks.endsWith("EOF") ? bodyChunks.slice(0, -3) : bodyChunks + "data: [DONE]\n\n";
       return new Response(sse, { headers: { "content-type": "text/event-stream" } });
     },
   });
@@ -81,11 +82,11 @@ const tool = (name: string, args: string) => chunk({
   tool_calls: [{index: 0, id: "c", type: "function", function: {name, arguments: args}}],
 }) + chunk({}, "tool_calls");
 
-async function launch(response: (n: number) => string) {
+async function launch(response: (n: number) => string, extra: string[] = []) {
   requests.length = 0;
   reply = response;
   const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../../bin/launcher.ts"),
-    "--task", "test", "--context-window", "100000", "--tool-mode", "code", "--retries", "1", "--max-iterations", "4"], {
+    "--task", "test", "--context-window", "100000", "--tool-mode", "code", "--retries", "1", "--max-iterations", "4", ...extra], {
     cwd: dir, stdout: "pipe", stderr: "pipe",
     env: { ...process.env, OPENROUTER_BASE_URL: `http://127.0.0.1:${server.port}/api/v1`, OPENROUTER_API_KEY: "test-key" },
   });
@@ -105,4 +106,38 @@ test("task mode drains a report queued before the initial turn finished", async 
     : chunk({content:n === 2 ? "preliminary" : "final 42"}, "stop"));
   expect(out).toEqual({code:0, stdout:"final 42"});
   expect(requests).toHaveLength(3);
+}, 15000);
+
+test("premature EOF rejects both text and complete-looking tool calls", async () => {
+  expect((await launch(() => chunk({ content: "partial" }) + "EOF")).code).toBe(1);
+  expect((await launch(() => chunk({
+    tool_calls: [{ index: 0, id: "c", type: "function", function: { name: "Bash", arguments: '{"command":"touch truncated"}' } }],
+  }) + "EOF")).code).toBe(1);
+  expect(await Bun.file(join(dir, "truncated")).exists()).toBe(false);
+}, 15000);
+
+test("failed Bash defers completion and the top-level session records the tool catalog", async () => {
+  const result = await launch(n => n === 1 ? chunk({
+    tool_calls: [
+      { index: 0, id: "c", type: "function", function: { name: "Bash", arguments: '{"command":"exit 7"}' } },
+      { index: 1, id: "d", type: "function", function: { name: "CompleteTask", arguments: '{"summary":"passed"}' } },
+    ],
+  }) + chunk({}, "tool_calls") : chunk({ content: "failed" }, "stop"));
+  expect(result).toEqual({ code: 0, stdout: "failed" });
+  expect(requests[1]?.some(m => m.role === "tool" && String(m.content).includes("exit code 7"))).toBe(true);
+  const logs = join(dir, ".gloop", "sessions");
+  const latest = readdirSync(logs).filter(f => f.endsWith(".jsonl")).sort().at(-1)!;
+  expect(latest).not.toContain("-task-");
+  const events = readFileSync(join(logs, latest), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(events.at(-1).agent).toBe("gloop");
+  expect(events.filter(e => e.type === "tools_changed").at(-1).names).toContain("Bash");
+}, 15000);
+
+test("a task deadline kills a resistant foreground shell and its grandchild", async () => {
+  const command = "trap '' TERM; echo yes > started; (sleep 2; echo late > escaped) & wait";
+  const result = await launch(() => tool("Bash", JSON.stringify({ command })), ["--task-timeout", "1300"]);
+  expect(result.code).toBe(124);
+  expect(await Bun.file(join(dir, "started")).exists()).toBe(true);
+  await Bun.sleep(2000);
+  expect(await Bun.file(join(dir, "escaped")).exists()).toBe(false);
 }, 15000);

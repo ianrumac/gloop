@@ -21,7 +21,8 @@
  * always receive `LogEvent`s.
  */
 
-import type { FinishReason, JsonToolCall, Message, Usage, ReasoningDetail } from "./ai/types.js";
+import type { ContinuationState, PendingCall } from "./suspend.js";
+import type { JsonTool, FinishReason, JsonToolCall, Message, Usage, ReasoningDetail } from "./ai/types.js";
 
 // ============================================================================
 // Messages sent INTO the actor
@@ -74,7 +75,7 @@ export interface AgentMessage {
 // ============================================================================
 
 /** Why a turn ended. */
-export type TurnStatus = "ok" | "error" | "interrupted" | "fatal";
+export type TurnStatus = "waiting" | "ok" | "error" | "interrupted" | "fatal";
 
 /** Serialisable view of an error (what a persisted `error` event carries). */
 export interface ErrorInfo {
@@ -86,11 +87,15 @@ export interface ErrorInfo {
 export type AgentEvent =
   // ---- Inbox / turn lifecycle ---------------------------------------------
   /** A message was enqueued (`send` / `sendSync` / requeue on resume). */
-  | { type: "message_queued"; message: AgentMessage }
+  | { type: "message_queued"; message: AgentMessage; restored?: boolean }
   /** A turn has been taken off the inbox and is about to be processed. */
-  | { type: "turn_start"; message: AgentMessage }
+  | { type: "turn_start"; message: AgentMessage; continued?: boolean }
   /** The current turn finished.  `status` says how. */
-  | { type: "turn_end"; status: TurnStatus }
+  | { type: "turn_end"; status: TurnStatus; pending?: PendingCall }
+  /** Commits the answer and schedules continuation as one durable operation. */
+  | { type: "pending_resolved"; callId: string; toolCallId: string; result: string }
+  /** Stable provider-facing catalog for this code-mode conversation. */
+  | { type: "code_tools"; tools: JsonTool[] }
   /** The loop picked up work — a turn is in flight. */
   | { type: "busy" }
   /** The loop finished all inbox work and is waiting. */
@@ -131,6 +136,8 @@ export type AgentEvent =
   | { type: "system_refreshed" }
   /** The registered tool set changed (`addTool` / `removeTool` / `setTools`). */
   | { type: "tools_changed"; names: string[] }
+  /** One new tool appended to the catalog. */
+  | { type: "tool_registered"; name: string }
 
   // ---- LLM boundary --------------------------------------------------------
   /** About to call the model. */
@@ -148,7 +155,7 @@ export type AgentEvent =
   /** A tool invocation started.  `id` is stable through tool_done. */
   | { type: "tool_start"; id: string; name: string; preview: string; args?: Record<string, string>; callId?: string; /** The background job the call belongs to, if any. */ job?: string }
   /** A tool invocation finished.  `id` matches the prior tool_start. */
-  | { type: "tool_done"; id: string; name: string; ok: boolean; output: string; job?: string }
+  | { type: "tool_done"; id: string; name: string; ok: boolean; output: string; job?: string; waiting?: boolean }
 
   // ---- Background jobs -----------------------------------------------------
   /** A background job started (see `JobManager`).  `id` is stable through job_done. */
@@ -206,9 +213,10 @@ export type AgentEvent =
    * The actor rebuilt its state from the log (`hydrate` / `resume`).
    * Carries the history/system the actor now holds — a turn that was cut
    * off is closed as `abandoned` and its writes rolled back (unless the
-   * host chose `history: "latest"`); its message is re-queued right after.
+   * host chose `history: "latest"`). New logs also carry the chosen inbox.
+   * Subsequent message_queued events marked restored provide causal links.
    */
-  | { type: "restored"; fromSeq: number; turns: number; requeued: number; history: Message[]; system?: string };
+  | { type: "restored"; fromSeq: number; turns: number; requeued: number; inbox?: AgentMessage[]; pending?: PendingCall; continuation?: ContinuationState; history: Message[]; system?: string };
 
 export type AgentEventType = AgentEvent["type"];
 

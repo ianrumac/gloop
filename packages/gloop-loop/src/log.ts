@@ -29,6 +29,8 @@ import {
 
 /** Pluggable persistence for the log.  Implement two methods. */
 export interface EventStore {
+  /** Optional exclusive lease for an actor, held until its final flush. */
+  acquireWriter?(): () => void;
   /** Persist one event.  Called in log order; the next call waits for this one. */
   append(event: LogEvent): void | Promise<void>;
   appendMany?(events: LogEvent[]): Promise<void>;
@@ -98,6 +100,8 @@ export interface AppendOptions {
   turn: string | null;
   /** Causal parent event id. */
   parent?: string;
+  /** Called after stamping, before synchronous subscribers can respond. */
+  onStamped?: (id: string) => void;
 }
 
 function randomId(len = 6): string {
@@ -163,6 +167,10 @@ export class EventLog {
     return this.events();
   }
 
+  acquireWriter(): (() => void) | undefined {
+    return this.store?.acquireWriter?.();
+  }
+
   /** Stamp the envelope, keep, notify, persist.  Synchronous. */
   append<E extends AgentEvent>(payload: E, opts: AppendOptions): E & EventEnvelope {
     const seq = ++this.seq;
@@ -207,6 +215,8 @@ export class EventLog {
           .catch((err) => this.failed(err, plain));
       }
     }
+
+    opts.onStamped?.(event.eventId);
 
     // Notify.  The subscriber set is snapshotted at append time ("every
     // event appended from now on"), and a subscriber removed before its turn

@@ -404,14 +404,17 @@ export async function runTaskSubagent(
 
   let exited = false;
   let stoppedBy: "timeout" | "abort" | null = null;
-  const terminate = () => {
+  let termination: Promise<void> | undefined;
+  const terminate = () => termination ??= (async () => {
     if (exited) return;
     try { process.kill(proc.pid, "SIGTERM"); } catch { /* gone */ }
-    // The group, even if the child itself is gone: leftovers die with it.
-    setTimeout(() => {
-      try { process.kill(-proc.pid, "SIGKILL"); } catch { /* group gone */ }
-    }, options.killGraceMs ?? 3000).unref();
-  };
+    const deadline = Date.now() + (options.killGraceMs ?? 3000);
+    while (Date.now() < deadline) {
+      try { process.kill(-proc.pid, 0); } catch { return; }
+      await Bun.sleep(25);
+    }
+    try { process.kill(-proc.pid, "SIGKILL"); } catch { /* group gone */ }
+  })();
   const stop = (why: "timeout" | "abort") => {
     if (exited || stoppedBy) return;
     stoppedBy = why;
@@ -434,6 +437,7 @@ export async function runTaskSubagent(
     void out.cancel();
     void err.cancel();
   } finally {
+    await termination;
     exited = true;
     options.budget?.releaseChild(proc.pid);
     clearTimeout(timer);
@@ -626,6 +630,9 @@ export async function runTaskCli(request: TaskRequest, cwd: string = process.cwd
   try {
     const result = await runTaskSubagent(request, {
       cwd,
+      // Top-level tasks are user sessions, unlike linked children.
+      agentId: "gloop",
+      sessionLog: newSessionLogPath(),
       timeoutMs: resolved.settings.taskTimeoutMs,
       signal: ac.signal,
     });

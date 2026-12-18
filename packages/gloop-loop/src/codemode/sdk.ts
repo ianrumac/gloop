@@ -13,6 +13,7 @@
  * objects with a `load()` method.
  */
 
+import { FALLBACK_OBJECT, IDENT_RE, SdkPathIndex, toIdentifier } from "./paths.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { Skill } from "../skills.js";
 import { applySkillSubstitutions } from "../skills.js";
@@ -38,8 +39,11 @@ export type SdkInvoke = (
   name: string,
   args: Record<string, string>,
   call?: {
+    /** Definition selected when the caller bound this method. */
+    tool?: ToolDefinition;
     /** The background job the call belongs to. */
     job?: JobContext;
+    signal?: AbortSignal;
     /** The arguments as typed values (`args` is their string form). */
     input?: Record<string, unknown>;
   },
@@ -86,6 +90,8 @@ export interface Sdk {
 }
 
 export interface BuildSdkOptions {
+  /** Limit declarations to methods available across an RPC boundary. */
+  portable?: boolean;
   /** Tool names left out of the SDK. */
   exclude?: Iterable<string>;
   /**
@@ -143,18 +149,8 @@ export class ToolError extends Error {
 // Naming
 // ============================================================================
 
-/** Object used for tools without an `sdk` path. */
-const FALLBACK_OBJECT = "tools";
-/** Globals the SDK defines itself — a tool cannot claim them as its object. */
-const RESERVED_OBJECTS = new Set(["skills", "state", "jobs", "console", "ToolError", "globalThis"]);
-const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 /** Positional signatures up to this many parameters; beyond it, one `args` object. */
 const MAX_POSITIONAL = 3;
-
-function toIdentifier(raw: string): string {
-  const s = raw.replace(/[^A-Za-z0-9_$]/g, "_");
-  return /^[0-9]/.test(s) || s === "" ? `_${s}` : s;
-}
 
 /** `deploy-app` → `deployApp`. */
 function camelCase(raw: string): string {
@@ -163,15 +159,6 @@ function camelCase(raw: string): string {
     .map((p, i) => (i === 0 ? p : p[0]!.toUpperCase() + p.slice(1)))
     .join("");
   return toIdentifier(joined || raw);
-}
-
-function parseSdkPath(path: string | undefined): { object: string; method: string } | null {
-  if (!path) return null;
-  const parts = path.split(".");
-  if (parts.length !== 2) return null;
-  const [object, method] = parts as [string, string];
-  if (!IDENT_RE.test(object) || !IDENT_RE.test(method) || RESERVED_OBJECTS.has(object)) return null;
-  return { object, method };
 }
 
 function isPositional(tool: ToolDefinition): boolean {
@@ -186,18 +173,13 @@ function isPositional(tool: ToolDefinition): boolean {
   return new Set(args.map((a) => toIdentifier(a.name))).size === args.length;
 }
 
-function placeTools(tools: ToolDefinition[], exclude: Set<string>): SdkMethod[] {
-  const taken = new Set<string>();
+export function placeTools(tools: Iterable<ToolDefinition>, exclude: ReadonlySet<string>): SdkMethod[] {
+  const paths = new SdkPathIndex();
   const methods: SdkMethod[] = [];
   for (const tool of tools) {
     if (exclude.has(tool.name)) continue;
-    let place = parseSdkPath(tool.sdk);
-    if (place && taken.has(`${place.object}.${place.method}`)) place = null;
-    place ??= { object: FALLBACK_OBJECT, method: toIdentifier(tool.name) };
-    const key = `${place.object}.${place.method}`;
-    if (taken.has(key)) continue; // two tools sanitising to one name — first wins
-    taken.add(key);
-    methods.push({ tool, ...place, positional: isPositional(tool) });
+    const { object, method } = paths.register(tool);
+    methods.push({ tool, object, method, positional: isPositional(tool) });
   }
   return methods;
 }
@@ -257,7 +239,7 @@ function skillKeys(skills: Skill[]): Map<string, Skill> {
   return out;
 }
 
-function renderDeclarations(methods: SdkMethod[], skills: Skill[], throwOnFailure: boolean): string {
+export function methodDeclarations(methods: SdkMethod[], throwOnFailure: boolean): string {
   const promised = (type: string) => (throwOnFailure ? `Promise<${type}>` : `Promise<Result<${type}>>`);
   const byObject = new Map<string, SdkMethod[]>();
   for (const m of methods) {
@@ -276,6 +258,11 @@ function renderDeclarations(methods: SdkMethod[], skills: Skill[], throwOnFailur
     blocks.push(`declare const ${object}: {\n${body}};`);
   }
 
+  return blocks.join("\n\n");
+}
+
+function renderDeclarations(methods: SdkMethod[], skills: Skill[], throwOnFailure: boolean, portable: boolean): string {
+  const blocks = [methodDeclarations(methods, throwOnFailure)].filter(Boolean);
   if (skills.length > 0) {
     const entries = [...skillKeys(skills)]
       .map(([key, s]) => `${jsDoc([s.description], "  ")}  ${key}: Skill;\n`)
@@ -297,6 +284,10 @@ function renderDeclarations(methods: SdkMethod[], skills: Skill[], throwOnFailur
     );
   }
 
+  if (portable) {
+    if (!throwOnFailure) blocks.push("type Result<T> = { ok: true; value: T } | { ok: false; error: string };");
+    return blocks.join("\n\n");
+  }
   blocks.push(
     [
       "/** Kept between runs — stash anything you want to use in a later run. */",
@@ -445,13 +436,13 @@ function bind(
   background: SdkBackground | undefined,
   throwOnFailure: boolean,
 ): Record<string, unknown> {
-  const objects: Record<string, Record<string, unknown>> = {};
+  const objects: Record<string, Record<string, unknown>> = Object.create(null);
   for (const m of methods) {
     const path = `${m.object}.${m.method}`;
     const fn = (...callArgs: unknown[]): Promise<unknown> => {
       const p = (async () => {
         const { args, input } = mapArguments(m, callArgs);
-        const outcome = await invoke(m.tool.name, args, { input });
+        const outcome = await invoke(m.tool.name, args, { input, tool: m.tool });
         return throwOnFailure ? unwrapOutcome(path, outcome) : toResult(path, outcome);
       })();
       // A call the code forgot to await must not become an unhandled rejection.
@@ -468,13 +459,13 @@ function bind(
         },
       });
     }
-    (objects[m.object] ??= {})[m.method] = fn;
+    (objects[m.object] ??= Object.create(null))[m.method] = fn;
   }
 
   // `tools` always exists, and reaches every tool by its registered name —
   // also the ones declared elsewhere — so a tool loaded mid-run is callable
   // whatever `sdk` path it chose.
-  const all = (objects[FALLBACK_OBJECT] ??= {});
+  const all = (objects[FALLBACK_OBJECT] ??= Object.create(null));
   for (const m of methods) {
     const alias = toIdentifier(m.tool.name);
     if (!(alias in all)) {
@@ -532,7 +523,7 @@ export function buildSdk(
   return {
     methods,
     skills,
-    declarations: renderDeclarations(methods, skills, throwOnFailure),
+    declarations: renderDeclarations(methods, skills, throwOnFailure, !!options.portable),
     bind: (invoke, background) => bind(methods, skills, invoke, background, throwOnFailure),
   };
 }

@@ -31,6 +31,11 @@ beforeAll(() => {
         if (req.signal.aborted) finish();
         else req.signal.addEventListener("abort", finish, { once: true });
       });
+      if (prompt === "missing-reason") {
+        return new Response(chunk({ tool_calls: [
+          { index: 0, id: "c", type: "function", function: { name: "Echo", arguments: "{}" } },
+        ] }), { headers: { "content-type": "text/event-stream" } });
+      }
       // Only tool-call argument deltas, spaced out — an active stream with no text.
       if (prompt === "slow-tools") {
         const enc = new TextEncoder();
@@ -109,6 +114,18 @@ describe("OpenRouterProvider (local server)", () => {
     ]);
     expect(await s.finishReason).toBe("tool_calls");
     expect(seen.at(-1)!.tools).toBe(1);
+  });
+
+  test("tool deltas without a finish reason require explicit compatibility mode", async () => {
+    for (const allowMissingFinishReason of [false, true]) {
+      const provider = new OpenRouterProvider({ apiKey: "k", baseUrl, allowMissingFinishReason });
+      const response = provider.stream({ model: "m", messages: [{ role: "user", content: "missing-reason" }] });
+      const consume = async () => { for await (const _ of response.textStream) { /* drain */ } };
+      if (allowMissingFinishReason) await consume();
+      else await expect(consume()).rejects.toThrow("without a finish reason");
+      expect(await response.toolCalls).toHaveLength(allowMissingFinishReason ? 1 : 0);
+      expect(await response.finishReason).toBe(allowMissingFinishReason ? "tool_calls" : null);
+    }
   });
 
   test("stream() resolves usage from the final chunk and asks for it", async () => {

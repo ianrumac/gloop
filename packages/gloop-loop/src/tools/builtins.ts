@@ -161,8 +161,11 @@ export function registerBuiltins(
 
 export function decodeRange(bytes: Uint8Array, offset: number, total: number): string {
   if (bytes.includes(0)) throw new Error("Binary file. ReadFile only supports text.");
-  const text = new TextDecoder().decode(bytes);
-  const end = offset + bytes.length;
+  // A streaming decode withholds an incomplete code point at the right edge.
+  const more = offset + bytes.length < total;
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: more });
+  const end = more ? offset + new TextEncoder().encode(text).length : total;
+  if (more && end === offset) throw new Error("Increase maxBytes to fit a complete UTF-8 character.");
   return end < total ? text + `\n[Read through byte ${end} of ${total}. Continue with offsetBytes=${end}]` : text;
 }
 
@@ -404,6 +407,7 @@ function _buildTools(io: BuiltinIO): ToolDefinition[] {
         timedOut: result.timedOut ?? false,
         backgrounded: result.backgrounded ?? false,
       });
+      if (result.exitCode !== 0 || result.timedOut || result.backgrounded) ctx?.deferCompletion?.();
       return formatShellResult(result);
     },
   }, {

@@ -1,5 +1,7 @@
+import { tryFileLock } from "../src/defaults/file-lock.js";
+import { decodeRange } from "../src/tools/builtins.js";
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,6 +11,12 @@ import {
   EventLog,
   MemoryEventStore,
   createJsonlEventStore,
+  createFileMemory,
+  contextFromHistory,
+  trimContext,
+  projectState,
+  reduce,
+  initialState,
   primitiveTools,
   foldTurns,
   type BuiltinIO,
@@ -231,6 +239,9 @@ test("store failures surface before effects and through flush", async () => {
   });
   await expect(a.sendSync("go")).rejects.toThrow("disk full");
   expect(ran).toBe(false);
+  expect(() => a.send("later")).toThrow("disk full");
+  await expect(a.sendSync("later")).rejects.toThrow("disk full");
+  expect(a.pending()).toBe(0);
   await expect(a.stop()).rejects.toThrow("disk full");
   expect(writes).toBe(1);
 });
@@ -344,4 +355,142 @@ test("large user-supplied message IDs cannot stall allocation after resume", asy
   await b.sendSync("two");
   expect(new Set(b.snapshot().turns.map((turn) => turn.id)).size).toBe(3);
   await b.stop();
+});
+
+test("one JSONL writer at a time, readers stay available and stop releases ownership", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gloop-lease-"));
+  const file = join(dir, "session.jsonl");
+  const resume = () => AgentLoop.resume({
+    model: "test", provider: new ScriptedProvider([{ text: "ok" }]), store: createJsonlEventStore(file),
+  });
+  try {
+    const first = await resume();
+    await expect(resume()).rejects.toThrow("active writer");
+    await first.sendSync("one");
+    await first.flush();
+    const reader = createJsonlEventStore(file);
+    const events = await reader.load();
+    expect(events.length).toBeGreaterThan(0);
+    await expect(Promise.resolve(reader.append(events[0]!))).rejects.toThrow("active writer");
+    await first.stop();
+    const next = await resume();
+    await first.stop(); // A second stop must leave the new writer alone.
+    await expect(resume()).rejects.toThrow("active writer");
+    expect(() => first.start()).toThrow("Session closed");
+    await next.sendSync("two");
+    expect(next.snapshot().turns.map(t => t.id)).toEqual(["msg_1", "msg_2"]);
+    await next.stop();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("every persisted restore prefix preserves the whole retry or skip decision", async () => {
+  const log = new EventLog();
+  for (const id of ["one", "two", "three"]) {
+    const message = { role: "user" as const, id, content: id };
+    log.append({ type: "message_queued", message }, { agent: "agent", turn: null });
+    if (id === "one") {
+      log.append({ type: "turn_start", message }, { agent: "agent", turn: id });
+      log.append({ type: "user_message", content: "partial" }, { agent: "agent", turn: id });
+    }
+  }
+  for (const requeue of [true, false]) {
+    const opts = { model: "test", provider: new ScriptedProvider([]) };
+    const a = await AgentLoop.resume({ ...opts, store: new MemoryEventStore(log.events()), requeue });
+    const events = a.log.events();
+    for (let i = events.findIndex(e => e.type === "restored") + 1; i <= events.length; i++) {
+      const b = await AgentLoop.resume({ ...opts, store: new MemoryEventStore(events.slice(0, i)) });
+      expect(b.snapshot().inbox.map(m => m.id)).toEqual(requeue ? ["one", "two", "three"] : []);
+      expect(b.snapshot().history).toEqual([]);
+      await b.stop();
+    }
+    await a.stop();
+  }
+});
+
+test("unregistered special tools cannot prompt or invoke a context agent", async () => {
+  const provider = new ScriptedProvider([
+    { toolCalls: [tc("a", "ManageContext", {}), tc("b", "AskUser", { question: "?" }), tc("c", "CompleteTask", { summary: "no" })] },
+    { text: "done" },
+  ]);
+  const a = make([], { provider, tools: [] });
+  a.on("ask_request", e => a.respondToAsk(e.id, "unexpected"));
+  await a.sendSync("go");
+  expect(provider.calls).toHaveLength(2);
+  expect(a.log.events(e => e.type === "ask_request")).toHaveLength(0);
+  expect(a.log.events(e => e.type === "tool_done" && !e.ok)).toHaveLength(3);
+  await a.stop();
+});
+
+test("synchronous prompt answers have a causal parent", async () => {
+  const a = make([{ toolCalls: [tc("a", "AskUser", { question: "?" })] }, { text: "done" }],
+    { tools: primitiveTools() });
+  a.on("ask_request", e => a.respondToAsk(e.id, "yes"));
+  await a.sendSync("go");
+  const request = a.log.events(e => e.type === "ask_request")[0]!;
+  const response = a.log.events(e => e.type === "ask_response")[0]!;
+  expect(response.parent).toBe(request.eventId);
+  expect(a.log.children(request.eventId)).toContain(response);
+  await a.stop();
+});
+
+for (const name of ["Remember", "Bash"]) {
+  test(`stop interrupts an unresponsive ${name} host`, async () => {
+    const entered = Promise.withResolvers<void>();
+    const stall = () => { entered.resolve(); return new Promise<never>(() => {}); };
+    const a = make([{ toolCalls: [tc("a", name, name === "Bash" ? { command: "test" } : { content: "a" })] }],
+      { tools: primitiveTools(), remember: stall, classifySpawn: () => "child", spawn: stall });
+    const turn = a.sendSync("go").catch(error => error.name);
+    await entered.promise;
+    await a.stop();
+    expect(await turn).toBe("AbortError");
+  }, 2000);
+}
+
+test("stale memory owner is reclaimed but a slow live owner keeps its lease", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gloop-memory-"));
+  const lock = join(dir, "memory.md.lock");
+  const memory = createFileMemory({ dir });
+  try {
+    await mkdir(lock);
+    await writeFile(join(lock, "2147483647-" + crypto.randomUUID()), "");
+    await memory.remember("one");
+    const release = tryFileLock(lock)!;
+    const second = memory.remember("two");
+    await Bun.sleep(60);
+    expect(await memory.read()).toBe("one");
+    release();
+    await second;
+    expect(await memory.read()).toBe("one\ntwo");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("byte continuation offsets never split a UTF-8 character", () => {
+  const data = new TextEncoder().encode("A😀Bé");
+  const read = (offset: number, size: number) => decodeRange(data.slice(offset, offset + size), offset, data.length);
+  expect(read(0, 3)).toBe("A\n[Read through byte 1 of 8. Continue with offsetBytes=1]");
+  expect(() => read(1, 3)).toThrow("maxBytes");
+  expect(read(1, 6)).toBe("😀B\n[Read through byte 6 of 8. Continue with offsetBytes=6]");
+  expect(read(6, 2)).toBe("é");
+});
+
+test("reasoning-only changes are retained by a context strategy", async () => {
+  const graph = contextFromHistory([{ role: "assistant", content: "answer", reasoning: "hidden" }]);
+  const trim = await trimContext(() => contextFromHistory([{ role: "assistant", content: "answer" }]),
+    graph, { model: "test", agent: "agent", trigger: "tool", events: [], instructions: "", provider: new ScriptedProvider([]) });
+  expect(trim.changed).toBe(true);
+});
+
+test("checkpoint replay matches pure reduction at every event boundary", async () => {
+  const a = make([{ text: "one" }, { toolCalls: [tc("e", "Echo", { text: "hi" })] }, { text: "two" }]);
+  await a.sendSync("first");
+  await a.sendSync("second");
+  await a.stop();
+  const events = a.log.events();
+  for (let i = 0; i <= events.length; i++) {
+    const prefix = events.slice(0, i);
+    const expected = prefix.reduce(reduce, initialState("agent"));
+    const snapshot = projectState(prefix, "agent");
+    expect(projectState(events.slice(i), "agent", snapshot)).toEqual(a.snapshot());
+    expect(snapshot).toEqual(expected);
+  }
 });

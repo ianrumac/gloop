@@ -207,7 +207,11 @@ export const make = (
   Effect.gen(function* () {
     // --- Core resources --------------------------------------------------
 
-    const inbox = yield* TQueue.unbounded<AgentMessage & { id: MessageId }>()
+    type Waiter = Deferred.Deferred<void, AgentError>
+    const inbox = yield* TQueue.unbounded<{
+      message: AgentMessage & { id: MessageId }
+      done?: Waiter
+    }>()
     const pubsub = yield* PubSub.unbounded<AgentEvent>()
 
     const skillsArr = [...(options.skills ?? [])]
@@ -263,17 +267,10 @@ export const make = (
     const toolIdCounter = yield* Ref.make(0)
     const requestCounter = yield* Ref.make(0)
 
-    // Per-message completion for `sendSync`.  The loop settles a message's
-    // waiter when its turn ends; when the loop exits (fatal error, `stop`,
-    // scope close) every remaining waiter fails and `closed` flips so a late
-    // `sendSync` fails fast instead of waiting on a loop that is gone.
-    const turnWaiters = yield* Ref.make<{
-      readonly closed: boolean
-      readonly waiters: ReadonlyMap<
-        MessageId,
-        ReadonlyArray<Deferred.Deferred<void, AgentError>>
-      >
-    }>({ closed: false, waiters: new Map() })
+    // Public IDs may repeat. The queue entry owns its own completion.
+    const stopped = new AgentInterruptedError({
+      message: "Agent stopped before the message was processed",
+    })
     // Completed once the loop fiber has exited.
     const loopDone = yield* Deferred.make<void>()
 
@@ -488,49 +485,10 @@ export const make = (
       Effect.catchAllCause(() => Effect.succeed(0)),
     )
 
-    const settleWaiter = (id: MessageId, error: AgentError | undefined) =>
-      Effect.gen(function* () {
-        const d = yield* Ref.modify(turnWaiters, (st) => {
-          const ds = st.waiters.get(id)
-          if (!ds || ds.length === 0) return [undefined, st] as const
-          const [first, ...rest] = ds
-          const next = new Map(st.waiters)
-          if (rest.length > 0) next.set(id, rest)
-          else next.delete(id)
-          return [first, { ...st, waiters: next }] as const
-        })
-        if (d) {
-          yield* error ? Deferred.fail(d, error) : Deferred.succeed(d, undefined)
-        }
-      })
+    const settleWaiter = (done: Waiter | undefined, error: AgentError | undefined) =>
+      !done ? Effect.void : error ? Deferred.fail(done, error) : Deferred.succeed(done, undefined)
 
-    const removeWaiter = (
-      id: MessageId,
-      d: Deferred.Deferred<void, AgentError>,
-    ) =>
-      Ref.update(turnWaiters, (st) => {
-        const ds = st.waiters.get(id)
-        if (!ds || !ds.includes(d)) return st
-        const rest = ds.filter((x) => x !== d)
-        const next = new Map(st.waiters)
-        if (rest.length > 0) next.set(id, rest)
-        else next.delete(id)
-        return { ...st, waiters: next }
-      })
-
-    const closeLoop = Effect.gen(function* () {
-      const { waiters } = yield* Ref.getAndSet(turnWaiters, {
-        closed: true,
-        waiters: new Map(),
-      })
-      const stopped = new AgentInterruptedError({
-        message: "Agent stopped before the message was processed",
-      })
-      for (const ds of waiters.values()) {
-        for (const d of ds) yield* Deferred.fail(d, stopped)
-      }
-      yield* Deferred.succeed(loopDone, undefined)
-    })
+    const closeLoop = Deferred.succeed(loopDone, undefined)
 
     const drainInbox = STM.commit(TQueue.takeAll(inbox)).pipe(
       Effect.catchAllCause(() => Effect.void),
@@ -542,14 +500,15 @@ export const make = (
 
         while (yield* Ref.get(running)) {
           // Take + mark in flight atomically (see TurnSlot).
-          const msg = yield* STM.commit(
+          const entry = yield* STM.commit(
             TQueue.take(inbox).pipe(
               // Keep a flag raised by an interrupt that arrived while this
               // message was next in line.
               STM.tap(() => TRef.update(turnSlot, (s) => ({ ...s, inFlight: true }))),
             ),
           ).pipe(Effect.catchAllCause(() => Effect.succeed(null)))
-          if (msg === null || !(yield* Ref.get(running))) break
+          if (entry === null || !(yield* Ref.get(running))) break
+          const { message: msg, done } = entry
           yield* publish({
             _tag: "QueueChanged",
             pending: yield* clampedSize,
@@ -592,7 +551,7 @@ export const make = (
 
           yield* publish({ _tag: "TurnEnd" })
           yield* settleWaiter(
-            msg.id,
+            done,
             Exit.isSuccess(exit)
               ? undefined
               : Cause.isInterruptedOnly(exit.cause)
@@ -633,7 +592,7 @@ export const make = (
     const send: Agent["send"] = Effect.fn("Agent.send")(function* (raw) {
       const msg = yield* normalize(raw)
       yield* Effect.annotateCurrentSpan("messageId", msg.id)
-      yield* STM.commit(TQueue.offer(inbox, msg))
+      yield* STM.commit(TQueue.offer(inbox, { message: msg }))
       yield* publish({
         _tag: "QueueChanged",
         pending: yield* clampedSize,
@@ -645,28 +604,17 @@ export const make = (
       Effect.fn("Agent.sendSync")(function* () {
         const msg = yield* normalize(raw)
         yield* Effect.annotateCurrentSpan("messageId", msg.id)
-        // Register the waiter *before* offering so the turn can't finish
-        // ahead of it.
-        const done = yield* Deferred.make<void, AgentError>()
-        const registered = yield* Ref.modify(turnWaiters, (st) => {
-          if (st.closed) return [false, st] as const
-          const next = new Map(st.waiters)
-          next.set(msg.id, [...(st.waiters.get(msg.id) ?? []), done])
-          return [true, { ...st, waiters: next }] as const
-        })
-        if (!registered) {
-          return yield* Effect.fail(
-            new AgentInterruptedError({ message: "Agent is stopped" }),
-          )
+        if (!(yield* Ref.get(running)) || (yield* Deferred.isDone(loopDone))) {
+          return yield* Effect.fail(stopped)
         }
-        return yield* Effect.gen(function* () {
-          yield* STM.commit(TQueue.offer(inbox, msg))
-          yield* publish({
-            _tag: "QueueChanged",
-            pending: yield* clampedSize,
-          })
-          yield* Deferred.await(done)
-        }).pipe(Effect.ensuring(removeWaiter(msg.id, done)))
+        const done = yield* Deferred.make<void, AgentError>()
+        yield* STM.commit(TQueue.offer(inbox, { message: msg, done }))
+        yield* publish({ _tag: "QueueChanged", pending: yield* clampedSize })
+        // A stopped loop cannot settle entries it never dequeued.
+        yield* Effect.raceFirst(
+          Deferred.await(done),
+          Deferred.await(loopDone).pipe(Effect.zipRight(Effect.fail(stopped))),
+        )
       })()
 
     const events: Stream.Stream<AgentEvent> = Stream.fromPubSub(pubsub)

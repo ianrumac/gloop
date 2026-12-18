@@ -103,6 +103,9 @@ ENVIRONMENT
   OPENROUTER_API_KEY   Required (unless OPENROUTER_BASE_URL is set).
   OPENROUTER_BASE_URL  Optional.  Any OpenAI-compatible API root (a local
                        model, a proxy) — requests go to <url>/chat/completions.
+  GLOOP_ALLOW_MISSING_FINISH_REASON
+                       Set to 1 only for endpoints that omit finish reasons.
+                       Truncated streams may then count as complete.
   GLOOP_RECOVERY       Set to skip or retry for interrupted tool turns.
   GLOOP_MAX_DEPTH      Subagent nesting limit (4).
   GLOOP_MAX_JOBS       Concurrent job limit (16).
@@ -188,20 +191,14 @@ if (args.includes("--version") || args.includes("-v")) {
   process.exit(0);
 }
 
-// Prefer local .gloop/src fork if it exists (from --clone self-replication).
-// Support both the new layout and legacy pre-reorg layout.
-const localEntryNew = join(process.cwd(), ".gloop", "src", "bin", "index.ts");
-const localEntryLegacy = join(process.cwd(), ".gloop", "src", "index.ts");
-const localEntry = existsSync(localEntryNew)
-  ? localEntryNew
-  : existsSync(localEntryLegacy)
-    ? localEntryLegacy
-    : null;
-const entryPoint = localEntry ?? `${scriptDir}/index.ts`;
-
 const taskRequest = parseTaskCliArgs(args);
 if (taskRequest) {
   process.exit(await runTaskCli(taskRequest));
+}
+
+if (args.includes("--clone")) {
+  const { ensureSelfCopy } = await import("./self-copy.ts");
+  await ensureSelfCopy();
 }
 
 // The running child.  Signals are forwarded to it and we keep waiting for
@@ -218,6 +215,11 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 
 const rebootId = crypto.randomUUID();
 async function spawn(): Promise<number> {
+  // Re-resolve on reboot, including forks created during the previous run.
+  const fork = join(process.cwd(), ".gloop", "src");
+  const local = [join(fork, "bin", "index.ts"), join(fork, "index.ts")].find(path => existsSync(path));
+  if (local) console.log(`Using local fork: ${local}`);
+  const entryPoint = local ?? join(scriptDir, "index.ts");
   child = Bun.spawn(["bun", entryPoint, ...args], {
     stdio: ["inherit", "inherit", "inherit"],
     env: { ...process.env, GLOOP_REBOOT_ID: rebootId },
@@ -225,10 +227,6 @@ async function spawn(): Promise<number> {
   });
 
   return await child.exited;
-}
-
-if (localEntry) {
-  console.log(`Using local fork: ${localEntry}`);
 }
 
 // Main loop

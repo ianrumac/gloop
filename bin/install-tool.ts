@@ -6,7 +6,7 @@
  */
 
 import { join, basename } from "path";
-import { existsSync } from "fs";
+import { existsSync, linkSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { mkdir } from "fs/promises";
 import type { ToolRegistry } from "../src/tools/registry.ts";
 
@@ -23,7 +23,7 @@ export function toolFileName(pathname: string): string | null {
   return name.endsWith(".ts") ? name : `${name}.ts`;
 }
 
-export async function installTool(source: string, registry: ToolRegistry): Promise<string> {
+export async function installTool(source: string, registry: ToolRegistry, signal?: AbortSignal): Promise<string> {
   const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
 
   let content: string;
@@ -35,7 +35,7 @@ export async function installTool(source: string, registry: ToolRegistry): Promi
     if (!filename) {
       return `Cannot derive a tool file name from ${source}: the URL has no path segment to name it after. Use a URL that ends in the tool's file name (e.g. .../my-tool.ts).`;
     }
-    const resp = await fetch(source);
+    const resp = await fetch(source, { signal });
     if (!resp.ok) return `Failed to fetch ${source}: ${resp.status} ${resp.statusText}`;
     content = await resp.text();
   } else {
@@ -47,8 +47,47 @@ export async function installTool(source: string, registry: ToolRegistry): Promi
   }
 
   await mkdir(TOOLS_DIR, { recursive: true });
-  await Bun.write(join(TOOLS_DIR, filename), content);
-  const reloadTool = registry.get("Reload");
-  const reloadResult = reloadTool ? await reloadTool.execute({}) : "";
-  return `Installed ${filename} to .gloop/tools/\n${reloadResult}`;
+  signal?.throwIfAborted();
+  // Reload imports from the final path so relative imports and import.meta
+  // work. Keep the previous inode until the whole catalog is accepted.
+  const target = join(TOOLS_DIR, filename);
+  const staging = join(TOOLS_DIR, `.${crypto.randomUUID()}.tmp`);
+  const backup = staging + ".bak";
+  let saved = false;
+  let published = false;
+  try {
+    writeFileSync(staging, content, { flag: "wx" });
+    if (existsSync(target)) {
+      linkSync(target, backup);
+      saved = true;
+    }
+    renameSync(staging, target);
+    published = true;
+    const reload = registry.get("Reload");
+    let failed = false;
+    const result = reload
+      ? await reload.execute(
+          {},
+          {
+            signal,
+            deferCompletion: () => {
+              failed = true;
+            },
+          },
+        )
+      : "";
+    if (failed || typeof result !== "string") {
+      return `Installation of ${filename} failed.\n${result}`;
+    }
+    published = false;
+    return `Installed ${filename} to .gloop/tools/\n${result}`;
+  } finally {
+    if (published) {
+      if (saved) renameSync(backup, target);
+      else unlinkSync(target);
+    } else if (saved) {
+      unlinkSync(backup);
+    }
+    if (existsSync(staging)) unlinkSync(staging);
+  }
 }

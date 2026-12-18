@@ -8,10 +8,11 @@
  * survives gloop exiting.
  */
 
-const live = new Set<() => void>();
+type Terminate = () => void | Promise<void>;
+const live = new Set<Terminate>();
 
 /** Register a kill callback.  Returns the matching unregister function. */
-export function trackChild(kill: () => void): () => void {
+export function trackChild(kill: Terminate): () => void {
   live.add(kill);
   return () => {
     live.delete(kill);
@@ -34,5 +35,13 @@ export function killTrackedChildren(): number {
       // Already gone — nothing to do.
     }
   }
+  return kills.length;
+}
+
+/** Shutdown must keep the event loop alive through process-group escalation. */
+export async function stopTrackedChildren(): Promise<number> {
+  const kills = [...live];
+  await Promise.allSettled(kills.map(async kill => kill()));
+  for (const kill of kills) live.delete(kill);
   return kills.length;
 }

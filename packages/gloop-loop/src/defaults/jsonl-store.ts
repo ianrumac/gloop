@@ -15,8 +15,8 @@
  *     createJsonlEventStore(path, { filter: (e) => !isEphemeralEvent(e) })
  */
 
-import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { appendFile, readFile } from "node:fs/promises";
+import { tryFileLock } from "./file-lock.js";
 import type { LogEvent } from "../events.js";
 import { parseJsonlEvents, type EventStore } from "../log.js";
 
@@ -34,25 +34,36 @@ export function createJsonlEventStore(
   options: JsonlEventStoreOptions = {},
 ): JsonlEventStore {
   const filter = options.filter ?? (() => true);
-  let dirReady = false;
-
-  const ensureDir = async (): Promise<void> => {
-    if (dirReady) return;
-    await mkdir(dirname(path), { recursive: true });
-    dirReady = true;
-  };
+  let leased = false;
+  function lock() {
+    const release = tryFileLock(path + ".lock");
+    if (!release) throw new Error(`Session already has an active writer: ${path}`);
+    return release;
+  }
+  function acquireWriter() {
+    const release = lock();
+    leased = true;
+    return () => {
+      leased = false;
+      release();
+    };
+  }
 
   let separateTail = false;
   async function appendMany(events: LogEvent[]): Promise<void> {
     const lines = events.filter(filter).map(event => JSON.stringify(event));
     if (!lines.length) return;
-    await ensureDir();
-    const prefix = separateTail ? "\n" : "";
-    await appendFile(path, prefix + lines.join("\n") + "\n", "utf-8");
-    separateTail = false;
+    // Raw store users also respect an active actor's lease.
+    const release = leased ? undefined : lock();
+    try {
+      const prefix = separateTail ? "\n" : "";
+      await appendFile(path, prefix + lines.join("\n") + "\n", "utf-8");
+      separateTail = false;
+    } finally { release?.(); }
   }
   return {
     path,
+    acquireWriter,
     append: event => appendMany([event]),
     appendMany,
     async load() {
