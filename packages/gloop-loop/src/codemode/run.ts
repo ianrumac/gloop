@@ -8,14 +8,10 @@
  */
 
 import { parse } from "acorn";
+import type { Als, JobLane } from "./jobs.js";
 
-export interface RunCodeResult {
-  ok: boolean;
-  /** Console output followed by the returned value — or the error. */
-  output: string;
-  /** The value thrown, when `ok` is false. */
-  error?: unknown;
-}
+import { formatValue, type RunCodeResult } from "./runtime.js";
+export { formatValue, type RunCodeResult } from "./runtime.js";
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
@@ -188,36 +184,6 @@ function scopedGlobal(scope: Record<string, unknown>): object {
   });
 }
 
-/** Render a value for the model: strings as they are, everything else as JSON where possible. */
-export function formatValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value instanceof Error) return `${value.name}: ${value.message}`;
-  if (typeof value === "function") return `[Function ${value.name || "anonymous"}]`;
-  if (typeof value === "object" && value !== null) {
-    try {
-      const seen = new WeakSet<object>();
-      const json = JSON.stringify(
-        value,
-        (_k, v) => {
-          if (typeof v === "bigint") return `${v}n`;
-          if (v instanceof Map) return Object.fromEntries(v);
-          if (v instanceof Set) return [...v];
-          if (typeof v === "object" && v !== null) {
-            if (seen.has(v)) return "[Circular]";
-            seen.add(v);
-          }
-          return v;
-        },
-        2,
-      );
-      if (json !== undefined) return json;
-    } catch {
-      /* fall through */
-    }
-  }
-  return String(value);
-}
-
 function makeConsole(
   lines: string[],
   route?: (line: string) => boolean,
@@ -285,3 +251,21 @@ export async function runCode(
     return { ok: false, output: lines.join("\n"), error: err };
   }
 }
+
+let lanes: Als<JobLane> | null | undefined;
+
+/**
+ * Async-context storage for job lanes — how an SDK call made deep inside a
+ * background function finds the job it belongs to.  `null` on runtimes
+ * without `node:async_hooks` (browsers): `jobs.start(fn)` is unavailable
+ * there, `<method>.start()` still works.
+ */
+export async function jobLanes(): Promise<Als<JobLane> | null> {
+  if (lanes === undefined) {
+    const mod = await optionalNodeModule<{ AsyncLocalStorage: new () => Als<JobLane> }>("node:async_hooks");
+    lanes = mod ? new mod.AsyncLocalStorage() : null;
+  }
+  return lanes;
+}
+
+export const localCode = { runCode, supportsTypeScript, jobLanes };

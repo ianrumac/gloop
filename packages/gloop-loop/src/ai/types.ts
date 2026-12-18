@@ -187,6 +187,8 @@ export interface AIProviderConfig {
    * which the SDK's chunk schema rejects — the stream would fail.
    */
   streamUsage?: boolean;
+  /** Accept EOF without a terminal reason from legacy streaming endpoints. */
+  allowMissingFinishReason?: boolean;
 }
 
 /** A value or a function that returns a value (resolved at query time). */

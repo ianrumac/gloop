@@ -2,6 +2,22 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.9.0]
+
+### Added
+- The portable `@hypen-space/gloop-loop/core` entry point supports custom code executors, including a Dynamic Worker adapter. Configure SDK call limits, deadlines and concurrency per run.
+- Foreground tools can return or throw `Suspend(payload)`. Resume the session and pass the card’s `pendingCall.callId` and result to `resolvePending` to continue the turn.
+- `addTools()` registers a batch atomically. Individual additions use an incremental SDK path index.
+
+### Changed
+- Code mode keeps the initial tool description stable. Newly loaded methods appear in the tool result, including after a pause.
+- Duplicate SDK paths and aliases now fail registration. Event consumers should handle `tool_registered` for individual additions and `tools_changed` for catalog snapshots.
+
+### Fixed
+- Late context updates cannot overwrite history after a timeout. Queued SDK calls reject stale bindings after a tool reload.
+- Approval cards have independent IDs. Reused provider call IDs cannot authorize a later card.
+- Session replay preserves queued work and file-backed stores coordinate writers.
+
 ## [0.8.0]
 
 ### Fixed

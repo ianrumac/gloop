@@ -16,6 +16,7 @@ import { Effect, Option, Ref } from "effect"
 import type {
   JsonTool,
   JsonToolCall,
+  ToolContext,
   ToolArgument,
   ToolCall,
   ToolResult,
@@ -45,7 +46,7 @@ export interface Tool<E extends AgentError = AgentError, R = never> {
   readonly description: string
   readonly arguments: ReadonlyArray<ToolArgument>
   readonly askPermission?: (args: Record<string, string>) => Option.Option<string>
-  readonly execute: (args: Record<string, string>) => Effect.Effect<string, E, R>
+  readonly execute: (args: Record<string, string>, ctx?: ToolContext) => Effect.Effect<string, E, R>
 }
 
 /**

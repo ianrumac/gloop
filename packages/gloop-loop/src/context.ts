@@ -173,6 +173,8 @@ function sameMessage(a: Message, b: Message): boolean {
   return (
     a.role === b.role &&
     a.content === b.content &&
+    a.reasoning === b.reasoning &&
+    JSON.stringify(a.reasoningDetails) === JSON.stringify(b.reasoningDetails) &&
     (a.toolCallId ?? "") === (b.toolCallId ?? "") &&
     JSON.stringify(a.toolCalls ?? []) === JSON.stringify(b.toolCalls ?? [])
   );
@@ -241,7 +243,7 @@ export function contextProjector(agent: string) {
       state = reduceOwned(state, e, own);
       if (state.history === before && state.history.length === beforeLength && state.history[beforeLength - 1] === beforeLast) continue;
       const last = state.history[state.history.length - 1];
-      if (last && state.history.length === nodes.length + 1 && (e.type === "user_message" || e.type === "assistant_message" || e.type === "tool_message")) {
+      if (last && state.history.length === nodes.length + 1 && (e.type === "user_message" || e.type === "assistant_message" || e.type === "tool_message" || e.type === "pending_resolved")) {
         nodes.push({ id: e.eventId, message: last, turn: e.turn, eventId: e.eventId, seq: e.seq });
       } else if (last && e.type === "assistant_tool_calls" && state.history.length === nodes.length) {
         // The calls were attached to the last assistant message — same node.

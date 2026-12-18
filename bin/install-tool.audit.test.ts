@@ -4,6 +4,9 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { ToolRegistry } from "../src/tools/registry.ts";
 import { installTool } from "./install-tool.ts";
+import { AgentLoop } from "@hypen-space/gloop-loop";
+import { ScriptedProvider } from "@hypen-space/gloop-loop/testing";
+import { registerBuiltins } from "../src/tools/builtins.ts";
 
 let server: ReturnType<typeof Bun.serve>;
 let base: string;
@@ -45,4 +48,36 @@ test("a URL with no path to name the tool after fails clearly and writes nothing
   const out = await installTool(`${base}/?download=1`, new ToolRegistry());
   expect(out).toMatch(/cannot derive a tool file name/i);
   expect(installed()).toEqual([]);
+});
+
+test("failed path validation rolls back new files and replacements, and startup tolerates bad files", async () => {
+  function create() {
+    const actor = new AgentLoop({ tools: [], codeMode: true, model: "test", provider: new ScriptedProvider([]) });
+    registerBuiltins(actor.registry);
+    return actor;
+  }
+  const actor = create();
+  const valid = 'export default { name:"Custom",sdk:"custom.read",arguments:[],execute:async()=>"original" };';
+  const conflicting = valid.replace("custom.read", "fs.read");
+  const target = join(dir, ".gloop", "tools", "example.ts");
+  await Bun.write("example.ts", conflicting);
+  expect(await installTool("example.ts", actor.registry)).toContain('Duplicate SDK path "fs.read"');
+  expect(installed()).toEqual([]);
+  await Bun.write("example.ts", valid);
+  expect(await installTool("example.ts", actor.registry)).toContain("Installed example.ts");
+  await Bun.write("example.ts", conflicting);
+  expect(await installTool("example.ts", actor.registry)).toContain("failed");
+  expect(installed()).toEqual(["example.ts"]);
+  expect(await Bun.file(target).text()).toBe(valid);
+  expect(await actor.registry.get("Custom")?.execute({})).toBe("original");
+  await actor.stop();
+  const fresh = create();
+  expect(await fresh.registry.get("Reload")?.execute({})).toContain("Reloaded.");
+  expect(fresh.registry.get("Custom")?.sdk).toBe("custom.read");
+  await Bun.write(target, conflicting);
+  const broken = create();
+  expect(await broken.registry.get("Reload")?.execute({})).toContain("Duplicate SDK path");
+  expect(broken.registry.has("ReadFile")).toBe(true);
+  await fresh.stop();
+  await broken.stop();
 });

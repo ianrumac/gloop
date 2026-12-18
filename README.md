@@ -80,7 +80,7 @@ gloop graph # print the last session's turn graph as Mermaid
 gloop graph --html # write a self-contained interactive log viewer next to the log
 ```
 
-`OPENROUTER_API_KEY` must be set (gloop exits with a one-line hint if it isn't), unless `OPENROUTER_BASE_URL` points at another OpenAI-compatible endpoint. If streams from such an endpoint fail on `usage: null` chunks, set `GLOOP_STREAM_USAGE=0` (token totals then read 0). `gloop --help` lists everything.
+`OPENROUTER_API_KEY` must be set (gloop exits with a one-line hint if it isn't), unless `OPENROUTER_BASE_URL` points at another OpenAI-compatible endpoint. If streams from such an endpoint fail on `usage: null` chunks, set `GLOOP_STREAM_USAGE=0` (token totals then read 0). Streams must report a finish reason. Only use `GLOOP_ALLOW_MISSING_FINISH_REASON=1` with endpoints that omit it, as truncated responses may then appear complete. `gloop --help` lists everything.
 
 ### Recovery and limits
 
@@ -154,79 +154,35 @@ A `--task` run is complete when the model calls `CompleteTask` — or simply end
 
 Every session is an append-only event log in `.gloop/sessions/` — inputs, outputs, tool calls, memory ops, confirmations. `--resume` (or a `Reboot`) rebuilds the agent from it. Interrupted turns that started tools require a recovery decision before replay. `gloop graph` shows a log as a graph of turns across agents (including `--task` subagents, whose logs are linked and followed), and `gloop graph --html` writes an interactive viewer: turn graph, per-event causality, and a scrubber that replays the agent's state at any point. The same viewer is hosted next to the homepage at `/viewer/` — drop any session file on it.
 
-## Forms — S-expressions as Data
+## Runtime architecture
 
-Agent steps are pure **Forms** — declarative descriptions evaluated recursively:
+The launcher in [bin/launcher.ts](bin/launcher.ts) selects the project fork, handles graph commands and supervises interactive restarts. [bin/index.ts](bin/index.ts) connects the Ink interface to an agent. [src/core/headless.ts](src/core/headless.ts) runs a task without a terminal.
 
-```ts
-type Form =
-  | { tag: "think"; input: string }
-  | { tag: "invoke"; calls: ToolCall[]; then: Form }
-  | { tag: "confirm"; command: string; then: Form }
-  | { tag: "ask"; question: string; then: Form }
-  | { tag: "remember"; content: string; then: Form }
-  | { tag: "forget"; content: string; then: Form }
-  | { tag: "emit"; text: string; then: Form }
-  | { tag: "reboot"; reason: string }
-  | { tag: "done"; summary: string }
-  | { tag: "seq"; forms: Form[] }
-  | { tag: "pure"; value: any };
-```
+The shared [AgentLoop](packages/gloop-loop/src/agent.ts) takes one message at a time from its inbox. The [interpreter](packages/gloop-loop/src/core/core.ts) represents each step as a tagged TypeScript value called a `Form`. For example, `Think` calls the model, `Invoke` runs tools and passes their results to a continuation, and `Done` reports a summary. The function `eval_` evaluates those forms against the current conversation and host callbacks. [src/core/core.ts](src/core/core.ts) re-exports the library for CLI code.
 
-## Interpreter
+| Area | Source |
+|---|---|
+| Provider and conversation | [packages/gloop-loop/src/ai](packages/gloop-loop/src/ai) |
+| Portable tools and generated SDK | [tools](packages/gloop-loop/src/tools) and [codemode](packages/gloop-loop/src/codemode) |
+| Event persistence, replay and graph | [log.ts](packages/gloop-loop/src/log.ts), [state.ts](packages/gloop-loop/src/state.ts) and [graph.ts](packages/gloop-loop/src/graph.ts) |
+| CLI settings, sessions and subagents | [src/core](src/core) |
+| CLI tools and shell | [src/tools/builtins.ts](src/tools/builtins.ts) and [bin/shell.ts](bin/shell.ts) |
+| Interactive UI and browser viewer | [components](components) and [src/viewer](src/viewer) |
+| Effect integration | [packages/gloop-effect](packages/gloop-effect) |
 
-Single recursive evaluator in `src/core/core.ts` (trampolined):
+## Tools and memory
 
-```ts
-async function eval_(form: Form, world: World, fx: Effects): Promise<void> {
-  // Pattern match → simpler Forms → terminal
-}
-```
+Use `Remember` and `Forget` to update project memory in `.gloop/memory.md`. The CLI loads it when building the system prompt. Library hosts can opt into file storage with `createFileMemory()`.
 
-Pure data → injected effects. Serializable, testable, composable.
+Put trusted TypeScript tools in `.gloop/tools/`. Each file exports a default tool definition with a name, description, arguments and an execute function. `Reload` replaces the custom tool set after all files load successfully. In clone mode, edit the runtime under `.gloop/src/` and call `Reboot` to load CLI and engine changes. The fork links to installed dependencies and leaves project configuration in place.
 
-## Architecture
+## Development
 
-```
-.
-├── bin/               CLI entrypoints
-│   ├── launcher.ts    `gloop` binary
-│   ├── shell.ts       Process execution
-│   ├── index.ts       Agent entrypoint
-│   └── ...
-├── src/core/          Forms, eval_, memory, UI, headless, tasks
-│   ├── core.ts        Interpreter
-│   ├── memory.ts      Persistent notes
-│   ├── ui.ts          Ink renderer
-│   ├── config.ts      Safety settings: defaults, .gloop/config.json, flags
-│   ├── shutdown.ts    Clean exit on Ctrl+C / signals
-│   └── ...
-├── src/ai/            Re-exports of gloop-loop's LLM layer
-├── src/tools/         Registry, parser, builtins/tests
-├── components/        React/Ink UI
-├── .gloop/            Memory (.gloop/memory.md), custom tools, config.json
-├── docs/              SPECIFICATION.md
-└── tests              agent.test.ts, etc.
-```
+Run `bun install --frozen-lockfile`, then `bun test`, `bun run typecheck` and `bun run lint` from the root. Use `bun run format <file>` for individual files. Each workspace package also has its own `typecheck` and `build` scripts.
 
-## Tools
+The [tests](tests) project is an intentionally broken fixture excluded from root test discovery. The live repair test uses a paid provider and edits the fixture. To opt in, set `OPENROUTER_API_KEY` and run `GLOOP_LIVE_TEST=1 bun test packages/gloop-loop/test/integration.test.ts`. The [lander](lander) site has independent dependencies. Run `bun install` and `bun run build` inside that directory to typecheck and bundle it.
 
-Builtins: `ReadFile`, `WriteFile`, `Bash`, `AskUser`, `CompleteTask`, `Reload`, etc.
-
-**Custom**: `.gloop/tools/MyTool.ts` → `Reload()`.
-
-**Skills**: put `SKILL.md` in `.claude/skills/<name>/`, `.agent/skills/<name>/`, or `.gloop/skills/<name>/`. The agent gets a catalog in-system; you can run `/skills`, `/skill <name> [args]`, `/<name> [args]`, or the model can call **`InvokeSkill`**. See the **Skills** subsection in the [gloop-loop README](packages/gloop-loop/README.md).
-
-## Memory
-
-Persist via `<remember>note</remember>` / `<forget>note</forget>` tags → `.gloop/memory.md`.
-
-## Features
-
-- **Reboot**: Restart with fresh process/state.
-- **Context Mgmt**: Prune history automatically.
-- **Subagents**: the `Subagent` tool (`agents.run(task)` in code mode), or `Bash("gloop --task \"explore\"")`.
-- **TypeScript**: Full types, Zod validation.
+See the [runtime specification](docs/SPECIFICATION.md) for completion, cancellation and recovery behavior.
 
 ## License
 

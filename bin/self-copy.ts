@@ -1,19 +1,14 @@
-/**
- * self-copy.ts — Copy gloop source code into .gloop/ for self-modification
- *
- * Uses recursive filtered copy instead of a hardcoded file list.
- */
+/** Copy only runtime sources into the project-local self-modifying fork. */
+import { existsSync, readdirSync, symlinkSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 
-import { existsSync, readdirSync, symlinkSync } from "fs";
-import { join, resolve } from "path";
-import { mkdir } from "fs/promises";
-
-const EXCLUDE_DIRS = new Set(["node_modules", ".git", "test", "benchmarks", ".gloop", "bun.lock"]);
-const EXCLUDE_PATTERNS = [/\.test\.tsx?$/];
+const excludeDirs = new Set(["node_modules", "dist", "build", "out", "coverage", "test", "tests", "benchmarks"]);
 
 function shouldExclude(name: string, isDir: boolean): boolean {
-  if (isDir) return EXCLUDE_DIRS.has(name);
-  return EXCLUDE_PATTERNS.some(p => p.test(name));
+  if (name.startsWith(".")) return true;
+  if (isDir) return excludeDirs.has(name);
+  return /\.(test|spec)\.tsx?$/.test(name) || !/\.(tsx?|html|css|png)$/.test(name);
 }
 
 export async function copyDirFiltered(src: string, dest: string): Promise<number> {
@@ -38,21 +33,41 @@ export async function copyDirFiltered(src: string, dest: string): Promise<number
   return count;
 }
 
-export async function ensureSelfCopy() {
-  const srcDir = join(process.cwd(), ".gloop", "src");
+export async function ensureSelfCopy(project = process.cwd()) {
+  const srcDir = join(project, ".gloop", "src");
   if (existsSync(srcDir)) return;
-
-  const sourceDir = resolve(import.meta.dirname, "..");
+  const source = resolve(import.meta.dirname, "..");
   console.log("Copying gloop source into .gloop/src/ for self-modification...");
-  const copied = await copyDirFiltered(sourceDir, srcDir);
+  await mkdir(join(project, ".gloop"), { recursive: true });
+  const stage = await mkdtemp(srcDir + "-");
+  let copied = 0;
+  try {
+    for (const dir of ["bin", "components", "src", "types", "packages/gloop-loop/src"]) {
+      copied += await copyDirFiltered(join(source, dir), join(stage, dir));
+    }
+    for (const file of ["package.json", "tsconfig.json", "packages/gloop-loop/package.json"]) {
+      await Bun.write(join(stage, file), Bun.file(join(source, file)));
+      copied++;
+    }
 
-  // Symlink node_modules so the fork shares the same React/Ink instances
-  const sourceModules = resolve(sourceDir, "node_modules");
-  const destModules = join(srcDir, "node_modules");
-  if (existsSync(sourceModules) && !existsSync(destModules)) {
-    symlinkSync(sourceModules, destModules, "dir");
+    // Share installed dependencies but resolve the workspace package to
+    // this fork. Relative links still work after publishing the staged tree.
+    const dest = join(stage, "node_modules");
+    await mkdir(join(dest, "@hypen-space"), { recursive: true });
+    symlinkSync("../../packages/gloop-loop", join(dest, "@hypen-space/gloop-loop"), "dir");
+    const manifest = await Bun.file(join(source, "package.json")).json();
+    for (const name of Object.keys(manifest.dependencies)) {
+      if (name === "@hypen-space/gloop-loop") continue;
+      await mkdir(dirname(join(dest, name)), { recursive: true });
+      symlinkSync(join(source, "node_modules", name), join(dest, name), "dir");
+    }
+    const deps = "packages/gloop-loop/node_modules";
+    if (existsSync(join(source, deps))) symlinkSync(join(source, deps), join(stage, deps), "dir");
+    await rename(stage, srcDir);
+  } catch (error) {
+    await rm(stage, { recursive: true, force: true });
+    throw error;
   }
-
   console.log(`Copied ${copied} files to .gloop/src/`);
   console.log("Use Reboot to reload changes.");
 }

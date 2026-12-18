@@ -7,4 +7,4 @@ export type {
 
 export { ToolRegistry } from "./registry.ts";
 export { registerBuiltins } from "./builtins.ts";
-export { requiresConfirmation, promptConfirmation } from "./validator.ts";
+export { requiresConfirmation } from "@hypen-space/gloop-loop";

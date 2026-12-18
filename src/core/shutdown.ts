@@ -11,13 +11,14 @@
  * child, and a terminal delivers them to the whole process group too.
  */
 
-import { killTrackedChildren } from "./children.ts";
+import { killTrackedChildren, stopTrackedChildren } from "./children.ts";
 
-export type ShutdownReason = "SIGINT" | "SIGTERM" | "SIGHUP" | "quit";
+export type ShutdownReason = "SIGINT" | "SIGTERM" | "SIGHUP" | "quit" | "fatal";
 
 /** 128 + signal number; a user quit (Ctrl+C in the TUI) is a normal exit. */
 export const EXIT_CODES: Record<ShutdownReason, number> = {
   quit: 0,
+  fatal: 1,
   SIGHUP: 129,
   SIGINT: 130,
   SIGTERM: 143,
@@ -87,7 +88,7 @@ export function createShutdown(deps: ShutdownDeps): Shutdown {
     } finally {
       clearTimeout(timer);
     }
-    const killed = (deps.killChildren ?? killTrackedChildren)();
+    const killed = await (deps.killChildren ?? stopTrackedChildren)();
     if (killed > 0) deps.log?.(`killed ${killed} child process(es)`);
     try {
       await deps.afterStop?.(reason, code);

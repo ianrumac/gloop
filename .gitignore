@@ -38,7 +38,9 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .gloop/src/
 # gloop session event logs + reboot pointer (generated per run)
 .gloop/sessions/
-.gloop/reboot_session.json
+.gloop/reboot_*.json
+.gloop/memory.md
+/memory.md
 # context-window lookups (src/core/context-window.ts)
 .gloop/models-cache.json
 pack-out/

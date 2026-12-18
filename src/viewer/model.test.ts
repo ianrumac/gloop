@@ -91,7 +91,7 @@ describe("viewer model", () => {
       { type: "busy" }, { type: "idle" }, { type: "queue_changed", pending: 1 },
       { type: "user_message", content: "u" }, { type: "assistant_message", content: "", toolCalls: [{ id: "c", type: "function", function: { name: "T", arguments: "{}" } }] },
       { type: "tool_message", toolCallId: "c", content: "o" }, { type: "history_replaced", history: [], reason: "r" }, { type: "history_cleared" },
-      { type: "system_set", system: "s" }, { type: "system_refreshed" }, { type: "tools_changed", names: ["A"] },
+      { type: "system_set", system: "s" }, { type: "system_refreshed" }, { type: "tools_changed", names: ["A"] }, { type: "tool_registered", name: "B" },
       { type: "llm_request", model: "m", input: null, historyLength: 0, toolCount: 0 }, { type: "stream_chunk", text: "t" }, { type: "stream_done" },
       { type: "llm_response", text: "", toolCalls: [], finishReason: null }, { type: "llm_error", error: err, attempt: 1 },
       { type: "tool_start", id: "t", name: "T", preview: "p" }, { type: "tool_done", id: "t", name: "T", ok: false, output: "x" },
@@ -117,4 +117,20 @@ describe("viewer model", () => {
     expect(clip("abcdefgh", 5)).toBe("abcd…");
     expect(esc('<a href="x">&</a>')).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
   });
+});
+
+test("retry selection uses structured ids and only the selected attempt", () => {
+  const agent = "a:b";
+  const turn = "c:d#1";
+  const message = msg(turn);
+  const events = build([
+    [agent, null, { type: "message_queued", message }],
+    [agent, turn, { type: "turn_start", message }],
+    [agent, null, { type: "restored", fromSeq: 2, turns: 0, requeued: 1, history: [] }],
+    [agent, null, { type: "message_queued", message }],
+    [agent, turn, { type: "turn_start", message }],
+    [agent, turn, { type: "turn_end", status: "ok" }],
+  ]);
+  const retry = projectGraph(events).nodes.at(-1)!;
+  expect(turnEvents(events, retry.key, retry)).toEqual(events.slice(3));
 });

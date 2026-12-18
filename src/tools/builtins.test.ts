@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { unlink } from "fs/promises";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { ToolRegistry } from "./registry.ts";
@@ -23,6 +23,7 @@ function setupRegistry() {
 test("Bash executes shell commands", async () => {
   const bash = setup();
   const output = await bash.execute({ command: 'echo "hello world"' });
+  if (typeof output !== "string") throw new Error("Unexpected Bash suspension");
   expect(output.trim()).toBe("hello world");
 });
 
@@ -43,6 +44,7 @@ test("Bash completes commands within timeoutMs", async () => {
     command: "echo ok",
     timeoutMs: "1000",
   });
+  if (typeof output !== "string") throw new Error("Unexpected Bash suspension");
   expect(output.trim()).toBe("ok");
 });
 
@@ -146,4 +148,29 @@ describe("job support in the CLI tools", () => {
     await expect(tool.execute({ log: join(dir, "missing.jsonl") })).rejects.toThrow("No session log");
     rmSync(dir, { recursive: true, force: true });
   });
+});
+
+test("failed Reload keeps the published catalog and previous working tools", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gloop-reload-"));
+  const previous = process.cwd();
+  try {
+    process.chdir(root);
+    const dir = join(root, ".gloop", "tools");
+    mkdirSync(dir, { recursive: true });
+    const catalogs: string[][] = [];
+    const registry = new ToolRegistry([], () => catalogs.push(registry.names()));
+    registerBuiltins(registry);
+    const reload = registry.get("Reload")!;
+    writeFileSync(join(dir, "test.ts"), 'export default { name: "Custom", arguments: [], execute: async () => "ok" };');
+    await reload.execute({});
+    expect(catalogs.at(-1)).toContain("Custom");
+    const count = catalogs.length;
+    writeFileSync(join(dir, "bad.ts"), "export default {};");
+    expect(await reload.execute({})).toContain("Previous tools retained");
+    expect(catalogs).toHaveLength(count);
+    expect(await registry.get("Custom")?.execute({})).toBe("ok");
+  } finally {
+    process.chdir(previous);
+    rmSync(root, { recursive: true, force: true });
+  }
 });

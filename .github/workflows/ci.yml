@@ -40,7 +40,7 @@ jobs:
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: bun test test/integration.test.ts
+        run: GLOOP_LIVE_TEST=1 bun test test/integration.test.ts
         timeout-minutes: 5
 
   cli:

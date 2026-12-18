@@ -29,6 +29,7 @@ export class OpenRouterProvider implements AIProvider {
   private httpReferer?: string;
   private xTitle?: string;
   private streamUsage: boolean;
+  private allowMissingFinishReason: boolean;
 
   constructor(config: AIProviderConfig) {
     this.client = new OpenRouter({
@@ -42,6 +43,7 @@ export class OpenRouterProvider implements AIProvider {
     this.httpReferer = config.httpReferer;
     this.xTitle = config.xTitle;
     this.streamUsage = config.streamUsage ?? true;
+    this.allowMissingFinishReason = config.allowMissingFinishReason ?? false;
   }
 
   async complete(config: AIRequestConfig): Promise<AIResponse> {
@@ -148,6 +150,7 @@ export class OpenRouterProvider implements AIProvider {
 
     // Settle the side promises exactly once — on completion, error or
     // cancel — so nothing awaiting them can hang.
+    const allowMissingFinishReason = this.allowMissingFinishReason;
     let finalized = false;
     function finalize() {
       if (finalized) return;
@@ -164,10 +167,8 @@ export class OpenRouterProvider implements AIProvider {
         }
       }
       resolveToolCalls(calls);
-      // Synthesize tool_calls if the provider didn't explicitly send a finish
-      // reason but we accumulated tool deltas — keeps semantics aligned with
-      // the non-streaming path's fallback.
-      const finish = lastFinishReason ?? (calls.length > 0 ? "tool_calls" : null);
+      // Only a legacy endpoint can imply success from tool deltas alone.
+      const finish = lastFinishReason ?? (allowMissingFinishReason && calls.length > 0 ? "tool_calls" : null);
       resolveFinishReason(finish);
       resolveUsage(lastUsage);
       resolveReasoning(toReasoning(reasoningText, reasoningDetails));
@@ -180,6 +181,10 @@ export class OpenRouterProvider implements AIProvider {
           const iter = await getIterator();
           const result = await iter.next();
           if (result.done) {
+            if (!finalized && lastFinishReason === null && !allowMissingFinishReason) {
+              toolCallAcc.clear();
+              throw new Error("Incomplete model response (stream ended without a finish reason)");
+            }
             finalize();
             return { value: undefined as any, done: true };
           }

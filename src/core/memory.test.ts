@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { join } from "path";
-import { compactMemoryEntry, appendMemory, readMemory, removeMemory, extractToolDefsFromMemory } from "./memory.ts";
+import { compactMemoryEntry, appendMemory, readMemory, removeMemory } from "./memory.ts";
 
 // ---------------------------------------------------------------------------
 // compactMemoryEntry (pure — no I/O)
@@ -127,48 +127,5 @@ describe("memory file operations", () => {
   test("removeMemory does nothing when memory is empty", async () => {
     await removeMemory("anything");
     expect(await readMemory()).toBe("");
-  });
-
-  test("extractToolDefsFromMemory returns empty when no defs", async () => {
-    await appendMemory("just some notes");
-    const defs = await extractToolDefsFromMemory();
-    expect(defs).toEqual([]);
-  });
-
-  test("extractToolDefsFromMemory parses tool definition", async () => {
-    await appendMemory(
-      `<tool name="MyTool" description="Does stuff" arguments={"input": "the input"}>`
-    );
-    const defs = await extractToolDefsFromMemory();
-    expect(defs).toHaveLength(1);
-    expect(defs[0]!.name).toBe("MyTool");
-    expect(defs[0]!.description).toBe("Does stuff");
-    expect(defs[0]!.arguments).toEqual([{ name: "input", description: "the input" }]);
-  });
-
-  test("extractToolDefsFromMemory handles single quotes in args", async () => {
-    await appendMemory(
-      `<tool name="Quoted" description="test" arguments={'key': 'value'}>`
-    );
-    const defs = await extractToolDefsFromMemory();
-    expect(defs).toHaveLength(1);
-    expect(defs[0]!.arguments[0]!.name).toBe("key");
-  });
-
-  test("extractToolDefsFromMemory handles path attribute", async () => {
-    await appendMemory(
-      `<tool name="WithPath" description="desc" arguments={"arg": "desc"} path="/custom/path.ts">`
-    );
-    const defs = await extractToolDefsFromMemory();
-    expect(defs).toHaveLength(1);
-    expect(defs[0]!.path).toBe("/custom/path.ts");
-  });
-
-  test("extractToolDefsFromMemory skips malformed JSON", async () => {
-    await appendMemory(
-      `<tool name="Bad" description="bad" arguments={not valid json}>`
-    );
-    const defs = await extractToolDefsFromMemory();
-    expect(defs).toEqual([]);
   });
 });

@@ -66,16 +66,19 @@ export const ABORT_EXIT_CODE = 130;
 
 /** Send SIGTERM to the process group, escalate to SIGKILL after 250ms.
  *  Falls back to the single process when it isn't a group leader.  Never throws. */
-export function killProcessTree(pid: number): void {
-  const send = (sig: NodeJS.Signals) => {
-    try {
-      process.kill(-pid, sig);
-    } catch {
-      try { process.kill(pid, sig); } catch { /* already gone */ }
-    }
-  };
-  send("SIGTERM");
-  setTimeout(() => send("SIGKILL"), 250).unref();
+export async function killProcessTree(pid: number): Promise<void> {
+  let target = -pid;
+  try { process.kill(target, "SIGTERM"); }
+  catch {
+    target = pid;
+    try { process.kill(target, "SIGTERM"); } catch { return; }
+  }
+  // The shell can exit before a resistant grandchild in its group.
+  for (let i = 0; i < 10; i++) {
+    await Bun.sleep(25);
+    try { process.kill(target, 0); } catch { return; }
+  }
+  try { process.kill(target, "SIGKILL"); } catch { /* gone */ }
 }
 
 /**
@@ -134,7 +137,9 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
     }
   })();
   const rotation = setInterval(() => rotateLogs(dir), 1000);
-  const untrack = trackChild(() => killProcessTree(proc.pid));
+  let termination: Promise<void> | undefined;
+  const terminate = () => termination ??= killProcessTree(proc.pid);
+  const untrack = trackChild(terminate);
   opts.onStart?.({ pid: proc.pid, stdout: outPath, stderr: errPath });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -152,6 +157,7 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
   clearInterval(rotation);
   clearTimeout(timer);
   if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+  if (outcome.kind === "abort" || outcome.kind === "timeout") await terminate();
   untrack();
 
   const base = { pid: proc.pid, backgrounded: false, timedOut: false, aborted: false };
@@ -175,8 +181,7 @@ export async function exec(opts: ShellOptions): Promise<ShellResult> {
   if (outcome.kind === "exit") {
     exitCode = outcome.code;
   } else {
-    killProcessTree(proc.pid);
-    // SIGKILL follows 250ms after SIGTERM; don't wait forever on a zombie.
+    // Allow time to reap the shell after process-group escalation.
     await Promise.race([proc.exited, Bun.sleep(1000)]);
     exitCode = outcome.kind === "timeout" ? TIMEOUT_EXIT_CODE : ABORT_EXIT_CODE;
   }

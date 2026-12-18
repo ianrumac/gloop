@@ -384,11 +384,13 @@ export function flagsToArgv(flags: SettingFlags): string[] {
 export function providerEnvOptions(env: Record<string, string | undefined> = process.env): {
   baseUrl?: string;
   streamUsage?: boolean;
+  allowMissingFinishReason?: boolean;
 } {
   const usage = env.GLOOP_STREAM_USAGE?.trim().toLowerCase();
   return {
     // OPENROUTER_BASE_URL points gloop at any OpenAI-compatible endpoint.
     ...(env.OPENROUTER_BASE_URL && { baseUrl: env.OPENROUTER_BASE_URL }),
+    ...(env.GLOOP_ALLOW_MISSING_FINISH_REASON === "1" && { allowMissingFinishReason: true }),
     ...(usage !== undefined && ["0", "false", "off", "no"].includes(usage) && { streamUsage: false }),
   };
 }

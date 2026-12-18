@@ -1,3 +1,4 @@
+import type { Suspension } from "../suspend.js";
 import type { JobChannel } from "../jobs.js";
 import type { ArgumentType, JsonSchema } from "./schema.js";
 
@@ -29,6 +30,8 @@ export interface ToolContext {
    * work when it fires; the interpreter stops waiting either way.
    */
   signal?: AbortSignal;
+  /** Require the model to review this result before accepting a batched CompleteTask. */
+  deferCompletion?: () => void;
   /**
    * Attach a structured value to this call's result.  In code mode the
    * calling code receives it instead of the returned text (declare its
@@ -57,7 +60,7 @@ export interface ToolDefinition {
   name: string;
   description: string;
   arguments: ToolArgument[];
-  execute: (args: Record<string, string>, ctx?: ToolContext) => Promise<string>;
+  execute: (args: Record<string, string>, ctx?: ToolContext) => Promise<string | Suspension> | Suspension;
   /** If provided, called before execution. Return a string to require confirmation (shown to user), or null to allow. */
   askPermission?: (args: Record<string, string>) => string | null;
   /**
@@ -117,6 +120,7 @@ export interface ToolResult {
   name: string;
   output: string;
   success: boolean;
+  deferCompletion?: boolean;
   /** Tool call id this result answers (copied from `ToolCall.id`). */
   id?: string;
   /** Structured value the tool attached (`ToolContext.setData`) — what code-mode code receives. */

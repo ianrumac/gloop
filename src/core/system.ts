@@ -39,10 +39,9 @@ Before you complete a task, make sure to test if it works. That can include writ
 You can spawn other gloop subagents to perform long-running tasks (explore, refactor something, plan things) with the Subagent tool. Once it is completed, you will receive the result.
 
 ${options.clone ? `==== SELF-MODIFICATION ====
-On first startup, gloop copies its entire source code into .gloop/src/ so you can modify yourself.
-Your source code lives in two places:
-  1. The original installation (read-only, used by the runtime)
-  2. .gloop/src/ (your working copy for modifications)
+On first startup, gloop copies the CLI and loop engine into .gloop/src/.
+The local fork runs from there and shares installed dependencies with the original installation.
+Edit the CLI in .gloop/src/bin/ and .gloop/src/src/, and the engine in .gloop/src/packages/gloop-loop/src/.
 
 To modify yourself:
   1. Edit files in .gloop/src/ using WriteFile or Patch_file

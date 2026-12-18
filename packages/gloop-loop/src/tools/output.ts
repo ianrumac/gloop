@@ -30,3 +30,25 @@ export function truncateOutput(text: string, max: number): string {
 
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
+/** A loader and its declarations share one budget, including the separator.
+ * Reserve space for both the actual response and the method list. */
+export function toolOutput(text: string, cap: number, loaded?: string): string {
+  if (!loaded) return truncateOutput(text, cap);
+  const label = "\n\nLoaded SDK methods:\n";
+  if (!(cap > 0) || !Number.isFinite(cap) || text.length + label.length + loaded.length <= cap) {
+    return text + label + loaded;
+  }
+  const available = Math.floor(cap) - label.length;
+  if (available < 2) return prefix(text, Math.floor(cap));
+  const resultBudget = Math.max(Math.ceil(available / 2), available - loaded.length);
+  const result = prefix(text, resultBudget);
+  return result + label + prefix(loaded, available - result.length);
+}
+
+function prefix(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  const end = limit > 1 && isHigh(text.charCodeAt(limit - 2)) ? limit - 2 : limit - 1;
+  return text.slice(0, end) + "…";
+}

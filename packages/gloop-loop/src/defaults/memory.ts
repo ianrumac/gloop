@@ -26,8 +26,9 @@
  * back-compat with existing callers.
  */
 
+import { tryFileLock } from "./file-lock.js";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile, mkdir, rename, unlink, rmdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, unlink } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 
 // ============================================================================
@@ -90,7 +91,7 @@ async function readFileSafe(cfg: ResolvedConfig): Promise<string> {
   }
 }
 
-function compactEntry(content: string, maxLen: number): string {
+export function compactMemoryEntry(content: string, maxLen = DEFAULTS.maxEntryLength): string {
   const trimmed = content.trim();
   if (!trimmed) return "";
   if (trimmed.length <= maxLen) return trimmed;
@@ -110,14 +111,13 @@ async function locked(key: string, op: () => Promise<void>): Promise<void> {
   const lock = key + ".lock";
   const deadline = Date.now() + 10_000;
   for (;;) {
-    try { await mkdir(lock); break; }
-    catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (Date.now() >= deadline) throw new Error(`Timed out acquiring memory lock ${lock}`);
-      await new Promise(resolve => setTimeout(resolve, 10 + Math.random() * 30));
+    const release = tryFileLock(lock);
+    if (release) {
+      try { return await op(); } finally { release(); }
     }
+    if (Date.now() >= deadline) throw new Error(`Timed out acquiring memory lock ${lock}`);
+    await new Promise(resolve => setTimeout(resolve, 10 + Math.random() * 30));
   }
-  try { await op(); } finally { await rmdir(lock); }
 }
 
 async function replaceMemory(path: string, content: string): Promise<void> {
@@ -148,7 +148,7 @@ function remove(content: string, cfg: ResolvedConfig): Promise<void> {
 }
 
 async function appendNow(content: string, cfg: ResolvedConfig): Promise<void> {
-  const normalized = compactEntry(content, cfg.maxEntryLength);
+  const normalized = compactMemoryEntry(content, cfg.maxEntryLength);
   if (!normalized) return;
   await ensureDir(cfg);
   const existing = await readFileSafe(cfg);

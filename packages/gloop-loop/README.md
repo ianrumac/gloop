@@ -179,11 +179,12 @@ All chainable, all take effect on the next turn:
 
 ```ts
 agent.addTool(newTool);          // add one
+agent.addTools(newTools);        // merge a batch atomically
 agent.removeTool("OldTool");     // remove one
 agent.setTools([...newTools]);   // replace everything atomically
 ```
 
-The loop re-reads the registry before each LLM call, so changes land immediately on the next turn.
+Native mode reads the registry on each model request. In code mode the initial tool description stays fixed. Use `addTools` in a search tool to publish all matches in one update. If a method is replaced or removed while a call waits in the queue, that call fails. Look up the method again to use the current definition.
 
 ### File-backed memory (opt-in)
 
@@ -579,6 +580,8 @@ const deployTool: ToolDefinition = {
 };
 ```
 
+**SDK paths must be unique.** Code mode checks paths at startup and on each registry update. Each exposed tool also reserves its `tools.<Name>` alias, so `read-file` and `read_file` both claim `tools.read_file`. A conflict reports the path and both tool names and leaves the previous registry unchanged. Re-registering the same tool name replaces its definition. Native and excluded tools reserve no SDK paths. Standalone `buildSdk()` checks the same paths.
+
 The model reads this (`agent.sdk().declarations`, also what `/tools` prints in code mode):
 
 ```ts
@@ -603,13 +606,63 @@ declare const deploy: {
 - **Forgiving of how models write code.** A final expression is returned without `return` (so is an un-returned `(async () => { … })()` wrapper); leading `import … from` statements become dynamic imports and `require` exists on Node / Bun; `globalThis.fs` / `global.fs` resolve to the SDK; a syntax error names the line; calling `CompleteTask` inside code fails with a pointer to call it as a tool.
 - **The tool boundary still applies.** Every method call goes through the interpreter like a native call: `askPermission` / confirm, interceptors, `classifySpawn`, retries, and `tool_start` / `tool_done` events (nested inside `RunCode`'s). Confirm / ask prompts from overlapping calls are asked one at a time. A fatal error (`isFatal`) or an interrupt unwinds the turn even if the code catches it.
 - **Output cap.** Results handed to code are not capped — only what the run returns is (`maxToolOutputChars`).
-- `CompleteTask` stays a native function call. The SDK is rebuilt on every model call, so `addTool` / `setTools` show up immediately. A tool registered while code is running (a reload) is callable later in the same run as `tools.<Name>` — every tool is reachable there by its registered name, whatever its `sdk` path.
+- `CompleteTask` stays a native function call. The first model request fixes the provider's tools array for the session, including the initial SDK description. The event log preserves it across resume. When a tool such as `tool_search` registers methods, its result includes the new declarations. If the same snippet pauses, the declarations travel with the pending call and appear alongside the answer. Both share the output budget. Long descriptions may be reduced to signatures. Dispatch always uses the live registry. A new namespace becomes available in the next snippet. Within the loading snippet use `tools.<Name>`.
 
-Options (`codeMode: { … }`): `toolName` (default `"RunCode"`), `nativeTools` (default `["CompleteTask"]`), `exclude` (default `["InvokeSkill"]`), `globals` (extra objects in scope) and `guide` (text appended to the tool description — describe your `globals` there).
+Use `toolName` to rename `RunCode`, `nativeTools` to keep selected tools outside code mode, `exclude` to hide tools from the SDK and `guide` to add instructions. The default Node/Bun executor runs **in process** and can access the host, including any extra `globals`. Only use it with trusted code. Bun can strip types locally. On Node write JavaScript. An in-process timeout cannot interrupt a synchronous infinite loop.
 
-The code runs **in-process**, as the body of an async function (TypeScript is stripped on Bun; elsewhere write JavaScript). It is not a sandbox: it can do what your process can, and a synchronous infinite loop cannot be interrupted. Use it with tools you would hand the model anyway.
+Standalone exports include `buildSdk(tools, skills)` and, on Node/Bun, `runCode(code, globals)`.
 
-The pieces are exported for hosts that want them without the loop: `buildSdk(tools, skills)` → `{ declarations, bind(invoke) }`, and `runCode(code, globals)`.
+### Workers and custom executors
+
+Import from `@hypen-space/gloop-loop/core` for the portable actor. Supply the tools explicitly and provide an executor when enabling code mode. The [Worker example](examples/worker/index.ts) uses a [Cloudflare Worker Loader binding](https://developers.cloudflare.com/dynamic-workers/api-reference/) named `LOADER`.
+
+```ts
+import { AgentLoop, createDynamicWorkerExecutor, Suspend } from "@hypen-space/gloop-loop/core";
+
+const options = {
+  provider, model, store,
+  tools: [{
+    name: "Publish", sdk: "drafts.publish", description: "Request publication",
+    arguments: [{ name: "id", description: "Draft ID" }],
+    execute: ({ id }: Record<string, string>) => Suspend({ kind: "approval", id }),
+  }],
+  codeMode: {
+    executor: createDynamicWorkerExecutor(env.LOADER),
+    maxCalls: 20, timeoutMs: 10_000, concurrency: 4,
+  },
+};
+const agent = new AgentLoop(options);
+```
+
+The adapter loads a fresh Dynamic Worker for each snippet with outbound networking disabled and no application bindings. Each `drafts.*` call goes over RPC to the host's registered tool. The model writes plain JavaScript with an explicit `return`. The TypeScript declarations describe the available calls. Local features such as persistent `state`, imports, skill objects, extra globals and background jobs are unavailable.
+
+To use another runtime, implement `executor(code, sdk) => Promise<RunCodeResult>`. Return `{ ok, output }` with the console output and final value formatted as text. Use `sdk.methods` to discover the initial method paths. Forward calls to `await sdk.invoke("drafts.publish", ["A"])` or pass named arguments such as `{ id: "A" }`. Check `result.ok` before reading `result.value`, or enable `throwOnFailure` for bare values. Keep the registry and credentials on the host.
+
+Custom executors default to 100 SDK calls and 30 seconds per run. Local execution defaults to unlimited calls and no deadline. `maxCalls: 0` blocks all SDK calls. `timeoutMs: 0` disables the deadline. The deadline includes tool execution. Use `sdk.timeoutMs` and listen to `sdk.signal` to terminate remote work on interruption, timeout, suspension or completion. The host rejects subsequent calls. Already started effects may still complete, so tools should honor cancellation.
+
+To run the example from the package directory with Wrangler installed, run `bun run build`, then `cd examples/worker` and `wrangler dev --local`. Request the displayed URL. The example uses a scripted provider and an in-memory log to demonstrate a read, a pause and a declined publication on a new actor.
+
+### Pausing for a person
+
+Return or throw `Suspend(payload)` from a foreground tool, `confirm` or `ask`. Use the same path for approvals, `ask_user_question`, forms, publish requests and API-key cards. Store only JSON-safe display data and opaque references. Tool arguments, payloads and answers can persist in the log. Keep keys in a separate secret store.
+
+```ts
+await agent.sendSync("Publish draft A");
+const card = agent.pendingCall;
+await agent.stop();
+if (card) await showCard(card.callId, card.payload);
+
+// In a later request, reconstruct options with the same durable EventStore,
+// agent ID and tool implementations, including tools loaded by search.
+const next = await AgentLoop.resume(options);
+await next.resolvePending(callId, "declined, nothing changed");
+const nextCard = next.pendingCall;
+await next.stop();
+```
+
+Each new card has its own `callId`. Use that value when answering the card. The separate `toolCallId` belongs to the provider and can repeat. The waiting turn ends with `turn_end.status === "waiting"` and a persisted `pending` call. `sendSync` resolves after the log flushes. Queued work waits behind the card. Another `sendSync` while waiting rejects. Use one writer per session and validate the user's authority and the current `pendingCall.callId` before acting. For an approval, perform the authorized action once, using the session and call ID for idempotency, then pass its actual response to `resolvePending`. A decline can return a short explanation. The actor rejects stale IDs, logs the text or JSON answer before the next model request and continues the same turn until it completes or waits again.
+
+A suspension ends the entire snippet. The answer becomes the outer `RunCode` result. The actor never reruns the paused tool or resumes JavaScript after the suspended call. The first suspension wins. Keep dependent actions sequential and avoid starting unrelated writes in parallel with a card.
 
 ### Background jobs
 
@@ -775,6 +828,7 @@ A complete browser example lives in `examples/browser.html`.
 | `.onEvent(listener)` | `this` | ✓ | — |
 | `.offEvent(listener)` | `this` | ✓ | — |
 | `.addTool(tool)` | `this` | ✓ | — |
+| `.addTools(tools)` | `this` | ✓ | — |
 | `.removeTool(name)` | `this` | ✓ | — |
 | `.setTools(tools)` | `this` | ✓ | — |
 | `.setSystem(prompt)` | `this` | ✓ | — |
@@ -817,7 +871,8 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 | `history_replaced` | `{ history, reason }` | History replaced (context prune, `setHistory`) |
 | `history_cleared` | — | `clear()` |
 | `system_set` | `{ system }` | System prompt changed |
-| `tools_changed` | `{ names }` | Tool set changed |
+| `tools_changed` | `{ names }` | Complete catalog snapshot |
+| `tool_registered` | `{ name }` | One new tool appended to the catalog |
 | `llm_request` | `{ model, input, historyLength, toolCount }` | About to call the model |
 | `llm_response` | `{ text, toolCalls, finishReason, usage? }` | Model responded |
 | `llm_error` | `{ error, attempt }` | Model call failed |
@@ -895,8 +950,8 @@ Discriminated union on `.type`. Every delivered event also carries the envelope 
 ## Runtime compatibility
 
 - **Bun** and **Node.js ≥ 18**
-- Core loop and AI layer are portable (no Node APIs)
-- Primitive tools use `node:fs` + `node:child_process` — override `io` for other runtimes
+- For Workers use [the portable core](#workers-and-custom-executors) and supply application tools and storage.
+- The main entry point includes local execution, filesystem and shell tools, file memory and JSONL storage.
 
 ## License
 

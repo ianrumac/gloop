@@ -2,6 +2,20 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0]
+
+### Added
+- The session viewer shows waiting turns and pending tool calls.
+- Root scripts run TypeScript, lint and CLI checks. The live integration test requires explicit opt-in.
+
+### Fixed
+- Failed tool installations restore the previous file. A conflicting SDK path leaves the active catalog intact.
+- Task mode, shell shutdown and session recovery handle interrupted and incomplete work more reliably.
+- The launcher, documentation and system prompt agree on the default model and available restart tools.
+
+### Changed
+- Uses gloop-loop 0.9.0. Code mode keeps the provider tool list stable when tools load during a session.
+
 ## [0.7.0]
 
 ### Fixed

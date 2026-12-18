@@ -25,7 +25,7 @@ describe("createShutdown", () => {
   });
 
   test("conventional exit codes", () => {
-    expect(EXIT_CODES).toEqual({ quit: 0, SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
+    expect(EXIT_CODES).toEqual({ quit: 0, fatal: 1, SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
   });
 
   test("a second request while stopping exits immediately", async () => {

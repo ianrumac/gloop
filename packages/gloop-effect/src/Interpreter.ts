@@ -294,7 +294,7 @@ const evalThink: (
     world.pendingToolCalls = { text: fullText, calls: jsonCalls, metadata: reasoningFields(response.reasoning) }
   }
   const nextForm = yield* Effect.try({
-    try: () => toolCallsToForm([...toolCalls]),
+    try: () => toolCallsToForm([...toolCalls], undefined, Option.isSome(lookup("CompleteTask"))),
     catch: cause => new AIProviderError({ message: String(cause), op: "stream", cause }),
   })
   if (nextForm.tag === "done") {
@@ -328,11 +328,11 @@ const evalInvoke: (
 ) {
   yield* Effect.annotateCurrentSpan("toolCount", calls.length)
   const hooks = yield* AgentHooksTag
-  const hasReload = calls.some((c) => c.name === "Reload")
+  const hasReload = calls.some((c) => c.name === "Reload" && !c.parseError) && (yield* world.registry.has("Reload"))
 
   const results: ToolResult[] = []
   yield* Effect.forEach(calls, (call) => Effect.gen(function* () {
-    const task = call.parseError === undefined ? config?.classifySpawn?.(call) : null
+    const task = call.parseError === undefined && (yield* world.registry.has(call.name)) ? config?.classifySpawn?.(call) : null
     let result: ToolResult
     if (task != null) {
       yield* hooks.toolStart(call.name, `spawn: ${task.slice(0, 50)}`)
@@ -410,6 +410,7 @@ const recordNativeToolMessages = (
     }
 
     const byId = new Map(results.filter((r) => r.id).map((r) => [r.id!, r]))
+    const deferred = results.some(r => !r.success || r.deferCompletion)
     for (const call of pending.calls) {
       const r = byId.get(call.id)
       h.push({
@@ -417,7 +418,8 @@ const recordNativeToolMessages = (
         toolCallId: call.id,
         content: r
           ? (r.success ? r.output : `Error: ${r.output}`)
-          : interrupted ? "Interrupted before this tool call completed." : "(handled by the host — no tool output)",
+          : interrupted ? "Interrupted before this tool call completed."
+          : deferred ? "Completion deferred because a tool failed or requires review." : "(handled by the host — no tool output)",
       })
     }
     yield* world.convo.setHistory(h)
@@ -454,7 +456,21 @@ const dispatchCall: (
     return { name: call.name, output, success: false }
   }
 
-  // Special forms handled inline — they don't live in the registry.
+  // Registry lookup
+  const maybeTool = yield* world.registry.get(call.name)
+  if (Option.isNone(maybeTool)) {
+    yield* hooks.toolStart(call.name, "(unknown tool)")
+    yield* hooks.toolDone(call.name, false, `Unknown tool: ${call.name}`)
+    yield* Effect.annotateCurrentSpan("success", false)
+    return {
+      name: call.name,
+      output: `Unknown tool: ${call.name}`,
+      success: false,
+    }
+  }
+  const tool = maybeTool.value
+
+  // Only dispatch enabled built-ins.
   const builtin = Match.value(call.name).pipe(
     Match.when("AskUser", () =>
       dispatchBuiltin(call, hooks, {
@@ -527,20 +543,6 @@ const dispatchCall: (
     return result
   }
 
-  // Registry lookup
-  const maybeTool = yield* world.registry.get(call.name)
-  if (Option.isNone(maybeTool)) {
-    yield* hooks.toolStart(call.name, "(unknown tool)")
-    yield* hooks.toolDone(call.name, false, `Unknown tool: ${call.name}`)
-    yield* Effect.annotateCurrentSpan("success", false)
-    return {
-      name: call.name,
-      output: `Unknown tool: ${call.name}`,
-      success: false,
-    }
-  }
-  const tool = maybeTool.value
-
   // Permission gating — heuristic first, then tool's own askPermission.
   const reason = Option.orElse(legacyBashConfirm(call), () =>
     tool.askPermission ? tool.askPermission(call.args) : Option.none(),
@@ -570,8 +572,9 @@ const dispatchCall: (
   // are *not* turn-fatal — the model can recover.
   // A defect (a throw inside the tool's Effect) is folded in too — it must
   // not escalate into an "Unknown turn error" that stops the whole agent.
+  let deferCompletion = false
   const outcome = yield* Effect.either(
-    tool.execute(call.args).pipe(
+    tool.execute(call.args, { deferCompletion: () => { deferCompletion = true } }).pipe(
       Effect.catchAllDefect((defect) =>
         Effect.fail(
           new ToolExecutionError({
@@ -587,7 +590,7 @@ const dispatchCall: (
   if (Either.isRight(outcome)) {
     yield* hooks.toolDone(call.name, true, "ok")
     yield* Effect.annotateCurrentSpan("success", true)
-    return { name: call.name, output: outcome.right, success: true }
+    return { name: call.name, output: outcome.right, success: true, ...(deferCompletion ? { deferCompletion: true } : {}) }
   }
   const msg = renderToolError(outcome.left)
   yield* hooks.toolDone(call.name, false, msg)

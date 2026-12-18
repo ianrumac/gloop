@@ -2,6 +2,18 @@
 
 All notable changes to `@hypen-space/gloop-effect` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.4.0]
+
+### Added
+- Tools receive an optional execution context and can defer completion for review.
+
+### Fixed
+- Each synchronous send waits for its own queue entry, including when message IDs repeat.
+- The interpreter checks the registry before dispatching built-ins and defers completion when a tool requests it.
+
+### Changed
+- Uses `@hypen-space/gloop-loop` 0.9.0. Durable suspension is available in the loop engine only.
+
 ## [0.3.0]
 
 ### Fixed

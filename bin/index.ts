@@ -46,7 +46,7 @@ import {
 } from "../src/core/config.ts";
 import { resolveContextWindow } from "../src/core/context-window.ts";
 import { createShutdown, installSignalHandlers } from "../src/core/shutdown.ts";
-import { killTrackedChildren } from "../src/core/children.ts";
+import { stopTrackedChildren } from "../src/core/children.ts";
 
 // Special exit code that signals "please restart me"
 const REBOOT_EXIT_CODE = 75;
@@ -191,7 +191,7 @@ const agent: AgentLoop = await AgentLoop.resume({
     return systemPrompt;
   },
 
-  installTool: (source) => installTool(source, agent.registry),
+  installTool: (source, signal) => installTool(source, agent.registry, signal),
 });
 
 // Register builtins into the actor's registry so Reload/install see the same
@@ -213,9 +213,6 @@ if (rebootSession) {
 }
 
 // What a resumed session restored — shown as the first line of the TUI.
-agent.on("fatal", event => {
-  if (!rebootIsFatal(event.error)) console.error(event.error.message);
-});
 const restored = agent.snapshot();
 const resumed = (resume.requested || rebootSession) && restored.eventCount > 0
   ? { file: relative(process.cwd(), sessionLogPath), turns: restored.turns.length }
@@ -262,6 +259,11 @@ const shutdown = createShutdown({
   stopAgent: () => agent.stop(),
   log: (m) => debugLog("SHUTDOWN", m),
 });
+agent.on("fatal", event => {
+  if (rebootIsFatal(event.error) || shutdown.inProgress) return;
+  void shutdown.request("fatal");
+  console.error(`Gloop stopped: ${event.error.message}\nSession: ${sessionLogPath}`);
+});
 installSignalHandlers(shutdown);
 void instance.waitUntilExit().then(() => {
   if (!rebooting && !shutdown.inProgress) void shutdown.request("quit");
@@ -279,6 +281,6 @@ wireRebootHandler(agent, sessionLogPath, async () => {
   rebooting = true;
   releaseTerminal();
   await agent.stop();
-  killTrackedChildren();
+  await stopTrackedChildren();
   process.exit(REBOOT_EXIT_CODE);
 });

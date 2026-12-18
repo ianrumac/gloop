@@ -136,7 +136,6 @@ function argPreview(call: JsonToolCall): string {
   return truncate(String(value).replace(/\s+/g, " ").trim(), MAX_PREVIEW_CHARS);
 }
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
 /** Split tool output into clean lines: ANSI stripped, carriage-return overwrites resolved, trimmed. */

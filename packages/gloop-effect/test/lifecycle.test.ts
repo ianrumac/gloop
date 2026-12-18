@@ -117,3 +117,18 @@ describe("Agent.awaitIdle", () => {
     expect(pendingAfterIdle).toBe(0)
   })
 })
+
+it("a plain send with a colliding ID cannot settle the next sendSync", async () => {
+  const result = await runTest(
+    Effect.gen(function* () {
+      const agent = yield* Agent.make({ model: "stub", system: "t" })
+      yield* agent.send({ id: "msg_1" as import("../src/index.js").MessageId, role: "user", content: "first" })
+      return yield* Effect.either(agent.sendSync("second"))
+    }),
+    StubProviderLayer([
+      { chunks: ["ok"], chunkDelayMillis: 20 },
+      { chunks: ["partial"], finishReason: "length" },
+    ]),
+  )
+  expect(Either.isLeft(result)).toBe(true)
+})

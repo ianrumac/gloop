@@ -1,7 +1,7 @@
 import { readdirSync } from "fs";
 import { join } from "path";
 import type { ToolDefinition } from "./types.ts";
-import type { ToolRegistry } from "./registry.ts";
+import { ToolRegistry } from "./registry.ts";
 import {
   createNodeIO,
   createInvokeSkillTool,
@@ -38,7 +38,6 @@ const BUILTIN_NAMES = new Set([
   "Subagent",
   "SessionTranscript",
 ]);
-const TOOLS_DIR = join(process.cwd(), ".gloop", "tools");
 
 /**
  * Map a shell.ts result onto the lib's `ShellResult`, which the lib's Bash
@@ -109,15 +108,17 @@ export interface BuiltinOptions extends BunIOOptions {
 
 export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions = {}): void {
   // Register all portable builtins from the lib
-  libRegisterBuiltins(registry, createBunIO(options));
+  const toolsDir = join(process.cwd(), ".gloop", "tools");
+  const builtins = new ToolRegistry();
+  libRegisterBuiltins(builtins, createBunIO(options));
 
   const invokeSkill = createInvokeSkillTool(options.skills ?? []);
-  if (invokeSkill) registry.register(invokeSkill);
+  if (invokeSkill) builtins.register(invokeSkill);
 
   // Gloop-specific: Subagent.  The loop's `classifySpawn` (taskSpawnOptions)
   // turns a call into a linked `gloop --task` child, so `execute` only runs
   // in a host that did not wire spawning.
-  registry.register({
+  builtins.register({
     name: "Subagent",
     sdk: "agents.run",
     description:
@@ -135,7 +136,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
 
   // Gloop-specific: read a session log (a subagent's, or any under
   // .gloop/sessions/) as a transcript instead of raw JSONL events.
-  registry.register({
+  builtins.register({
     name: "SessionTranscript",
     sdk: "agents.transcript",
     description:
@@ -156,7 +157,7 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
 
   // Gloop-specific: Reboot tool (only in clone mode)
   if (options.clone) {
-    registry.register({
+    builtins.register({
       name: "Reboot",
       sdk: "gloop.reboot",
       description:
@@ -171,44 +172,37 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
   }
 
   // Gloop-specific: Reload custom tools from .gloop/tools/
-  registry.register({
+  builtins.register({
     name: "Reload",
     sdk: "gloop.reload",
     description: "Reload custom tools from .gloop/tools/ directory",
     arguments: [],
     returns: "{ loaded: number; tools: string[]; errors: string[] }",
     execute: async (_args, ctx) => {
-      // Remove all non-builtin tools
-      for (const name of registry.names()) {
-        if (!BUILTIN_NAMES.has(name)) {
-          registry.unregister(name);
-        }
-      }
-
-      let loaded = 0;
-      let errors: string[] = [];
+      const custom = new Map<string, ToolDefinition>();
+      const errors: string[] = [];
 
       try {
-        const files = readdirSync(TOOLS_DIR).filter((f) => f.endsWith(".ts"));
+        const files = readdirSync(toolsDir).filter((f) => f.endsWith(".ts"));
 
         for (const file of files) {
-          const absPath = join(TOOLS_DIR, file);
+          const absPath = join(toolsDir, file);
           try {
-            const module = await import(`${absPath}?t=${Date.now()}`);
+            const module = await import(`${absPath}?t=${crypto.randomUUID()}`);
             const def: ToolDefinition | undefined = module.default;
 
-            if (!def || !def.name || !def.execute) {
-              errors.push(`${file}: missing default export with name/execute`);
+            if (!def || typeof def.name !== "string" || !def.name || !Array.isArray(def.arguments) || typeof def.execute !== "function") {
+              errors.push(`${file}: expected a default export with name, arguments and execute`);
               continue;
             }
 
-            if (BUILTIN_NAMES.has(def.name)) {
+            if (builtins.has(def.name) || BUILTIN_NAMES.has(def.name)) {
               errors.push(`${file}: can't shadow builtin "${def.name}"`);
               continue;
             }
 
-            registry.register(def);
-            loaded++;
+            if (custom.has(def.name)) throw new Error(`duplicate tool "${def.name}"`);
+            custom.set(def.name, def);
 
             if (typeof module.setToolExecutor === "function") {
               module.setToolExecutor(async (name: string, args: Record<string, string>) => {
@@ -221,11 +215,22 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
             errors.push(`${file}: ${err.message}`);
           }
         }
-      } catch {
-        // .gloop/tools/ doesn't exist yet — that's fine
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") errors.push(String(error));
       }
 
-      let result = `Reloaded. ${loaded} custom tool(s) loaded. ${registry.getAll().length} total tools available: [${registry.names().join(", ")}]`;
+      if (ctx?.signal?.aborted) throw ctx.signal.reason;
+      if (!errors.length) {
+        try {
+          registry.replace([...builtins.getAll(), ...custom.values()]);
+        } catch (error) {
+          // A path conflict is a failed reload, including on CLI startup.
+          errors.push(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (errors.length) ctx?.deferCompletion?.();
+      const loaded = errors.length ? 0 : custom.size;
+      let result = `${errors.length ? "Reload failed. Previous tools retained." : "Reloaded."} ${loaded} custom tool(s) loaded. ${registry.getAll().length} total tools available: [${registry.names().join(", ")}]`;
       if (errors.length) {
         result += `\nErrors:\n${errors.map((e) => `  - ${e}`).join("\n")}`;
       }
@@ -233,4 +238,5 @@ export function registerBuiltins(registry: ToolRegistry, options: BuiltinOptions
       return result;
     },
   });
+  registry.replace([...registry.getAll(), ...builtins.getAll()]);
 }
