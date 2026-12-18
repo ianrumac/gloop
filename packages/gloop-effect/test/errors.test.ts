@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it } from "bun:test"
-import { Effect, Either, Fiber, Layer, Stream } from "effect"
+import { Effect, Result, Fiber, Layer, Stream } from "effect"
 import {
   Agent,
   AIProvider,
@@ -41,7 +41,7 @@ describe("Agent — error paths", () => {
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub", system: "t" })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) =>
@@ -51,17 +51,17 @@ describe("Agent — error paths", () => {
             ),
           ),
         )
-        const sendResult = yield* Effect.either(agent.sendSync("hi"))
+        const sendResult = yield* Effect.result(agent.sendSync("hi"))
         yield* Fiber.await(listener)
         return { sendResult, events: collected }
       }),
       FailingLayer(err),
     )
 
-    expect(Either.isLeft(sendResult)).toBe(true)
-    if (Either.isLeft(sendResult)) {
-      expect(sendResult.left).toBeInstanceOf(AIProviderError)
-      expect((sendResult.left as AIProviderError).op).toBe("stream")
+    expect(Result.isFailure(sendResult)).toBe(true)
+    if (Result.isFailure(sendResult)) {
+      expect(sendResult.failure).toBeInstanceOf(AIProviderError)
+      expect((sendResult.failure as AIProviderError).op).toBe("stream")
     }
 
     const errEvent = events.find((e) => e._tag === "Error")
@@ -85,7 +85,7 @@ describe("Agent — error paths", () => {
           isFatal: (e) => e._tag === "AIProviderError",
         })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil(
               (e) => e._tag === "Fatal" || e._tag === "TurnEnd",
@@ -97,7 +97,7 @@ describe("Agent — error paths", () => {
             ),
           ),
         )
-        yield* Effect.either(agent.sendSync("hi"))
+        yield* Effect.result(agent.sendSync("hi"))
         yield* Fiber.await(listener)
         return collected
       }),

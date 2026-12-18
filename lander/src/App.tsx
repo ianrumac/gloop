@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { Terminal, Zap, Code2, GitBranch, Infinity, ArrowRight, CornerRightDown, Copy, Check, Wrench, Globe, GitFork, Cpu, Layers } from 'lucide-react';
 import { Button } from './components/Button';
+import { buildEffectExample } from './effectExample';
 import './index.css';
 
 const coreCode = `type Form =
@@ -158,43 +159,6 @@ await agent.stop();
 
 // later, in a new process
 const resumed = await AgentLoop.resume({ provider, model, store });
-`;
-}
-
-function buildEffectExample(model: string) {
-  return `import { Effect, Stream } from "effect";
-import {
-  Agent,
-  OpenRouterProviderLive,
-  primitiveTools,
-} from "@hypen-space/gloop-effect";
-
-const layer = OpenRouterProviderLive({
-  apiKey: process.env.OPENROUTER_API_KEY!,
-});
-
-const program = Effect.gen(function* () {
-  const agent = yield* Agent.make({
-    model: "${model}",
-    system: "You are a deploy bot.",
-    tools: primitiveTools(),
-  });
-
-  yield* Effect.fork(
-    agent.events.pipe(Stream.runForEach((e) =>
-      Effect.sync(() => {
-        if (e._tag === "StreamChunk")
-          process.stdout.write(e.text);
-      })
-    )),
-  );
-
-  yield* agent.sendSync("Deploy to staging");
-});
-
-await Effect.runPromise(
-  program.pipe(Effect.scoped, Effect.provide(layer)),
-);
 `;
 }
 

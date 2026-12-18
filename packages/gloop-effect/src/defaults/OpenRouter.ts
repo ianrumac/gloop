@@ -98,7 +98,10 @@ export const OpenRouterProviderLive = (
       name: PROVIDER_NAME,
       complete: (req: AIRequestConfig) =>
         Effect.tryPromise({
-          try: () => provider.complete(req),
+          try: (signal) => provider.complete({
+            ...req,
+            signal: req.signal ? AbortSignal.any([req.signal, signal]) : signal,
+          }),
           catch: makeError("complete", req.model),
         }).pipe(
           Effect.withSpan("OpenRouterProvider.complete", {

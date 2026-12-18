@@ -269,7 +269,9 @@ agent.start();
 
 A `sendSync` promise settles only after that turn's events have been handed to the store, and `stop()` flushes before returning. Store failures never stop the agent (`onStoreError` on `EventLog` sees them).
 
-Bring your own store — two methods:
+Pass an optional `signal` to `AgentLoop.resume` to cancel loading. The log passes it to `store.load(signal)` and ignores late results after cancellation. Subsequent turns use their own signals.
+
+A custom store implements two methods.
 
 ```ts
 const store: EventStore = {

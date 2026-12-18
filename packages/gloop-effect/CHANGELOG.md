@@ -2,6 +2,21 @@
 
 All notable changes to `@hypen-space/gloop-effect` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.5.0]
+
+### Breaking changes
+- Upgrade the host and provider layers to `effect@^4.2.1`. Effect 3 is no longer supported. See [Upgrading from Effect 3](https://github.com/ianrumac/gloop/blob/gloop-effect-v0.5.0/packages/gloop-effect/README.md#upgrading-from-effect-3) for the service, fiber, error and schema changes.
+
+### Added
+- Use scoped `makeLoop` and `resumeLoop` handles for the shared engine’s code executor, durable approvals and event log. Interrupting a resume releases its writer lease.
+- Use `conversation.sendResponse` to handle full provider replies and append tool results. The text-only `send` keeps hidden tool calls out of history.
+
+### Fixed
+- Native agents use one tool catalog per turn. Replacing a tool takes effect on the next turn.
+- Interrupting a tool aborts its external work before cleanup. Fatal errors from siblings or finalizers stop the agent even when another error is recoverable.
+- Partial streams emit `StreamDone` before an error or interruption. Tool batches retain results when a completion lacks a call ID.
+- The README and website examples now compile against the built package in CI.
+
 ## [0.4.0]
 
 ### Added

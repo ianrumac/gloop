@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test"
-import { Effect, Either, Fiber, Layer, Option, Stream } from "effect"
+import { Effect, Result, Fiber, Layer, Option, Stream } from "effect"
 import {
   Agent,
   AgentInterruptedError,
@@ -76,16 +76,16 @@ describe("audit — Agent.sendSync", () => {
     const r = await runTest(
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub", isFatal: () => true })
-        yield* Effect.either(agent.sendSync("first"))
-        return yield* within(Effect.either(agent.sendSync("second")))
+        yield* Effect.result(agent.sendSync("first"))
+        return yield* within(Effect.result(agent.sendSync("second")))
       }),
       FailingLayer,
     )
     expect(Option.isSome(r)).toBe(true)
     if (Option.isSome(r)) {
-      expect(Either.isLeft(r.value)).toBe(true)
-      if (Either.isLeft(r.value)) {
-        expect(r.value.left).toBeInstanceOf(AgentInterruptedError)
+      expect(Result.isFailure(r.value)).toBe(true)
+      if (Result.isFailure(r.value)) {
+        expect(r.value.failure).toBeInstanceOf(AgentInterruptedError)
       }
     }
   })
@@ -98,7 +98,7 @@ describe("audit — Agent.sendSync", () => {
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub" })
         yield* agent.send("busy")
-        const queued = yield* Effect.fork(Effect.either(agent.sendSync("queued")))
+        const queued = yield* Effect.forkChild(Effect.result(agent.sendSync("queued")))
         yield* Effect.sleep("20 millis")
         yield* agent.stop
         return yield* within(Fiber.join(queued))
@@ -107,9 +107,9 @@ describe("audit — Agent.sendSync", () => {
     )
     expect(Option.isSome(r)).toBe(true)
     if (Option.isSome(r)) {
-      expect(Either.isLeft(r.value)).toBe(true)
-      if (Either.isLeft(r.value)) {
-        expect(r.value.left).toBeInstanceOf(AgentInterruptedError)
+      expect(Result.isFailure(r.value)).toBe(true)
+      if (Result.isFailure(r.value)) {
+        expect(r.value.failure).toBeInstanceOf(AgentInterruptedError)
       }
     }
   })
@@ -171,13 +171,13 @@ describe("audit — tool defects", () => {
     const { result, history } = await runTest(
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub", tools: [boom] })
-        const result = yield* Effect.either(agent.sendSync("go"))
+        const result = yield* Effect.result(agent.sendSync("go"))
         const history = yield* agent.conversation.getHistory
         return { result, history }
       }),
       layer,
     )
-    expect(Either.isRight(result)).toBe(true)
+    expect(Result.isSuccess(result)).toBe(true)
     const toolMsg = history.find((m) => m.role === "tool")
     expect(toolMsg?.content).toContain("kaboom")
     expect(history.at(-1)?.content).toBe("recovered")
@@ -232,7 +232,7 @@ describe("audit — ToolStart/ToolDone pairing", () => {
           confirm: () => Effect.succeed(false),
         })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
@@ -285,7 +285,7 @@ describe("audit — the gap between dequeue and turn start", () => {
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub" })
         yield* Effect.sleep("20 millis") // loop parked on the empty inbox
-        const seen = yield* Effect.fork(
+        const seen = yield* Effect.forkChild(
           Stream.runCollect(
             agent.events.pipe(Stream.takeUntil((e) => e._tag === "TurnEnd")),
           ),
@@ -309,10 +309,10 @@ describe("audit — the gap between dequeue and turn start", () => {
         yield* Effect.sleep("20 millis")
         yield* agent.interrupt
         yield* Effect.sleep("10 millis")
-        return yield* within(Effect.either(agent.sendSync("later")), 1000)
+        return yield* within(Effect.result(agent.sendSync("later")), 1000)
       }),
     )
-    expect(Option.isSome(r) && Either.isRight(r.value)).toBe(true)
+    expect(Option.isSome(r) && Result.isSuccess(r.value)).toBe(true)
   })
 
   it("awaitIdle() right after send() waits for that message's turn", async () => {
@@ -321,7 +321,7 @@ describe("audit — the gap between dequeue and turn start", () => {
         const agent = yield* Agent.make({ model: "stub" })
         yield* Effect.sleep("20 millis")
         const ends: string[] = []
-        const sub = yield* Effect.fork(
+        const sub = yield* Effect.forkChild(
           Stream.runForEach(agent.eventsOf("TurnEnd"), (e) =>
             Effect.sync(() => ends.push(e._tag)),
           ),

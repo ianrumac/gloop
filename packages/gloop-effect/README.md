@@ -1,421 +1,201 @@
 # @hypen-space/gloop-effect
 
-Effect-TS native agent loop. Pairs with [`@hypen-space/gloop-loop`](../gloop-loop) — the Form ADT, slash-command parser, skill helpers, and builtin tool bodies are shared; the actor shell, provider interface, error model, and event bus are rebuilt on Effect primitives (`Stream`, `Fiber`, `PubSub`, `Ref`, `Queue`).
+Build an agent with Effect services, scoped fibers, typed errors and event streams. This package offers two ways to run a conversation.
 
-## Why use this over `gloop-loop`?
+| Entry point | Use it for | Contracts |
+| --- | --- | --- |
+| `Agent.make` | Native Effect tools, provider layers, interactive prompts, per-turn interruption | `Tool`, `AIProvider`, `AgentEvent` with `_tag` |
+| `makeLoop` / `resumeLoop` | Code execution, durable approvals, replay, jobs and interceptors | [gloop-loop](../gloop-loop) options, tools, providers and log events with `type` |
 
-- **Typed errors** — every failure is a `Schema.TaggedError`, so `catchTag`/`catchTags` narrows precisely.
-- **Stream events** — `agent.events: Stream<AgentEvent>` fans out via `PubSub`; subscribers get backpressure + filter/map/merge for free.
-- **Fiber interrupts** — `agent.interrupt` uses structured concurrency, not an `AbortController`.
-- **Layer-based DI** — providers, memory, and IO drop in as `Layer`s at the app root.
-- **Spans everywhere** — public methods wrap themselves in `Effect.fn(...)` / `Effect.withSpan(...)` with useful attributes. Plug in `@effect/opentelemetry` and get a full trace per turn.
-- **Schema-unified** — events, IDs, messages, tool calls are all `Schema.TaggedStruct` — JSON-codec-ready for RPC transport.
+Both handles live in an Effect scope. Closing the scope stops the actor. A native agent keeps its conversation in memory. Use the loop adapter with a persistent event store to continue in another process.
 
 ## Install
 
 ```bash
-bun add @hypen-space/gloop-effect effect
-# or: npm install / pnpm add
+bun add @hypen-space/gloop-effect effect@^4.2.1
 ```
 
-You need an `OPENROUTER_API_KEY` in the environment for the default provider.
+This version requires **Effect 4.2.1 or later in the 4.x series**. Effect is a peer dependency so the host and agent use the same runtime. Add `@hypen-space/gloop-loop` as a direct dependency if you import its providers, stores or testing utilities.
 
-## Quick start — a deploy bot with 3 tools
+### Upgrading from Effect 3
+
+Upgrade the host and its Effect layers together. `Agent.make` and `AIProvider` keep their names. The provider and interpreter services now use `Context.Service`. For callers that inspect typed failures, use `Effect.result` and `Result.isFailure` and read `.failure`. For child fibers use `Effect.forkChild`. If you serialize agent events as JSON, construct your codec with `Schema.fromJsonString(AgentEventSchema)`.
+
+## Quick start
+
+Set `OPENROUTER_API_KEY` and choose a model available to your account. The tool below is a local example.
 
 ```ts
-import { Effect, Option, Stream } from "effect"
-import { NodeRuntime } from "@effect/platform-node"
-import {
-  Agent,
-  OpenRouterProviderLive,
-  type Tool,
-} from "@hypen-space/gloop-effect"
+import { Effect } from "effect"
+import { Agent, OpenRouterProviderLive, type Tool } from "@hypen-space/gloop-effect"
 
-const listEnvs: Tool<never> = {
-  name: "ListEnvironments",
-  description: "List all deployment environments.",
-  arguments: [],
-  execute: () => Effect.succeed("staging, prod, canary"),
-}
-
-const getStatus: Tool<never> = {
+const status: Tool<never> = {
   name: "GetStatus",
-  description: "Get the current deployment status of an environment.",
+  description: "Get deployment status for an environment.",
   arguments: [{ name: "env", description: "Environment name" }],
-  execute: (args) => Effect.succeed(`${args.env}: healthy, 3 instances`),
-}
-
-const deploy: Tool<never> = {
-  name: "Deploy",
-  description: "Deploy the current build to an environment.",
-  arguments: [
-    { name: "env", description: "Target environment" },
-    { name: "version", description: "Version tag" },
-  ],
-  // Returning Some(reason) pauses the turn for ConfirmRequest.
-  askPermission: (args) =>
-    args.env === "prod"
-      ? Option.some(`Deploy ${args.version} to prod?`)
-      : Option.none(),
-  execute: (args) => Effect.succeed(`Deployed ${args.version} to ${args.env}`),
+  execute: ({ env }) => Effect.succeed(`${env} is healthy`),
 }
 
 const program = Effect.gen(function* () {
   const agent = yield* Agent.make({
-    model: "anthropic/claude-sonnet-5.5",
-    system: "You are a deploy bot. Use the tools to help the user.",
-    tools: [listEnvs, getStatus, deploy],
-    // Auto-approve every confirm. For a TUI, omit this and listen for
-    // ConfirmRequest events instead.
-    confirm: () => Effect.succeed(true),
+    model: "anthropic/claude-opus-4.6",
+    tools: [status],
+    maxIterations: 8,
   })
-
-  // Render streaming chunks to stdout.
-  yield* Effect.forkScoped(
-    agent.events.pipe(
-      Stream.runForEach((e) =>
-        e._tag === "StreamChunk"
-          ? Effect.sync(() => process.stdout.write(e.text))
-          : Effect.void,
-      ),
-    ),
-  )
-
-  yield* agent.sendSync("deploy v2.1.0 to staging and report status")
+  yield* agent.sendSync("Check staging and summarize its status.")
+  const history = yield* agent.conversation.getHistory
+  yield* Effect.log(history.at(-1)?.content, yield* agent.getUsage)
 })
 
-NodeRuntime.runMain(
-  Effect.scoped(program).pipe(
-    Effect.provide(
-      OpenRouterProviderLive({ apiKey: process.env.OPENROUTER_API_KEY! }),
-    ),
-  ),
+await Effect.runPromise(Effect.scoped(program).pipe(
+  Effect.provide(OpenRouterProviderLive({ apiKey: process.env.OPENROUTER_API_KEY! })),
+))
+```
+
+## Native agent lifecycle
+
+- `send(message)` enqueues a string or `AgentMessage` and returns a `MessageId`. `sendSync(message)` waits on that entry's own completion. Sends after shutdown fail with `AgentInterruptedError`.
+- `pending` reports the inbox size. `awaitIdle` also waits for the current turn. `interrupt` targets that turn and leaves the queue running. `stop` closes the inbox and interrupts outstanding work.
+- `addTool`, `addTools`, `removeTool` and `setTools` update the registry for the next turn. Each turn uses the same tool definitions for provider requests, permission checks and execution. `setSystem` updates the base prompt and retains skill descriptions. `setReasoning` configures subsequent requests.
+- `conversation.send` returns text and omits tool calls from history. To handle tools directly, use `conversation.sendResponse` for the full provider response and `append` for each tool reply. `getUsage` reports accumulated tokens.
+- `llmIdleTimeoutMs` defaults to 120,000 ms. Set it to zero to disable the idle timeout. Set a positive `maxIterations` to limit provider calls per turn.
+
+## Events and prompts
+
+Each run of `agent.events` or `agent.eventsOf(tag)` subscribes to future events. Start consuming before sending if you need to observe the whole turn. The default buffer is unbounded. A positive integer `eventBufferSize` applies backpressure, so keep subscribers running independently of senders. During shutdown a full bounded buffer may omit terminal events so that a stalled subscriber cannot block `stop`.
+
+```ts
+import { Effect, Stream } from "effect"
+import type { Agent } from "@hypen-space/gloop-effect"
+
+const observe = (agent: Agent) => agent.events.pipe(
+  Stream.runForEach(event => {
+    switch (event._tag) {
+      case "StreamChunk": return Effect.log(event.text)
+      case "ToolDone": return Effect.log(event.name, event.ok)
+      case "ConfirmRequest": return agent.respondToConfirm(event.id, false)
+      case "AskRequest": return agent.respondToAsk(event.id, "Skip this step")
+      default: return Effect.void
+    }
+  }),
+  Effect.forkScoped,
 )
 ```
 
-## The shape of `Agent`
+The example denies confirmations. Pass `confirm` and `ask` callbacks to handle prompts directly. With the event handshake the agent waits for the matching request ID. Both mechanisms require a live process.
 
-```ts
-interface Agent {
-  send:       (msg: AgentMessage | string) => Effect<MessageId>
-  sendSync:   (msg: AgentMessage | string) => Effect<void, AgentError>
-  events:     Stream<AgentEvent>
-  eventsOf:   <T extends AgentEvent["_tag"]>(tag: T) => Stream<AgentEventOf<T>>
-  interrupt:  Effect<void>
-  stop:       Effect<void>
-  awaitIdle:  Effect<void>
-  pending:    Effect<number>
+| Native events | Meaning |
+| --- | --- |
+| `TurnStart`, `TurnEnd`, `Busy`, `Idle`, `QueueChanged` | Turn and queue lifecycle |
+| `StreamChunk`, `StreamDone` | Provider output. Partial output closes with `StreamDone` before an error or interruption. |
+| `ToolStart`, `ToolDone` | Tool activity, paired by ID |
+| `Memory`, `SystemRefreshed`, `TaskComplete` | Host changes and completion |
+| `ConfirmRequest`, `AskRequest` | Interactive prompts |
+| `Interrupted`, `Error`, `Fatal` | Cancellation and failure |
 
-  addTool:    <E extends AgentError>(tool: Tool<E>) => Effect<void>
-  removeTool: (name: string) => Effect<void>
-  setTools:   (tools: ReadonlyArray<AnyTool>) => Effect<void>
-  setSystem:  (prompt: string) => Effect<void>
-  clear:      Effect<void>
+## Tools, memory and skills
 
-  respondToConfirm: (id: RequestId, ok: boolean) => Effect<void>
-  respondToAsk:     (id: RequestId, answer: string) => Effect<void>
-
-  registry:     ToolRegistry
-  conversation: ConversationHandle
-}
-```
-
-`Agent.make` is **scoped** — run inside `Effect.scoped` (or provide a `Scope` layer) so resources tear down cleanly.
-
-## Subscribing to events
-
-```ts
-// Full firehose
-agent.events.pipe(Stream.runForEach(handleEvent))
-
-// Single tag — type-narrowed
-agent.eventsOf("ToolDone").pipe(
-  Stream.runForEach((e) => Effect.log(`tool ${e.name} → ${e.ok}`)),
-)
-
-// Merged or filtered
-Stream.merge(
-  agent.eventsOf("StreamChunk"),
-  agent.eventsOf("TaskComplete"),
-).pipe(Stream.runForEach(...))
-```
-
-Every call creates a fresh subscription via `PubSub.subscribe` — late subscribers miss past events. Subscribe *before* sending if you need a specific event (or use `sendSync`, which subscribes internally and awaits the matching `TurnEnd`).
-
-### Event variants
-
-`AgentEvent` is a `Schema.Union` of 17 `TaggedStruct` variants, discriminated on `_tag`:
-
-| Tag | Payload | When |
-|---|---|---|
-| `TurnStart` | `message` | A message is about to be processed |
-| `TurnEnd` | — | The current turn finished |
-| `Busy` / `Idle` | — | The loop picked up / drained work |
-| `QueueChanged` | `pending` | Inbox size changed |
-| `StreamChunk` | `text` | Streamed assistant text delta |
-| `StreamDone` | — | Stream finished (tool calls may follow) |
-| `ToolStart` / `ToolDone` | `id`, `name`, …​ | Tool invocation lifecycle |
-| `Memory` | `op`, `content` | Agent called Remember / Forget |
-| `SystemRefreshed` | — | System prompt was rebuilt |
-| `TaskComplete` | `summary` | CompleteTask was called |
-| `Interrupted` | — | Current turn was aborted |
-| `Error` / `Fatal` | `error: AgentError` | Non-fatal / fatal turn error |
-| `ConfirmRequest` / `AskRequest` | `id`, …​ | Blocking user prompt |
-
-## Custom tools
-
-Tools are plain objects whose `execute` returns an `Effect`. The error channel is constrained to `AgentError` so failures fit the interpreter's union:
+Tool arguments arrive as strings. Use `ctx.input` for typed values, `ctx.signal` for cancellation, and `ctx.deferCompletion()` to have the model review a result before completing the task. A tool's `maxOutputChars` overrides the agent's `maxToolOutputChars`. Zero disables the cap.
 
 ```ts
 import { Effect, Option } from "effect"
-import { ToolExecutionError, type Tool } from "@hypen-space/gloop-effect"
+import { Agent, fileMemory, parseSkillMarkdown, primitiveTools, type Tool } from "@hypen-space/gloop-effect"
 
-const fetchUrl: Tool<ToolExecutionError> = {
-  name: "FetchUrl",
-  description: "HTTP GET a URL and return the body",
-  arguments: [{ name: "url", description: "Full URL" }],
-  askPermission: (args) => Option.none(),          // None → run immediately
-  execute: (args) =>
-    Effect.tryPromise({
-      try: () => fetch(args.url!).then((r) => r.text()),
-      catch: (e) =>
-        new ToolExecutionError({
-          name: "FetchUrl",
-          message: e instanceof Error ? e.message : String(e),
-          cause: e,
-        }),
-    }),
+const schedule: Tool<never> = {
+  name: "Schedule",
+  description: "Preview a schedule",
+  arguments: [{ name: "days", type: "integer", description: "Days from today" }],
+  askPermission: args => Option.some(`Preview a schedule for day ${args.days}?`),
+  execute: (_, ctx) => Effect.sync(() => {
+    ctx?.deferCompletion?.()
+    return JSON.stringify(ctx?.input)
+  }),
+}
+
+const memory = fileMemory({ dir: ".gloop", file: "memory.md", maxEntryLength: 500 })
+const makePlanner = (markdown: string) => Agent.make({
+  model: "anthropic/claude-opus-4.6",
+  tools: [schedule, ...primitiveTools().filter(t => ["Remember", "Forget"].includes(t.name))],
+  skills: [{ ...parseSkillMarkdown(markdown, "planning"), dir: ".skills/planning" }],
+  remember: memory.remember,
+  forget: memory.forget,
+  confirm: () => Effect.succeed(false),
+})
+```
+
+The host discovers and reads skill files. Configured skills are listed in the system prompt and available through `InvokeSkill`, `/skills`, `/skill <name> [args]` and `/<name> [args]`.
+
+`primitiveTools()` includes file and shell operations. Register only the tools your host intends to allow. Supply a custom `BuiltinIO` to control access. `toEffectTool` adapts Promise tools to the native interpreter. A returned or thrown `Suspend` becomes a `ToolExecutionError` there.
+
+## Durable approvals and code mode
+
+This offline example uses two scopes and an in-memory log. In production, supply a persistent store and restore the same tool definitions and session when the answer arrives.
+
+```ts
+import { Effect } from "effect"
+import { makeLoop, resumeLoop } from "@hypen-space/gloop-effect"
+import { MemoryEventStore, Suspend, type AgentLoopOptions } from "@hypen-space/gloop-loop"
+import { ScriptedProvider, tc } from "@hypen-space/gloop-loop/testing"
+
+const options: AgentLoopOptions = {
+  model: "fixture",
+  store: new MemoryEventStore(),
+  provider: new ScriptedProvider([
+    { toolCalls: [tc("request", "Publish", {})] },
+    { text: "The draft is unchanged." },
+  ]),
+  tools: [{
+    name: "Publish", description: "Request permission to publish", arguments: [],
+    execute: () => Suspend({ kind: "approval" }),
+  }],
+}
+
+const pending = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const loop = yield* makeLoop(options)
+  yield* loop.sendSync("Publish the draft.")
+  return yield* loop.pendingCall
+})))
+
+if (pending) {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const loop = yield* resumeLoop(options)
+    yield* loop.resolvePending(pending.callId, "Declined. Nothing changed.")
+    yield* Effect.log((yield* loop.snapshot).history.at(-1))
+  })))
 }
 ```
 
-Tool failures fold into a `ToolResult { success: false }` — the model sees the error and decides whether to retry. If you want a tool error to be **turn-fatal**, return `Effect.die(...)` instead of `Effect.fail(...)`.
+Use `codeMode.executor` on these same options to run snippets across a sandbox boundary. The default local executor runs trusted code in process. When an SDK tool suspends, its answer becomes the result of the entire snippet. The remaining JavaScript does not run. See the [Worker example](../gloop-loop/examples/worker).
 
-### Builtins
+Interrupting or timing out `resumeLoop` cancels the store read and releases the writer lease. If the store ignores the abort signal, the log discards the late result.
 
-```ts
-import { primitiveTools } from "@hypen-space/gloop-effect"
+`loop.events` streams future log entries. `loop.actor` exposes the underlying registry and job APIs. Interrupting a fiber waiting for `sendSync` leaves the actor's queue intact. Use `loop.interrupt` to abort the active turn. Operations that reject fail with `LoopError`, which includes the operation and cause. Await `loop.flush` before leaving the scope to handle persistence failures in the typed error channel. An unobserved failure during final cleanup surfaces as a defect.
 
-const agent = yield* Agent.make({
-  model: "...",
-  system: "...",
-  tools: primitiveTools(),       // ReadFile, WriteFile, Patch_file, Bash, CompleteTask, AskUser, Remember, Forget, ManageContext
-})
-```
+## Errors, tracing and tests
 
-Wraps `gloop-loop`'s builtins as `Tool<ToolExecutionError>`. Pass a custom `BuiltinIO` to override filesystem / shell semantics.
+Recoverable tool failures become tool results for the model. Fail a native tool with `FatalAgentError` or classify a typed failure through `isFatal` to stop the agent. Handle turn failures with `Effect.catchTag` or `Effect.catchTags`. The provider layer maps request failures to `AIProviderError`. File memory operations can fail with `MemoryError`.
 
-## Skills (Agent Skills / `SKILL.md`)
+Agent, interpreter, conversation and provider operations emit Effect spans. Supply a tracer at the application root. The optional `log(label, content)` hook receives debug information, which can include prompts and tool data.
 
-Pass discovered skills via `AgentMakeOptions.skills` — the agent:
-
-1. **Merges names + descriptions into the system prompt** so the model knows what exists.
-2. **Auto-registers `InvokeSkill`** as a tool so the model can call `InvokeSkill(name, arguments)` and receive the fully-substituted skill body as the next turn's input. (If you pass your own tool named `InvokeSkill`, it takes precedence.)
-3. **Resolves slash commands** in user messages: `/skills` lists, `/skill <name> [args]` runs, `/<name> [args]` runs if `<name>` matches a skill.
-
-```ts
-import {
-  Agent,
-  parseSkillMarkdown,
-  type Skill,
-} from "@hypen-space/gloop-effect"
-import { readdir, readFile } from "node:fs/promises"
-
-// Your host discovers SKILL.md files wherever — .claude/skills, .agent/skills, etc.
-const skills: Skill[] = await Promise.all(
-  (await readdir(".claude/skills")).map(async (dir) => {
-    const body = await readFile(`.claude/skills/${dir}/SKILL.md`, "utf8")
-    return parseSkillMarkdown(body, dir)
-  }),
-)
-
-const agent = yield* Agent.make({
-  model: "...",
-  system: "You are a designer.",
-  skills,
-})
-
-yield* agent.sendSync("/skill web-design-guidelines review the homepage")
-```
-
-Skill discovery lives in **your host code** — the library doesn't read the filesystem for them. Use `parseSkillMarkdown` / `findSkill` / `mergeSkillsIntoSystem` / `formatSkillsListing` / `applySkillSubstitutions` / `splitSkillArguments` / `matchSkillSlash` / `skillInvocationToThinkInput` / `thinkInputFromSkillSubcommand` — all re-exported from this package.
-
-## Hosts, memory, and defaults
-
-Three shipped defaults — each a single import away:
-
-### `OpenRouterProviderLive`
-
-```ts
-import { OpenRouterProviderLive } from "@hypen-space/gloop-effect"
-
-const ProviderLive = OpenRouterProviderLive({
-  apiKey: process.env.OPENROUTER_API_KEY!,
-  httpReferer: "https://myapp.example",   // optional
-  xTitle: "my-app",                       // optional
-})
-```
-
-Provides the `AIProvider` service. Spans on `OpenRouterProvider.complete` and `.stream.*` with `model` attributes.
-
-### `fileMemory`
-
-```ts
-import { fileMemory } from "@hypen-space/gloop-effect"
-
-const memory = fileMemory({
-  path: "./.gloop/memory.md",            // default
-  maxEntryLength: 500,                    // default
-})
-
-const agent = yield* Agent.make({
-  model: "...",
-  system: "...",
-  remember: memory.remember,              // plug into hooks
-  forget:   memory.forget,
-})
-```
-
-### `createNodeIO`
-
-```ts
-import { createNodeIO, primitiveTools } from "@hypen-space/gloop-effect"
-
-const io = createNodeIO()
-const tools = primitiveTools(io)          // ReadFile/WriteFile/Bash use these
-```
-
-## Tracing
-
-Every public method is a named span:
-
-| Span | Attributes |
-|---|---|
-| `Agent.send` / `sendSync` / `interrupt` / `stop` / `awaitIdle` / `respondTo*` | `messageId`, `requestId` |
-| `Agent.runTurn` | `messageId`, `role`, `contentLength` |
-| `Conversation.send` / `.stream` | `model`, `historyLength`, `toolCount` |
-| `OpenRouterProvider.complete` / `.stream.*` | `model` |
-| `Interpreter.evalForm` | `form` (tag) |
-| `Interpreter.evalThink` | — |
-| `Interpreter.evalInvoke` | `toolCount` |
-| `Interpreter.dispatchCall` | `tool`, `kind`, `success`, `denied` |
-| `ToolRegistry.register` / `.unregister` | `toolName` |
-
-Wire an exporter with `@effect/opentelemetry`:
-
-```ts
-import { NodeSdk } from "@effect/opentelemetry"
-import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http"
-import { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base"
-
-const TracingLive = NodeSdk.layer(() => ({
-  resource: { serviceName: "my-agent" },
-  spanProcessor: new BatchSpanProcessor(
-    new OTLPTraceExporter({ url: "http://localhost:4318/v1/traces" }),
-  ),
-}))
-
-NodeRuntime.runMain(
-  Effect.scoped(program).pipe(
-    Effect.provide(Layer.mergeAll(ProviderLive, TracingLive)),
-  ),
-)
-```
-
-No code change in your app — the spans already exist.
-
-## Logging
-
-Two channels:
-
-**Effect-native** — `Effect.log` / `Effect.logInfo` / `Effect.logDebug`. Provide any `Logger` layer at the root:
-
-```ts
-import { Logger, LogLevel } from "effect"
-
-Effect.provide(Logger.pretty),                         // human-readable
-Effect.provide(Logger.json),                           // one JSON line per log
-Effect.provide(Logger.withMinimumLogLevel(LogLevel.Debug))
-```
-
-Internally, `LLM_INPUT` / `LLM_OUTPUT` / `TOOL_CALLS` are emitted at `Debug` level.
-
-**Host debug hook** — `AgentMakeOptions.log: (label, content) => Effect<void>`. Fires alongside the Effect logger. Useful for piping transcripts to a file or a TUI panel:
-
-```ts
-const agent = yield* Agent.make({
-  model: "...",
-  system: "...",
-  log: (label, content) =>
-    Effect.sync(() => fs.appendFileSync("debug.log", `[${label}] ${content}\n`)),
-})
-```
-
-## Errors
-
-All failures are `Schema.TaggedError` with a `message` field:
-
-| Error | When |
-|---|---|
-| `AIProviderError` | Provider call failed — carries `op`, `model`, `provider`, `cause` |
-| `ToolNotFoundError` | Model called a tool that isn't registered |
-| `ToolExecutionError` | A tool's `execute` failed |
-| `ToolPermissionDeniedError` | A gated tool was denied by the host |
-| `AgentInterruptedError` | The current turn was interrupted |
-| `FatalAgentError` | Turn-level error classified as fatal via `isFatal` |
-| `FileIOError` | `BuiltinIO` read/write/delete failed — carries `op`, `path` |
-| `ShellExecError` | `BuiltinIO.exec` non-zero exit |
-| `MemoryError` | `fileMemory` read/write failed |
-
-`AgentError` is the union. Use `catchTag`/`catchTags` — never `catchAll`:
-
-```ts
-yield* agent.sendSync(userInput).pipe(
-  Effect.catchTags({
-    AIProviderError:         (e) => showBanner(`Provider down: ${e.provider ?? "?"}`),
-    AgentInterruptedError:   () => showBanner("Interrupted"),
-    ToolExecutionError:      (e) => showBanner(`Tool ${e.name} failed`),
-  }),
-)
-```
-
-## Testing
-
-The bundled `test/helpers.ts` exposes a scriptable stub provider:
+Provide an `AIProvider` layer to test a native agent without a network request.
 
 ```ts
 import { Effect, Layer, Stream } from "effect"
-import { AIProvider, type AIProviderImpl } from "@hypen-space/gloop-effect"
+import { Agent, AIProvider, type AIResponse } from "@hypen-space/gloop-effect"
 
-const stub: AIProviderImpl = {
+const reply: AIResponse = { id: "1", model: "stub", content: "ok", finishReason: "stop" }
+const provider = Layer.succeed(AIProvider, {
   name: "stub",
-  complete: () => Effect.succeed({ id: "x", model: "stub", content: "ok", finishReason: "stop" }),
-  stream:   () => ({
-    chunks: Stream.fromIterable(["o", "k"]),
-    result: Effect.succeed({ id: "x", model: "stub", content: "ok", finishReason: "stop" }),
-    cancel: Effect.void,
-  }),
-}
-
-Effect.runPromise(
-  Effect.scoped(program).pipe(
-    Effect.provide(Layer.succeed(AIProvider, stub)),
-  ),
-)
+  complete: () => Effect.succeed(reply),
+  stream: () => ({ chunks: Stream.make("ok"), result: Effect.succeed(reply), cancel: Effect.void }),
+})
+const test = Effect.gen(function* () {
+  const agent = yield* Agent.make({ model: "stub" })
+  yield* agent.sendSync("hello")
+  return yield* agent.conversation.getHistory
+})
+await Effect.runPromise(Effect.scoped(test).pipe(Effect.provide(provider)))
 ```
-
-See `test/` for 21 tests covering: actor lifecycle (`interrupt`, `stop`, `awaitIdle`), error escalation (`Error` vs `Fatal`), tool execution + `ToolStart`/`ToolDone` pairing, confirm approve / deny, skill auto-registration, and conversation history.
-
-## What's shared with `gloop-loop`
-
-Pure / data / helpers are imported directly — no duplicate source of truth:
-
-- `Form` ADT (`Think`, `Invoke`, `Confirm`, `Ask`, `Remember`, `Forget`, `Emit`, `Refresh`, `Done`, `Seq`, `Nil`, `Install`, `ListTools`, `Spawn`) and the interpreter dispatch (`toolCallsToForm`, `formatResults`, `parseInput`)
-- Skill parsing/formatting (`parseSkillMarkdown`, `findSkill`, `mergeSkillsIntoSystem`, `formatSkillsListing`, `applySkillSubstitutions`, `splitSkillArguments`, `matchSkillSlash`, `skillInvocationToThinkInput`, `thinkInputFromSkillSubcommand`, `createInvokeSkillTool`)
-- Builtin tool bodies (wrapped by `toEffectTool` into Effect tools)
-- `createNodeIO`, `createFileMemory` (wrapped with Effect adapters)
-- OpenRouter HTTP logic (wrapped into the `AIProvider` layer)
-
-Rebuilt on Effect primitives: the actor shell, provider interface, conversation state, tool registry, error types, and every public method signature.
 
 ## License
 

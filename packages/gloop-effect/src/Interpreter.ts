@@ -14,11 +14,12 @@
  *     and folded into `ToolResult { success: false }` to continue the turn.
  */
 
-import { Context, Duration, Effect, Either, Match, Option, Stream } from "effect"
+import { Cause, Context, Duration, Effect, Exit, Fiber, Match, Option, Schema, Stream } from "effect"
 import type { Form, SpawnResult } from "@hypen-space/gloop-loop"
 import {
   parseInput as loopParseInput,
-  truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+  normalizeToolCallIds,
+  truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS, typedInput,
   toolCallsToForm,
   formatResults,
 } from "@hypen-space/gloop-loop"
@@ -30,14 +31,17 @@ import type {
   ToolResult,
 } from "@hypen-space/gloop-loop"
 import { reasoningFields, type ConversationHandle } from "./Conversation.js"
-import { AIProvider, consumeStream, type StreamResponse } from "./AIProvider.js"
-import type { ToolRegistry } from "./Tool.js"
-import { jsonToolCallsToToolCalls, legacyBashConfirm } from "./Tool.js"
+import { consumeStream, type StreamResponse } from "./AIProvider.js"
+import type { AnyTool, ToolRegistry } from "./Tool.js"
+import { jsonToolCallsToToolCalls, legacyBashConfirm, toJsonTool } from "./Tool.js"
+import { AgentErrorSchema } from "./Schema.js"
 import {
+  selectFailure,
   AIProviderError,
   FatalAgentError,
   ToolExecutionError,
   type AgentError,
+  type MemoryError,
 } from "./Errors.js"
 
 // ============================================================================
@@ -55,8 +59,8 @@ export interface AgentHooks {
   ) => Effect.Effect<void>
   readonly confirm: (command: string) => Effect.Effect<boolean>
   readonly ask: (question: string) => Effect.Effect<string>
-  readonly remember: (content: string) => Effect.Effect<void>
-  readonly forget: (content: string) => Effect.Effect<void>
+  readonly remember: (content: string) => Effect.Effect<void, MemoryError>
+  readonly forget: (content: string) => Effect.Effect<void, MemoryError>
   readonly refreshSystem: Effect.Effect<void>
   readonly manageContext: (instructions: string) => Effect.Effect<string>
   readonly complete: (summary: string) => Effect.Effect<void>
@@ -66,10 +70,7 @@ export interface AgentHooks {
   readonly log: (label: string, content: string) => Effect.Effect<void>
 }
 
-export class AgentHooksTag extends Context.Tag("gloop/AgentHooks")<
-  AgentHooksTag,
-  AgentHooks
->() {}
+export class AgentHooksTag extends Context.Service<AgentHooksTag, AgentHooks>()("gloop/AgentHooks") {}
 
 // ============================================================================
 // World
@@ -103,6 +104,8 @@ export const mkWorld = (
 export interface LoopConfig {
   readonly classifySpawn?: LoopConfigInternal["classifySpawn"]
   readonly contextPruneInterval?: number
+  readonly maxToolOutputChars?: number
+  readonly isFatal?: (error: AgentError) => boolean
   /**
    * Maximum LLM calls per `run()` (one user turn).  When set (> 0), a
    * runaway think→invoke loop fails with a `FatalAgentError` instead of
@@ -125,14 +128,14 @@ export interface LoopConfig {
 
 /** Parse raw user input into a Form (delegates to gloop-loop's pure parser). */
 export const parseInput = (input: string, config?: LoopConfig): Form =>
-  loopParseInput(input, config)
+  loopParseInput(input, { skills: config?.skills })
 
 /** Run raw user input through parseInput + evalForm. */
 export const run = (
   input: string,
   world: World,
   config?: LoopConfig,
-): Effect.Effect<void, AgentError, AgentHooksTag | AIProvider> =>
+): Effect.Effect<void, AgentError, AgentHooksTag> =>
   Effect.suspend(() => {
     world.llmCalls = 0
     world.pendingToolCalls = null
@@ -143,13 +146,31 @@ export const run = (
 // Interpreter
 // ============================================================================
 
-export const evalForm: (
+interface TurnConfig extends LoopConfig {
+  readonly tools: ReadonlyMap<string, AnyTool>
+  readonly declarations: ReadonlyArray<ReturnType<typeof toJsonTool>>
+}
+
+// Every provider request, argument check, permission check and invocation
+// in this turn must refer to the same definitions, even during a reload.
+export const evalForm = (
   form: Form,
   world: World,
   config?: LoopConfig,
-) => Effect.Effect<void, AgentError, AgentHooksTag | AIProvider> = Effect.fn(
+): Effect.Effect<void, AgentError, AgentHooksTag> =>
+  Effect.flatMap(world.registry.all, tools => evalStep(form, world, {
+    ...config,
+    tools: new Map(tools.map(tool => [tool.name, tool])),
+    declarations: tools.map(toJsonTool),
+  }))
+
+const evalStep: (
+  form: Form,
+  world: World,
+  config: TurnConfig,
+) => Effect.Effect<void, AgentError, AgentHooksTag> = Effect.fn(
   "Interpreter.evalForm",
-)(function* (form: Form, world: World, config?: LoopConfig) {
+)(function* (form: Form, world: World, config: TurnConfig) {
   yield* Effect.annotateCurrentSpan("form", form.tag)
   const hooks = yield* AgentHooksTag
 
@@ -161,43 +182,43 @@ export const evalForm: (
         hooks
           .streamChunk(f.text)
           .pipe(
-            Effect.zipRight(hooks.streamDone),
-            Effect.zipRight(evalForm(f.then, world, config)),
+            Effect.andThen(hooks.streamDone),
+            Effect.andThen(evalStep(f.then, world, config)),
           ),
       remember: (f) =>
         hooks.remember(f.content).pipe(
-          Effect.zipRight(evalForm(f.then, world, config)),
+          Effect.andThen(evalStep(f.then, world, config)),
         ),
       forget: (f) =>
         hooks.forget(f.content).pipe(
-          Effect.zipRight(evalForm(f.then, world, config)),
+          Effect.andThen(evalStep(f.then, world, config)),
         ),
       confirm: (f) =>
         Effect.flatMap(hooks.confirm(f.command), (ok) =>
-          evalForm(f.then(ok), world, config),
+          evalStep(f.then(ok), world, config),
         ),
       ask: (f) =>
         Effect.flatMap(hooks.ask(f.question), (answer) =>
-          evalForm(f.then(answer), world, config),
+          evalStep(f.then(answer), world, config),
         ),
       refresh: () => hooks.refreshSystem,
       seq: (f) =>
-        Effect.forEach(f.forms, (child) => evalForm(child, world, config), {
+        Effect.forEach(f.forms, (child) => evalStep(child, world, config), {
           discard: true,
         }),
       think: (f) => evalThink(f.input, world, config),
       invoke: (f) => evalInvoke(f.calls, f.then, world, config),
       install: (f) =>
         Effect.flatMap(hooks.installTool(f.source), (result) =>
-          hooks.streamChunk(result).pipe(Effect.zipRight(hooks.streamDone)),
+          hooks.streamChunk(result).pipe(Effect.andThen(hooks.streamDone)),
         ),
       "list-tools": () =>
         Effect.flatMap(hooks.listTools, (text) =>
-          hooks.streamChunk(text).pipe(Effect.zipRight(hooks.streamDone)),
+          hooks.streamChunk(text).pipe(Effect.andThen(hooks.streamDone)),
         ),
       spawn: (f) =>
         Effect.flatMap(hooks.spawn(f.task), (result) =>
-          evalForm(f.then(result), world, config),
+          evalStep(f.then(result), world, config),
         ),
     }),
     Match.exhaustive,
@@ -223,10 +244,10 @@ const withIdleTimeout = (
     })
   return {
     chunks: stream.chunks.pipe(
-      Stream.timeoutFail(onTimeout, Duration.millis(ms)),
+      Stream.timeoutOrElse({ duration: Duration.millis(ms), orElse: () => Stream.fail(onTimeout()) }),
     ),
     result: stream.result.pipe(
-      Effect.timeoutFail({ duration: Duration.millis(ms), onTimeout }),
+      Effect.timeoutOrElse({ duration: Duration.millis(ms), orElse: () => Effect.fail(onTimeout()) }),
     ),
     cancel: stream.cancel,
   }
@@ -235,10 +256,10 @@ const withIdleTimeout = (
 const evalThink: (
   input: string | null,
   world: World,
-  config: LoopConfig | undefined,
-) => Effect.Effect<void, AgentError, AgentHooksTag | AIProvider> = Effect.fn(
+  config: TurnConfig,
+) => Effect.Effect<void, AgentError, AgentHooksTag> = Effect.fn(
   "Interpreter.evalThink",
-)(function* (input: string | null, world: World, config: LoopConfig | undefined) {
+)(function* (input: string | null, world: World, config: TurnConfig) {
   const hooks = yield* AgentHooksTag
   yield* hooks.log("LLM_INPUT", input ?? "<continue from history>")
 
@@ -248,7 +269,7 @@ const evalThink: (
   world.pendingToolCalls = null
 
   // Runaway-loop guard: cap LLM calls per turn (opt-in, disabled by default).
-  const maxIterations = config?.maxIterations ?? 0
+  const maxIterations = config.maxIterations ?? 0
   world.llmCalls += 1
   if (maxIterations > 0 && world.llmCalls > maxIterations) {
     return yield* new FatalAgentError({
@@ -257,40 +278,40 @@ const evalThink: (
     })
   }
 
-  // Refresh tools on the conversation right before the request.
-  const jsonTools = yield* world.registry.toJsonTools
-  yield* world.convo.setJsonTools(jsonTools)
+  yield* world.convo.setJsonTools(config.declarations)
 
   const rawStream = yield* (input === null
     ? world.convo.streamContinue
     : world.convo.stream(input))
-  const stream = withIdleTimeout(rawStream, config?.llmIdleTimeoutMs ?? 120_000)
+  const stream = withIdleTimeout(rawStream, config.llmIdleTimeoutMs ?? 120_000)
 
   let fullText = ""
-  const response = yield* consumeStream(stream, (chunk) =>
-    Effect.sync(() => {
-      fullText += chunk
-    }).pipe(Effect.zipRight(hooks.streamChunk(chunk))),
-  ).pipe(Effect.tapError(() => stream.cancel))
+  const response = yield* consumeStream(stream, (chunk) => {
+    if (!chunk) return Effect.void
+    fullText += chunk
+    return hooks.streamChunk(chunk)
+  }).pipe(Effect.tapError(() => fullText ? hooks.streamDone : Effect.void))
 
   yield* hooks.streamDone
   yield* hooks.log("LLM_OUTPUT", fullText)
 
-  const jsonCalls: ReadonlyArray<JsonToolCall> = response.toolCalls ?? []
+  const rawCalls = response.toolCalls ?? []
+  const hasIds = rawCalls.every((c) => c.id)
+  const jsonCalls = hasIds ? normalizeToolCallIds(rawCalls) : rawCalls
   if (response.finishReason === "content_filter" ||
     (response.finishReason === "length" && (!jsonCalls.length || jsonCalls.some(c => c.function.name === "CompleteTask")))) {
     return yield* new AIProviderError({ message: `Incomplete model response (${response.finishReason})`, op: "stream" })
   }
   if (jsonCalls.length === 0) return
 
-  const lookup = yield* world.registry.snapshotLookup
-  const toolCalls = jsonToolCallsToToolCalls(jsonCalls, lookup)
+  const lookup = (name: string) => Option.fromUndefinedOr(config.tools.get(name))
+  const toolCalls = jsonToolCallsToToolCalls(jsonCalls, lookup, response.finishReason === "length")
 
   yield* hooks.log("TOOL_CALLS", JSON.stringify(toolCalls))
   // Stash the response so evalInvoke can record the assistant's tool calls
   // and their results natively in history.  Only when every call has a
   // provider id — otherwise there is nothing to correlate results against.
-  if (jsonCalls.every((c) => c.id)) {
+  if (hasIds) {
     world.pendingToolCalls = { text: fullText, calls: jsonCalls, metadata: reasoningFields(response.reasoning) }
   }
   const nextForm = yield* Effect.try({
@@ -306,7 +327,7 @@ const evalThink: (
     yield* world.convo.setHistory(history)
     world.pendingToolCalls = null
   }
-  yield* evalForm(nextForm, world, config)
+  yield* evalStep(nextForm, world, config)
 })
 
 // ============================================================================
@@ -317,42 +338,46 @@ const evalInvoke: (
   calls: ReadonlyArray<ToolCall>,
   then: (results: ToolResult[]) => Form,
   world: World,
-  config: LoopConfig | undefined,
-) => Effect.Effect<void, AgentError, AgentHooksTag | AIProvider> = Effect.fn(
+  config: TurnConfig,
+) => Effect.Effect<void, AgentError, AgentHooksTag> = Effect.fn(
   "Interpreter.evalInvoke",
 )(function* (
   calls: ReadonlyArray<ToolCall>,
   then: (results: ToolResult[]) => Form,
   world: World,
-  config: LoopConfig | undefined,
+  config: TurnConfig,
 ) {
   yield* Effect.annotateCurrentSpan("toolCount", calls.length)
   const hooks = yield* AgentHooksTag
-  const hasReload = calls.some((c) => c.name === "Reload" && !c.parseError) && (yield* world.registry.has("Reload"))
 
   const results: ToolResult[] = []
   yield* Effect.forEach(calls, (call) => Effect.gen(function* () {
-    const task = call.parseError === undefined && (yield* world.registry.has(call.name)) ? config?.classifySpawn?.(call) : null
+    const tool = config.tools.get(call.name)
     let result: ToolResult
-    if (task != null) {
-      yield* hooks.toolStart(call.name, `spawn: ${task.slice(0, 50)}`)
-      const child = yield* hooks.spawn(task)
-      result = { name: call.name, success: child.success, output: child.success
-        ? `Subagent task completed.\n${child.summary}`
-        : `Subagent task failed (exit code: ${child.exitCode}).\n${child.summary}` }
-      yield* hooks.toolDone(call.name, result.success, result.success ? "ok" : result.output)
+    const outcome = yield* Effect.exit(dispatchCall(call, tool, hooks, config.classifySpawn))
+    let terminal: AgentError | undefined
+    if (Exit.isSuccess(outcome)) {
+      result = outcome.value
     } else {
-      result = yield* dispatchCall(call, world, hooks)
+      const failure = selectFailure(outcome.cause, config.isFatal)
+      if (!failure || (!failure.fatal && Cause.hasInterrupts(outcome.cause))) {
+        return yield* Effect.failCause(outcome.cause)
+      }
+      if (failure.fatal) terminal = failure.error
+      yield* hooks.toolDone(call.name, false, failure.error.message)
+      result = { name: call.name, output: failure.error.message, success: false }
     }
-    results.push({ ...result, id: call.id, output: truncateOutput(result.output, DEFAULT_MAX_TOOL_OUTPUT_CHARS) })
+    const limit = tool?.maxOutputChars ?? config.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS
+    results.push({ ...result, id: call.id, output: truncateOutput(result.output, limit) })
+    if (terminal) return yield* Effect.fail(terminal)
   }), { discard: true }).pipe(
     Effect.onExit(exit => recordNativeToolMessages(world, results, exit._tag === "Failure")),
   )
 
-  if (hasReload) yield* hooks.refreshSystem
+  if (results.some((r) => r.name === "Reload" && r.success)) yield* hooks.refreshSystem
 
   // Auto-prune cadence — mirrors gloop-loop's behavior.
-  const interval = config?.contextPruneInterval ?? 0
+  const interval = config.contextPruneInterval ?? 0
   world.toolCalls += calls.length
   if (interval > 0 && world.toolCalls >= interval) {
     world.toolCalls = 0
@@ -368,7 +393,7 @@ const evalInvoke: (
 
   const next = then(results)
   if (next.tag === "done") yield* world.convo.appendAssistant(next.summary)
-  yield* evalForm(next, world, config)
+  yield* evalStep(next, world, config)
 })
 
 // ============================================================================
@@ -426,18 +451,20 @@ const recordNativeToolMessages = (
   })
 
 // ============================================================================
-// Dispatch a single tool call → ToolResult (never fails the surrounding turn)
+// Dispatch a single tool call. evalInvoke handles recoverable failures.
 // ============================================================================
 
+const isAgentError = Schema.is(AgentErrorSchema)
 const BUILTIN_TOOLS = new Set(["AskUser", "ManageContext", "Remember", "Forget"])
 
 const dispatchCall: (
   call: ToolCall,
-  world: World,
+  tool: AnyTool | undefined,
   hooks: AgentHooks,
-) => Effect.Effect<ToolResult, AgentError, AIProvider> = Effect.fn(
+  classifySpawn?: LoopConfig["classifySpawn"],
+) => Effect.Effect<ToolResult, AgentError> = Effect.fn(
   "Interpreter.dispatchCall",
-)(function* (call: ToolCall, world: World, hooks: AgentHooks) {
+)(function* (call: ToolCall, tool: AnyTool | undefined, hooks: AgentHooks, classifySpawn?: LoopConfig["classifySpawn"]) {
   yield* Effect.annotateCurrentSpan("tool", call.name)
   yield* Effect.annotateCurrentSpan(
     "kind",
@@ -456,9 +483,7 @@ const dispatchCall: (
     return { name: call.name, output, success: false }
   }
 
-  // Registry lookup
-  const maybeTool = yield* world.registry.get(call.name)
-  if (Option.isNone(maybeTool)) {
+  if (!tool) {
     yield* hooks.toolStart(call.name, "(unknown tool)")
     yield* hooks.toolDone(call.name, false, `Unknown tool: ${call.name}`)
     yield* Effect.annotateCurrentSpan("success", false)
@@ -468,7 +493,36 @@ const dispatchCall: (
       success: false,
     }
   }
-  const tool = maybeTool.value
+
+  // Permission gating — heuristic first, then tool's own askPermission.
+  const reason = Option.orElse(legacyBashConfirm(call), () =>
+    tool.askPermission ? tool.askPermission(call.args) : Option.none(),
+  )
+  if (Option.isSome(reason)) {
+    const ok = yield* hooks.confirm(reason.value)
+    if (!ok) {
+      yield* hooks.toolStart(call.name, "(denied)")
+      yield* hooks.toolDone(call.name, false, "denied by user")
+      yield* Effect.annotateCurrentSpan("success", false)
+      yield* Effect.annotateCurrentSpan("denied", true)
+      return {
+        name: call.name,
+        output: "User denied execution",
+        success: false,
+      }
+    }
+  }
+
+  const task = classifySpawn?.(call)
+  if (task != null) {
+    yield* hooks.toolStart(call.name, `spawn: ${task.slice(0, 50)}`)
+    const child = yield* hooks.spawn(task)
+    const result = { name: call.name, success: child.success, output: child.success
+      ? `Subagent task completed.\n${child.summary}`
+      : `Subagent task failed (exit code: ${child.exitCode}).\n${child.summary}` }
+    yield* hooks.toolDone(call.name, result.success, result.success ? "ok" : result.output)
+    return result
+  }
 
   // Only dispatch enabled built-ins.
   const builtin = Match.value(call.name).pipe(
@@ -543,59 +597,53 @@ const dispatchCall: (
     return result
   }
 
-  // Permission gating — heuristic first, then tool's own askPermission.
-  const reason = Option.orElse(legacyBashConfirm(call), () =>
-    tool.askPermission ? tool.askPermission(call.args) : Option.none(),
-  )
-  if (Option.isSome(reason)) {
-    const ok = yield* hooks.confirm(reason.value)
-    if (!ok) {
-      yield* hooks.toolStart(call.name, "(denied)")
-      yield* hooks.toolDone(call.name, false, "denied by user")
-      yield* Effect.annotateCurrentSpan("success", false)
-      yield* Effect.annotateCurrentSpan("denied", true)
-      return {
-        name: call.name,
-        output: "User denied execution",
-        success: false,
-      }
-    }
-  }
-
   // Preview = ordered arg values, truncated.
   const preview = Object.values(call.args)
     .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
     .join(", ")
   yield* hooks.toolStart(call.name, preview)
 
-  // Convert any tool error into a ToolResult(success: false). Tool errors
-  // are *not* turn-fatal — the model can recover.
-  // A defect (a throw inside the tool's Effect) is folded in too — it must
-  // not escalate into an "Unknown turn error" that stops the whole agent.
+  // Suspend construction too, so a synchronous throw follows the same
+  // error path as a defect inside the returned Effect.
+  const controller = new AbortController()
   let deferCompletion = false
-  const outcome = yield* Effect.either(
-    tool.execute(call.args, { deferCompletion: () => { deferCompletion = true } }).pipe(
-      Effect.catchAllDefect((defect) =>
-        Effect.fail(
-          new ToolExecutionError({
-            name: call.name,
-            message: defect instanceof Error ? defect.message : String(defect),
-            cause: defect,
-          }),
-        ),
-      ),
-    ),
+  let data: unknown
+  const execute = Effect.suspend(() => tool.execute(call.args, {
+    input: typedInput(tool.arguments, call.input ?? call.args),
+    signal: controller.signal,
+    setData: (value) => { data = value },
+    deferCompletion: () => { deferCompletion = true },
+  }))
+  // The parent owns cancellation. Notify the external driver before waiting
+  // for child finalizers, which may themselves be waiting on that driver.
+  const output = yield* Effect.acquireUseRelease(
+    Effect.forkChild(execute),
+    Fiber.join,
+    (fiber, exit) => Exit.hasInterrupts(exit)
+      ? Effect.sync(() => controller.abort()).pipe(Effect.andThen(Fiber.interrupt(fiber)))
+      : Effect.void,
+  ).pipe(
+    // Preserve all reasons. Effect can promote typed failures to defects
+    // when an additional defect occurs during cleanup.
+    Effect.catchCause(cause => Effect.failCause(Cause.fromReasons(cause.reasons.map(reason => {
+      if (!Cause.isDieReason(reason)) return reason
+      const defect = reason.defect
+      return Cause.makeFailReason(isAgentError(defect) ? defect : new ToolExecutionError({
+        name: call.name,
+        message: defect instanceof Error ? defect.message : String(defect),
+        cause: defect,
+      }))
+    })))),
+    Effect.tapError(() => Effect.annotateCurrentSpan("success", false)),
   )
 
-  if (Either.isRight(outcome)) {
-    yield* hooks.toolDone(call.name, true, "ok")
-    yield* Effect.annotateCurrentSpan("success", true)
-    return { name: call.name, output: outcome.right, success: true, ...(deferCompletion ? { deferCompletion: true } : {}) }
+  yield* hooks.toolDone(call.name, true, "ok")
+  yield* Effect.annotateCurrentSpan("success", true)
+  return {
+    name: call.name, output, success: true,
+    ...(deferCompletion ? { deferCompletion: true } : {}),
+    ...(data !== undefined && { data }),
   }
-  const msg = renderToolError(outcome.left)
-  yield* hooks.toolDone(call.name, false, msg)
-  yield* Effect.annotateCurrentSpan("success", false)
-  return { name: call.name, output: msg, success: false }
 })
 
 // ----------------------------------------------------------------------------
@@ -625,27 +673,6 @@ const dispatchBuiltin = (
     yield* hooks.toolDone(call.name, result.success, doneText)
     return result
   })
-
-// ----------------------------------------------------------------------------
-// Render an AgentError into a string for the model.
-// ----------------------------------------------------------------------------
-
-const renderToolError = (err: AgentError): string =>
-  Match.value(err).pipe(
-    Match.tag("ToolExecutionError", (e) => e.message),
-    Match.tag(
-      "ToolNotFoundError",
-      "ToolPermissionDeniedError",
-      "AIProviderError",
-      "AgentInterruptedError",
-      "FatalAgentError",
-      "FileIOError",
-      "ShellExecError",
-      "MemoryError",
-      (e) => e.message,
-    ),
-    Match.exhaustive,
-  )
 
 // Re-export for consumers composing Forms.
 export { formatResults, toolCallsToForm }

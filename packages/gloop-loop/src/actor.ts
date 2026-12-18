@@ -46,8 +46,7 @@ import type { BuiltinIO } from "./tools/builtins.js";
 import type { ToolDefinition } from "./tools/types.js";
 import {
   run as runCore,
-  Continue,
-  eval_,
+  resumeToolBatch,
   mkWorld,
   AbortError,
   raceAbort,
@@ -403,6 +402,11 @@ export interface HydrateOptions {
   history?: "committed" | "latest";
 }
 
+export interface ResumeOptions extends AgentLoopOptions, HydrateOptions {
+  /** Cancel loading the session. Does not affect subsequent turns. */
+  signal?: AbortSignal;
+}
+
 // ============================================================================
 // AgentLoop
 // ============================================================================
@@ -592,13 +596,15 @@ export class AgentLoop implements HookTarget {
    * else's log would silently produce an empty conversation.
    */
   static async resume(
-    opts: AgentLoopOptions & HydrateOptions,
+    opts: ResumeOptions,
   ): Promise<AgentLoop> {
-    const { requeue, history, recovery, ...rest } = opts;
+    const { requeue, history, recovery, signal, ...rest } = opts;
+    signal?.throwIfAborted();
     const log = rest.eventLog ?? new EventLog({ store: rest.store, strict: rest.strictPersistence, retainChunks: rest.retainChunks });
     const release = log.acquireWriter();
     try {
-      const loaded = await log.load();
+      const loaded = await log.load(signal);
+      signal?.throwIfAborted();
       const id = rest.id ?? "agent";
       const owners = new Set(loaded.map((e) => e.agent));
       if (owners.size > 0 && !owners.has(id)) {
@@ -817,13 +823,13 @@ export class AgentLoop implements HookTarget {
     if (!pending || pending.callId !== callId) throw new Error(`No pending call with id ${callId}`);
     const text = typeof result === "string" ? result : JSON.stringify(result);
     if (text === undefined) throw new TypeError("Expected text or a JSON result");
-    const cap = this.registry.get(pending.toolName)?.maxOutputChars
+    const cap = this.registry.get(pending.batch?.toolName ?? pending.toolName)?.maxOutputChars
       ?? this.options.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
     const content = toolOutput(text, cap, pending.loadedMethods);
     const message = pending.message;
 
     this.parked = undefined;
-    this.continuation = { message, llmCalls: pending.llmCalls };
+    this.continuation = { message, llmCalls: pending.llmCalls, batch: pending.batch };
     this.convo.append({ role: "tool", toolCallId: pending.toolCallId, content });
     const done = new Promise<void>((resolve, reject) => {
       this.pendingSends.set(pending.turnId, { resolve, reject });
@@ -1254,8 +1260,7 @@ export class AgentLoop implements HookTarget {
               if (continuation) {
                 // Commit the response before the next provider request.
                 await this.flush();
-                this.world.llmCalls = continuation.llmCalls;
-                await eval_(Continue(), this.world, this.effects, this.loopConfig);
+                await resumeToolBatch(this.world, this.effects, this.loopConfig, continuation);
               } else if (msg.role === "system") {
                 // System messages update the conversation's system prompt and
                 // do NOT call the LLM.  They still go through the normal
@@ -1280,7 +1285,7 @@ export class AgentLoop implements HookTarget {
           // Provider IDs may repeat across turns or imported histories.
           const callId = crypto.randomUUID();
           this.parked = { callId, toolCallId, toolName: err.toolName, args: err.args,
-            payload: err.payload, message: msg, turnId, llmCalls: this.world.llmCalls,
+            payload: err.payload, message: msg, turnId, llmCalls: this.world.llmCalls, batch: err.batch,
             ...(err.loadedMethods && { loadedMethods: err.loadedMethods }) };
         } else if (err instanceof AbortError) {
           failure = err;

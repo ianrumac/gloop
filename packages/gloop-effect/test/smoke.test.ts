@@ -18,7 +18,7 @@ describe("Agent — smoke", () => {
       })
 
       // Fork a listener that stops at the first TurnEnd.
-      const listener = yield* Effect.fork(
+      const listener = yield* Effect.forkChild(
         agent.events.pipe(
           Stream.takeUntil((e) => e._tag === "TurnEnd"),
           Stream.runForEach((e) =>

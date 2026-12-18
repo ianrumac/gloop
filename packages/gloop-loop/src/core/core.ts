@@ -9,12 +9,12 @@
  */
 
 import { methodDeclarations, placeTools, usageOf } from "../codemode/sdk.js";
-import { SuspendedCall, Suspension } from "../suspend.js";
+import { SuspendedCall, Suspension, type ContinuationState } from "../suspend.js";
 import type { AIConversation } from "../ai/builder.js";
 import type { JsonTool, JsonToolCall, Reasoning, Usage } from "../ai/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { ToolCall, ToolResult } from "../tools/types.js";
-import { jsonToolCallsToToolCalls } from "../tools/parser.js";
+import { jsonToolCallsToToolCalls, normalizeToolCallIds } from "../tools/parser.js";
 import { requiresConfirmation } from "../tools/validator.js";
 import { toolOutput, truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "../tools/output.js";
 import type { Skill } from "../skills.js";
@@ -173,11 +173,11 @@ export interface World {
   llmCalls: number;
   /**
    * The assistant response whose tool calls are about to be invoked.
-   * Set by `evalThink` when the model returns id-bearing tool calls;
+   * Set by `evalThink` when the model returns tool calls;
    * consumed by `evalInvoke`, which records the assistant `toolCalls`
    * message and its `role: "tool"` responses into history atomically.
    */
-  pendingToolCalls?: { text: string; calls: JsonToolCall[]; reasoning?: Reasoning } | null;
+  pendingToolCalls?: { text: string; calls: JsonToolCall[]; reasoning?: Reasoning; synthetic?: boolean } | null;
   signal?: AbortSignal;
   /** Optional tracer. When undefined, every `withSpan` short-circuits. */
   tracer?: Tracer;
@@ -527,6 +527,15 @@ function chainSpawns(tasks: string[], then: Continuation): Form {
  * interpreter over the Form ADT (gloop-effect).
  */
 export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: ToolCall) => string | null, completionEnabled = true): Form {
+  return batchToForm(toolCalls, classifySpawn, completionEnabled, false);
+}
+
+function batchToForm(
+  toolCalls: ToolCall[],
+  classifySpawn: ((call: ToolCall) => string | null) | undefined,
+  completionEnabled: boolean,
+  synthetic: boolean,
+): Form {
   if (toolCalls.length === 0) return Nil;
 
   // Separate control forms from regular calls
@@ -539,13 +548,17 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
     c => !completionEnabled || c.name !== "CompleteTask"
   );
 
+  // Only continue from native history when each call has a provider ID.
+  // Legacy hosts get formatted results as a synthetic user message.
+  const native = !synthetic && toolCalls.every((c) => c.id);
+
   // Terminal forms: complete (optionally preceded by tool invocations)
   if (completeCall) {
     const summary = completeCall.args.summary ?? "Task complete";
     if (!regularCalls.length) return Done(summary);
     return Invoke(regularCalls, (results) => {
       if (results.some(r => !r.success || r.deferCompletion)) {
-        return regularCalls.every(c => c.id) ? Continue() : Think(formatResults(results));
+        return native ? Continue() : Think(formatResults(results));
       }
       return Done(summary);
     });
@@ -560,12 +573,6 @@ export function toolCallsToForm(toolCalls: ToolCall[], classifySpawn?: (call: To
     if (task) spawnTasks.push(task);
     else plainCalls.push(call);
   }
-
-  // When every call carries a provider id, results are recorded natively in
-  // history by evalInvoke (assistant toolCalls + role:"tool" responses), so
-  // the follow-up think continues from history instead of receiving the
-  // results as a synthetic user message.
-  const native = regularCalls.every((c) => c.id);
 
   // No spawns: invoke tools, think with results
   if (spawnTasks.length === 0) {
@@ -915,15 +922,14 @@ async function evalThink(
                   streamOpen = false;
                   fx.streamDone();
                 }
-                if (err instanceof AbortError) {
-                  await stream.cancel().catch(() => {});
-                  if (fullText) {
-                    appendHistory(world, fx, { role: "assistant", content: fullText }, true);
-                  }
-                } else {
-                  if (err instanceof LlmIdleTimeoutError) {
-                    await stream.cancel().catch(() => {});
-                  }
+                // Close a failed stream even when the provider failed before
+                // the first chunk. A broken cancel must not hide the original
+                // failure or keep a timed-out turn alive.
+                void Promise.resolve().then(() => stream.cancel()).catch(() => {});
+                if (fullText) {
+                  appendHistory(world, fx, { role: "assistant", content: fullText }, true);
+                }
+                if (!(err instanceof AbortError)) {
                   fx.record?.({ type: "llm_error", error: toErrorInfo(err), attempt });
                 }
                 throw err;
@@ -980,29 +986,22 @@ async function evalThink(
     // A response cut off by max_tokens usually ends mid-arguments — say so,
     // so the model retries with a smaller call instead of the same one.
     const truncated = llmResult.finishReason === "length";
-    const toolCalls = jsonToolCallsToToolCalls(
-      [...llmResult.toolCalls],
-      tools,
-    ).map((c) =>
-      truncated && c.parseError !== undefined
-        ? { ...c, parseError: `${c.parseError}; the response hit the max_tokens limit, so the arguments were probably cut off — split large content into smaller calls` }
-        : c,
-    );
+    // Correlate each result with exactly one call, even if a provider
+    // omits or repeats IDs. A suspension must preserve the whole batch.
+    const synthetic = llmResult.toolCalls.some((call) => !call.id);
+    const calls = normalizeToolCallIds(llmResult.toolCalls);
+    const toolCalls = jsonToolCallsToToolCalls(calls, tools, truncated);
     fx.log?.("TOOL_CALLS", JSON.stringify(toolCalls));
-    // Stash the response so evalInvoke can record the assistant's tool calls
-    // and their results natively in history.  Only when every call has a
-    // provider id — otherwise there is nothing to correlate results against.
-    if (llmResult.toolCalls.every((c) => c.id)) {
-      world.pendingToolCalls = {
-        text: llmResult.text,
-        calls: [...llmResult.toolCalls],
-        ...(llmResult.reasoning && { reasoning: llmResult.reasoning }),
-      };
-    }
+    world.pendingToolCalls = {
+      text: llmResult.text,
+      calls,
+      synthetic,
+      ...(llmResult.reasoning && { reasoning: llmResult.reasoning }),
+    };
     if (truncated && toolCalls.some(c => c.name === "CompleteTask")) {
       throw new Error("Incomplete CompleteTask response (length)");
     }
-    const nextForm = toolCallsToForm(toolCalls, undefined, !!tools.get("CompleteTask"));
+    const nextForm = batchToForm(toolCalls, undefined, !!tools.get("CompleteTask"), synthetic);
     return eval_(nextForm, world, fx, config);
   }
 
@@ -1038,6 +1037,9 @@ function recordNativeToolMessages(
   const pending = world.pendingToolCalls;
   if (!pending) return;
   world.pendingToolCalls = null;
+  // Legacy providers expect results in a synthetic user message. A paused
+  // turn needs native IDs instead so its answer can arrive in a later process.
+  if (pending.synthetic && !waitingId) return;
 
   const h = world.convo.getHistory();
   const last = h[h.length - 1];
@@ -1378,6 +1380,34 @@ async function invokeOne(
     return withToolEvents(fx, call, "(unknown tool)", async () => ({ result: fail(`Unknown tool: ${call.name}`) }));
   }
 
+  // Build a short preview from declared argument order (insertion order of
+  // `call.args` matches the registry's declared argument list since the
+  // parser iterates `tool.arguments`).
+  const preview = Object.values(call.args)
+    .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
+    .join(", ");
+
+  // Check if confirmation needed — first the legacy Bash check, then tool's own askPermission
+  let danger = requiresConfirmation(call);
+  if (danger === null && tool.askPermission) {
+    danger = tool.askPermission(call.args);
+  }
+  if (danger !== null) {
+    // Route through the same `confirm` interceptor chain as form-level
+    // Confirm so policy interceptors apply to tool gating too.
+    const approved = await chainBoundary(
+      world.interceptors,
+      "confirm",
+      (ctx) => fx.confirm(ctx.command, world.signal),
+    )({ command: danger } as ConfirmContext);
+    if (!approved) {
+      return withToolEvents(fx, call, preview, async () => ({
+        result: fail("User denied execution"),
+        done: "denied by user",
+      }));
+    }
+  }
+
   // A spawn-classified call (e.g. `Bash("gloop --task …")`) is a tool call
   // whose "execute" is another agent: run it through the spawn boundary
   // and record the result exactly like a tool result.
@@ -1435,34 +1465,6 @@ async function invokeOne(
         ? { result: ok(`Remembered: ${content}`), done: "remembered" }
         : { result: ok(`Forgot: ${content}`), done: "forgotten" };
     });
-  }
-
-  // Build a short preview from declared argument order (insertion order of
-  // `call.args` matches the registry's declared argument list since the
-  // parser iterates `tool.arguments`).
-  const preview = Object.values(call.args)
-    .map((v) => `"${v.substring(0, 40)}${v.length > 40 ? "..." : ""}"`)
-    .join(", ");
-
-  // Check if confirmation needed — first the legacy Bash check, then tool's own askPermission
-  let danger = requiresConfirmation(call);
-  if (danger === null && tool.askPermission) {
-    danger = tool.askPermission(call.args);
-  }
-  if (danger !== null) {
-    // Route through the same `confirm` interceptor chain as form-level
-    // Confirm so policy interceptors apply to tool gating too.
-    const approved = await chainBoundary(
-      world.interceptors,
-      "confirm",
-      (ctx) => fx.confirm(ctx.command, world.signal),
-    )({ command: danger } as ConfirmContext);
-    if (!approved) {
-      return withToolEvents(fx, call, preview, async () => ({
-        result: fail("User denied execution"),
-        done: "denied by user",
-      }));
-    }
   }
 
   // A result handed to code is data for the program, not context for the
@@ -1623,6 +1625,18 @@ async function evalInvoke(
       const pause = err instanceof SuspendedCall ? err : new SuspendedCall(call.name, call.args, err.payload);
       pause.toolCallId = call.id || crypto.randomUUID();
       pause.loadedMethods = loadedMethods();
+      pause.batch = {
+        toolName: call.name,
+        toolCalls: world.toolCalls + results.length + 1,
+        refreshPending: world.refreshPending,
+        ...(config?.compactAtTokens && {
+          toolSchemaChars: world.toolSchemaChars,
+          lastUsage: world.lastUsage,
+          requestEstimate: world.requestEstimate,
+          compactArmed: world.compactArmed,
+          compactRetryAt: world.compactRetryAt,
+        }),
+      };
       // Keep native history well-formed even with an id-less provider. Never
       // run trailing calls or accept a completion from the suspended batch.
       world.pendingToolCalls ??= {
@@ -1652,6 +1666,38 @@ async function evalInvoke(
   recordNativeToolMessages(world, fx, results,
     results.some(r => !r.success || r.deferCompletion) ? "Completion deferred because a tool failed or requires review." : undefined);
 
+  await finishToolBatch(world, fx, config, calls.length);
+
+  // Continue with the results
+  const nextForm = then(results);
+  return eval_(nextForm, world, fx, config);
+}
+
+/** Continue from a persisted answer without replaying any tool or snippet. */
+export async function resumeToolBatch(
+  world: World,
+  fx: Effects,
+  config: LoopConfig | undefined,
+  { llmCalls, batch }: ContinuationState,
+): Promise<void> {
+  if (world.signal?.aborted) throw new AbortError();
+  world.llmCalls = llmCalls;
+  if (batch) {
+    world.toolCalls = batch.toolCalls;
+    world.refreshPending = batch.refreshPending;
+    world.toolSchemaChars = batch.toolSchemaChars;
+    world.lastUsage = batch.lastUsage;
+    world.requestEstimate = batch.requestEstimate;
+    world.compactArmed = batch.compactArmed;
+    world.compactRetryAt = batch.compactRetryAt;
+  }
+  // Old logs lack the full count, but at least the paused call ran.
+  await finishToolBatch(world, fx, config, batch ? 0 : 1);
+  return eval_(Continue(), world, fx, config);
+}
+
+/** Run only once all results, including any durable answer, are in history. */
+async function finishToolBatch(world: World, fx: Effects, config: LoopConfig | undefined, callCount: number) {
   // Refresh the system prompt if a Reload ran (directly, or from code).
   if (world.refreshPending) {
     world.refreshPending = false;
@@ -1659,11 +1705,7 @@ async function evalInvoke(
   }
 
   // Automatic context compaction (tool-call interval / token threshold)
-  await autoCompact(world, fx, config, calls.length);
-
-  // Continue with the results
-  const nextForm = then(results);
-  return eval_(nextForm, world, fx, config);
+  await autoCompact(world, fx, config, callCount);
 }
 
 // ============================================================================

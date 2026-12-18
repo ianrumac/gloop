@@ -2,6 +2,17 @@
 
 All notable changes to `@hypen-space/gloop-loop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [0.10.0]
+
+### Added
+- Pass an `AbortSignal` to `AgentLoop.resume` to cancel a store read. Custom stores can use the optional signal in `load(signal)` to stop the underlying work.
+
+### Fixed
+- Cancelled reads release the writer lease and late results cannot overwrite a retried session.
+- Resuming a paused tool batch preserves deferred reloads, context compaction, token accounting and the outer code tool’s output limit across restarts.
+- Tool results stay visible when a batch includes missing or repeated call IDs. Truncated calls with empty arguments cannot run with unintended defaults.
+- Failed streams retain partial text and cancel the provider once. The Dynamic Worker executor releases RPC handles on cancellation and rejects malformed results.
+
 ## [0.9.0]
 
 ### Added

@@ -70,7 +70,7 @@ describe("Agent — tool execution", () => {
           tools: [echoTool],
         })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) =>
@@ -127,7 +127,7 @@ describe("Agent — tool execution", () => {
           tools: [flakyTool],
         })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) =>
@@ -183,7 +183,7 @@ describe("Agent — tool execution", () => {
 
         // Listen + auto-approve confirm_request when it fires.
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) =>
@@ -239,7 +239,7 @@ describe("Agent — tool execution", () => {
           tools: [guardedTool],
         })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) =>

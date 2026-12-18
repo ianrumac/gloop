@@ -47,10 +47,7 @@ export interface AIProviderImpl {
   readonly stream: (config: AIRequestConfig) => StreamResponse
 }
 
-export class AIProvider extends Context.Tag("gloop/AIProvider")<
-  AIProvider,
-  AIProviderImpl
->() {}
+export class AIProvider extends Context.Service<AIProvider, AIProviderImpl>()("gloop/AIProvider") {}
 
 // ============================================================================
 // Helpers for consumers
@@ -58,7 +55,7 @@ export class AIProvider extends Context.Tag("gloop/AIProvider")<
 
 /**
  * Drain a `StreamResponse`: emit each chunk through `onChunk`, then resolve
- * with the final `AIResponse`. Interruption cancels the underlying stream.
+ * with the final `AIResponse`. Failure or interruption cancels the underlying stream.
  */
 export const consumeStream = (
   response: StreamResponse,
@@ -68,7 +65,7 @@ export const consumeStream = (
     yield* response.chunks.pipe(Stream.runForEach(onChunk))
     return yield* response.result
   }).pipe(
-    Effect.onInterrupt(() => response.cancel),
+    Effect.onError(() => response.cancel),
   )
 
 /** Extract just the tool calls from a completed AIResponse. */

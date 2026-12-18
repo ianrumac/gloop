@@ -18,6 +18,6 @@
     "verbatimModuleSyntax": true,
     "plugins": [{ "name": "@effect/language-service" }]
   },
-  "include": ["src"],
-  "exclude": ["node_modules", "dist", "test"]
+  "include": ["src", "test", "scripts"],
+  "exclude": ["node_modules", "dist"]
 }

@@ -82,6 +82,10 @@ gloop graph --html # write a self-contained interactive log viewer next to the l
 
 `OPENROUTER_API_KEY` must be set (gloop exits with a one-line hint if it isn't), unless `OPENROUTER_BASE_URL` points at another OpenAI-compatible endpoint. If streams from such an endpoint fail on `usage: null` chunks, set `GLOOP_STREAM_USAGE=0` (token totals then read 0). Streams must report a finish reason. Only use `GLOOP_ALLOW_MISSING_FINISH_REASON=1` with endpoints that omit it, as truncated responses may then appear complete. `gloop --help` lists everything.
 
+### Tool activity
+
+The interactive CLI groups consecutive successful calls into one line, such as `✔ ReadFile ×4 · Bash ×2`. Press **Ctrl+O** to show or hide the last 100 successful call previews. Use **↑** and **↓** to page through them. Running calls, failures, denials, and approval prompts stay visible. The session log and headless output keep individual events.
+
 ### Recovery and limits
 
 A crash can leave file changes or subprocess effects on disk. If an unfinished turn started tools, inspect the session with `gloop graph --html` and check those effects before resuming. `GLOOP_RECOVERY=skip gloop --resume` restores the committed history without replaying pending work. `GLOOP_RECOVERY=retry gloop --resume` explicitly retries it. Normal resumes need no flag.

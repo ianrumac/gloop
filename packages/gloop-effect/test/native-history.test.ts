@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "bun:test"
-import { Effect, Either } from "effect"
+import { Effect, Result } from "effect"
 import { Agent, type Tool } from "../src/index.js"
 import { runTest, StubProviderLayer } from "./helpers.js"
 
@@ -74,16 +74,16 @@ describe("native tool-call history", () => {
           tools: [echoTool],
           maxIterations: 5,
         })
-        const result = yield* Effect.either(agent.sendSync("loop forever"))
+        const result = yield* Effect.result(agent.sendSync("loop forever"))
         yield* agent.stop
         return result
       }),
       layer,
     )
 
-    expect(Either.isLeft(outcome)).toBe(true)
-    if (Either.isLeft(outcome)) {
-      expect(String(outcome.left)).toContain("exceeded 5 LLM calls")
+    expect(Result.isFailure(outcome)).toBe(true)
+    if (Result.isFailure(outcome)) {
+      expect(String(outcome.failure)).toContain("exceeded 5 LLM calls")
     }
   })
 
@@ -99,16 +99,16 @@ describe("native tool-call history", () => {
           system: "t",
           llmIdleTimeoutMs: 20,
         })
-        const result = yield* Effect.either(agent.sendSync("hang"))
+        const result = yield* Effect.result(agent.sendSync("hang"))
         yield* agent.stop
         return result
       }),
       layer,
     )
 
-    expect(Either.isLeft(outcome)).toBe(true)
-    if (Either.isLeft(outcome)) {
-      expect(String(outcome.left)).toContain("no output for 20ms")
+    expect(Result.isFailure(outcome)).toBe(true)
+    if (Result.isFailure(outcome)) {
+      expect(String(outcome.failure)).toContain("no output for 20ms")
     }
   })
 })
