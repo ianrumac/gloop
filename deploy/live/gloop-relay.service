@@ -1,0 +1,14 @@
+[Unit]
+Description=gloop live relay (stream to the landing page)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=@ETC@/agent.env
+EnvironmentFile=@ETC@/relay.env
+ExecStart=@OPT@/bun @DEPLOY@/relay.ts
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

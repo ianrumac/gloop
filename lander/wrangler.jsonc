@@ -1,8 +1,19 @@
 {
   "name": "gloop",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-02-20",
   "assets": {
-    "directory": "./dist"
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // The live stream and the LLM gateway; everything else is static.
+    "run_worker_first": ["/live/*", "/llm/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "LIVE", "class_name": "LiveStream" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveStream"] }],
+  "vars": {
+    "ALLOWED_MODELS": "deepseek/deepseek-v4-flash-0731,meta/muse-ember"
   }
+  // Secrets (wrangler secret put): OPENROUTER_API_KEY, GATEWAY_TOKEN, INGEST_TOKEN
 }
-

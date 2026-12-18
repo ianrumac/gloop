@@ -329,6 +329,10 @@ wireRebootHandler(agent, sessionLogPath, async (reason) => {
   logEvent({ type: "reboot", reason });
   await agent.stop();
   await stopTrackedChildren();
+  // Under a supervisor (deploy/live), exit 75 like the interactive
+  // launcher and let it relaunch us: a self-respawned child would escape
+  // the supervisor and run alongside the next run it starts.
+  if (process.env.GLOOP_REBOOT_EXIT === "1") process.exit(75);
   const argv = process.argv;
   Bun.spawn([argv[0]!, ...argv.slice(1)], {
     stdio: ["inherit", "inherit", "inherit"],

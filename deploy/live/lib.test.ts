@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test";
+import { backoffMs, chooseModel, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
+
+describe("redact", () => {
+  test("scrubs known secrets and key shapes", () => {
+    const out = redact("key=supersecretvalue123 and sk-or-v1-abcdefghijklmnopqrstuvwxyz0123", ["supersecretvalue123"]);
+    expect(out).not.toContain("supersecretvalue123");
+    expect(out).not.toContain("sk-or-v1-");
+    expect(out.match(/\[redacted\]/g)?.length).toBe(2);
+  });
+  test("ignores short secrets", () => {
+    expect(redact("abc def", ["abc"])).toBe("abc def");
+  });
+});
+
+describe("toStreamEvent", () => {
+  test("maps known headless events", () => {
+    const ev = toStreamEvent(JSON.stringify({ ts: 5, type: "tool_start", name: "Bash", preview: "ls -la" }));
+    expect(ev).toEqual({ ts: 5, type: "tool_start", name: "Bash", text: "ls -la" });
+  });
+  test("keeps unknown events as JSON", () => {
+    const ev = toStreamEvent(JSON.stringify({ ts: 1, type: "dream", about: "sheep" }));
+    expect(ev?.type).toBe("dream");
+    expect(ev?.text).toBe('{"about":"sheep"}');
+  });
+  test("non-JSON lines become raw events", () => {
+    expect(toStreamEvent("hello")?.type).toBe("raw");
+    expect(toStreamEvent("   ")).toBeNull();
+  });
+  test("redacts and truncates", () => {
+    const ev = toStreamEvent(JSON.stringify({ type: "tool_done", output: "TOKEN=hunter2hunter2 " + "x".repeat(10_000) }), ["hunter2hunter2"]);
+    expect(ev!.text).not.toContain("hunter2hunter2");
+    expect(ev!.text.length).toBeLessThan(4100);
+  });
+});
+
+test("truncate keeps head and tail", () => {
+  const s = "a".repeat(50) + "b".repeat(50);
+  const t = truncate(s, 20);
+  expect(t.startsWith("a")).toBe(true);
+  expect(t.endsWith("b")).toBe(true);
+});
+
+test("splitLines keeps the partial line", () => {
+  expect(splitLines("a\nb\nc")).toEqual({ lines: ["a", "b"], rest: "c" });
+  expect(splitLines("a\n")).toEqual({ lines: ["a"], rest: "" });
+});
+
+describe("shouldRevert", () => {
+  const fastFail = { exitCode: 1, durationMs: 1000 };
+  test("reverts after three fast failures with a changed harness", () => {
+    expect(shouldRevert([fastFail, fastFail, fastFail], true)).toBe(true);
+  });
+  test("never reverts an unchanged harness", () => {
+    expect(shouldRevert([fastFail, fastFail, fastFail], false)).toBe(false);
+  });
+  test("slow failures or reboots do not count", () => {
+    expect(shouldRevert([fastFail, fastFail, { exitCode: 1, durationMs: 120_000 }], true)).toBe(false);
+    expect(shouldRevert([fastFail, fastFail, { exitCode: 75, durationMs: 10 }], true)).toBe(false);
+  });
+});
+
+test("backoff grows and caps", () => {
+  expect(backoffMs(0)).toBe(2000);
+  expect(backoffMs(1)).toBe(5000);
+  expect(backoffMs(3)).toBe(20000);
+  expect(backoffMs(50)).toBe(300000);
+});
+
+describe("chooseModel", () => {
+  const allowed = ["a/one", "b/two"];
+  test("honours an allowed agent choice", () => {
+    expect(chooseModel(allowed, "b/two", 0)).toBe("b/two");
+  });
+  test("ignores a disallowed choice", () => {
+    expect(chooseModel(allowed, "evil/expensive", 0)).toBe("a/one");
+  });
+  test("falls back after repeated failures", () => {
+    expect(chooseModel(allowed, null, 1)).toBe("a/one");
+    expect(chooseModel(allowed, null, 2)).toBe("b/two");
+  });
+});
