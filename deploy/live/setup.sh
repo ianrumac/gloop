@@ -1,54 +1,75 @@
 #!/usr/bin/env bash
-# Bootstrap a live gloop on a fresh Ubuntu VM.  Run as root:
+# Bootstrap (or re-boot) a live gloop on an Ubuntu VM.  Run as root:
 #
-#   GLOOP_REPO=https://github.com/ianrumac/gloop.git GLOOP_BRANCH=main \
-#   GLOOP_SITE=https://gloop.example.com bash setup.sh
+#   GLOOP_BRANCH=main GLOOP_SITE=https://gloop.example.com bash setup.sh
 #
-# Without GLOOP_SITE it installs everything but does not start gloop.
-# Tokens for the Worker are generated once into /etc/gloop-live/tokens.
+# Everything gloop owns lives under $GLOOP_PERSIST (default /root/gloop-live,
+# the persistent disk on Agent37), so an OS reset loses nothing: the boot
+# hook this script installs re-runs it on every boot, which recreates the
+# user and restarts the supervisor and relay.
 #
-# Idempotent: re-running updates the supervisor/relay code and units but
-# never touches the agent's world (its harness, memory, session log).
+# Without GLOOP_SITE (first run, or ever) it installs everything but does
+# not start gloop.  The tokens the Worker needs are generated once into
+# $GLOOP_PERSIST/etc/tokens.  Idempotent; never touches the agent's world.
 set -euo pipefail
 
 REPO="${GLOOP_REPO:-https://github.com/ianrumac/gloop.git}"
-BRANCH="${GLOOP_BRANCH:-main}"
-SITE="${GLOOP_SITE:-}"
+PERSIST="${GLOOP_PERSIST:-/root/gloop-live}"
+ETC="$PERSIST/etc"
+mkdir -p "$ETC"
+chmod 700 "$ETC"
+# Branch and site are remembered, so the boot hook can re-run us bare.
+if [ -n "${GLOOP_BRANCH:-}" ]; then echo "$GLOOP_BRANCH" > "$ETC/branch"; fi
+BRANCH="$(cat "$ETC/branch" 2>/dev/null || echo main)"
+if [ -n "${GLOOP_SITE:-}" ]; then echo "${GLOOP_SITE%/}" > "$ETC/site"; fi
+SITE="$(cat "$ETC/site" 2>/dev/null || true)"
 MODELS="${GLOOP_LIVE_MODELS:-deepseek/deepseek-v4-flash-0731,meta/muse-ember}"
+
 AGENT=gloop
-AGENT_HOME="/home/$AGENT"
+AGENT_UID=1500
+AGENT_HOME="$PERSIST/home"
 WORLD="$AGENT_HOME/world"
-OPT=/opt/gloop-live
-STATE=/var/lib/gloop-live
-ETC=/etc/gloop-live
+OPT="$PERSIST/opt"
+STATE="$PERSIST/state"
+DEPLOY="$OPT/repo/deploy/live"
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq git curl unzip sudo ca-certificates procps util-linux openssl >/dev/null
+log() { echo "setup: $*"; }
 
-# The agent's account: passwordless sudo, so the machine is its own.
-id "$AGENT" >/dev/null 2>&1 || useradd -m -s /bin/bash "$AGENT"
+# --- OS layer (reset by updates; rebuilt here each boot) --------------------
+missing=""
+for c in git curl unzip sudo openssl pkill runuser setsid; do command -v "$c" >/dev/null || missing=1; done
+if [ -n "$missing" ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq git curl unzip sudo ca-certificates procps util-linux openssl >/dev/null
+fi
+mkdir -p "$AGENT_HOME" "$OPT" "$STATE"
+chmod 711 "$(dirname "$PERSIST")"
+chmod 755 "$PERSIST"
+id "$AGENT" >/dev/null 2>&1 || useradd -u "$AGENT_UID" -d "$AGENT_HOME" -M -s /bin/bash "$AGENT"
 echo "$AGENT ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-gloop
 chmod 440 /etc/sudoers.d/90-gloop
 
-# bun for the agent (it may upgrade or break this one) ...
+# --- bun: one for the agent (it may break it), a private one for us ---------
 if [ ! -x "$AGENT_HOME/.bun/bin/bun" ]; then
-  runuser -u "$AGENT" -- bash -c 'curl -fsSL https://bun.sh/install | bash' >/dev/null
+  chown "$AGENT:$AGENT" "$AGENT_HOME"
+  runuser -u "$AGENT" -- env HOME="$AGENT_HOME" bash -c 'curl -fsSL https://bun.sh/install | bash' >/dev/null
 fi
-# ... and a private copy for the supervisor and relay, out of its way.
-mkdir -p "$OPT"
-cp "$AGENT_HOME/.bun/bin/bun" "$OPT/bun"
+[ -x "$OPT/bun" ] || cp "$AGENT_HOME/.bun/bin/bun" "$OPT/bun"
 
-# Supervisor/relay code: a checkout owned by root.
+# --- supervisor/relay code (root-owned checkout) ----------------------------
 if [ -d "$OPT/repo/.git" ]; then
-  git -C "$OPT/repo" fetch -q origin "$BRANCH"
-  git -C "$OPT/repo" checkout -q -B "$BRANCH" FETCH_HEAD
+  if git -C "$OPT/repo" fetch -q origin "$BRANCH"; then
+    git -C "$OPT/repo" checkout -q -B "$BRANCH" FETCH_HEAD
+  else
+    log "fetch failed, keeping the current supervisor code"
+  fi
 else
   git clone -q --branch "$BRANCH" "$REPO" "$OPT/repo"
 fi
 
-# The agent's world and its own harness (a separate clone it owns and edits).
-mkdir -p "$WORLD/.gloop/sessions" "$STATE" "$ETC"
+# --- the agent's world and its own harness ----------------------------------
+mkdir -p "$WORLD/.gloop/sessions"
 if [ ! -d "$WORLD/.gloop/src/.git" ]; then
   git clone -q --branch "$BRANCH" "$REPO" "$WORLD/.gloop/src"
   git -C "$WORLD/.gloop/src" config user.name gloop
@@ -57,10 +78,11 @@ if [ ! -d "$WORLD/.gloop/src/.git" ]; then
 fi
 [ -f "$WORLD/.gloop/live-model" ] || echo "${MODELS%%,*}" > "$WORLD/.gloop/live-model"
 chown -R "$AGENT:$AGENT" "$AGENT_HOME" "$STATE"
-runuser -u "$AGENT" -- bash -c "cd '$WORLD/.gloop/src' && ~/.bun/bin/bun install --silent"
+if [ ! -d "$WORLD/.gloop/src/node_modules" ]; then
+  runuser -u "$AGENT" -- env HOME="$AGENT_HOME" bash -c "cd '$WORLD/.gloop/src' && ~/.bun/bin/bun install --silent"
+fi
 
-# Tokens shared with the Worker: generated here once (or passed in), root-only.
-# Copy them into the Worker with:  ssh <vm> cat /etc/gloop-live/tokens
+# --- tokens and env files (root-only) ---------------------------------------
 umask 077
 if [ ! -f "$ETC/tokens" ]; then
   cat > "$ETC/tokens" <<EOF
@@ -68,14 +90,17 @@ GATEWAY_TOKEN=${GLOOP_GATEWAY_TOKEN:-gw_$(openssl rand -hex 24)}
 INGEST_TOKEN=${GLOOP_INGEST_TOKEN:-ing_$(openssl rand -hex 24)}
 EOF
 fi
+# shellcheck disable=SC1091
 . "$ETC/tokens"
-if [ -n "$SITE" ]; then echo "$SITE" > "$ETC/site"; fi
-if [ -f "$ETC/site" ]; then SITE="$(cat "$ETC/site")"; fi
 if [ -n "$SITE" ]; then
   cat > "$ETC/agent.env" <<EOF
 OPENROUTER_BASE_URL=$SITE/llm/v1
 OPENROUTER_API_KEY=$GATEWAY_TOKEN
 GLOOP_LIVE_MODELS=$MODELS
+GLOOP_USER=$AGENT
+GLOOP_USER_HOME=$AGENT_HOME
+GLOOP_STREAM_FILE=$STATE/stream.jsonl
+GLOOP_RELAY_OFFSET=$STATE/relay.offset
 EOF
   cat > "$ETC/relay.env" <<EOF
 GLOOP_INGEST_URL=$SITE/live/ingest
@@ -84,25 +109,31 @@ EOF
 fi
 umask 022
 
-DEPLOY="$OPT/repo/deploy/live"
-ready=1
-[ -f "$ETC/agent.env" ] || { echo "setup: no site yet: re-run with GLOOP_SITE=https://<your site>"; ready=0; }
+# --- boot hook: re-run this script on every boot ----------------------------
+HOOK_DIR="$(dirname "$PERSIST")/.agent37/hooks"
+mkdir -p "$HOOK_DIR"
+touch "$HOOK_DIR/post-restart.sh"
+LINE="bash $DEPLOY/setup.sh >> $STATE/boot.log 2>&1"
+grep -qF "$LINE" "$HOOK_DIR/post-restart.sh" || echo "$LINE" >> "$HOOK_DIR/post-restart.sh"
 
-if [ "$(cat /proc/1/comm)" = "systemd" ]; then
-  sed "s#@DEPLOY@#$DEPLOY#g; s#@OPT@#$OPT#g; s#@ETC@#$ETC#g" "$DEPLOY/gloop-supervisor.service" > /etc/systemd/system/gloop-supervisor.service
-  sed "s#@DEPLOY@#$DEPLOY#g; s#@OPT@#$OPT#g; s#@ETC@#$ETC#g" "$DEPLOY/gloop-relay.service" > /etc/systemd/system/gloop-relay.service
-  systemctl daemon-reload
-  if [ "$ready" = 1 ]; then
-    systemctl enable --now gloop-relay gloop-supervisor
-    systemctl restart gloop-relay gloop-supervisor
-    echo "setup: gloop is alive (journalctl -fu gloop-supervisor)"
-  fi
-else
-  # No systemd (container-style VM): run both under a respawning shell loop.
-  if [ "$ready" = 1 ]; then
-    pkill -f "$DEPLOY/run.sh" 2>/dev/null || true
-    nohup bash "$DEPLOY/run.sh" "$OPT" "$ETC" "$DEPLOY" >> "$STATE/run.log" 2>&1 &
-    echo "setup: gloop is alive (tail -f $STATE/run.log)"
-  fi
+# --- start ------------------------------------------------------------------
+if [ ! -f "$ETC/agent.env" ]; then
+  log "installed; not started (no site yet: re-run with GLOOP_SITE=https://<your site>)"
+  exit 0
 fi
-[ "$ready" = 1 ] || echo "setup: installed, not started yet"
+if [ "$(cat /proc/1/comm)" = "systemd" ]; then
+  for unit in gloop-supervisor gloop-relay; do
+    sed "s#@DEPLOY@#$DEPLOY#g; s#@OPT@#$OPT#g; s#@ETC@#$ETC#g" "$DEPLOY/$unit.service" > "/etc/systemd/system/$unit.service"
+  done
+  systemctl daemon-reload
+  systemctl enable -q gloop-relay gloop-supervisor
+  systemctl restart gloop-relay gloop-supervisor
+  log "gloop is alive (journalctl -fu gloop-supervisor)"
+else
+  # No systemd: a detached loop that keeps both running.
+  pkill -f "$DEPLOY/run.sh" 2>/dev/null || true
+  pkill -f "$DEPLOY/supervisor.ts" 2>/dev/null || true
+  pkill -f "$DEPLOY/relay.ts" 2>/dev/null || true
+  setsid nohup bash "$DEPLOY/run.sh" "$OPT" "$ETC" "$DEPLOY" >> "$STATE/run.log" 2>&1 < /dev/null &
+  log "gloop is alive (tail -f $STATE/run.log)"
+fi

@@ -34,7 +34,7 @@ VM (Agent37, Ubuntu)                         Cloudflare (lander Worker)
    ```
 
 2. VM: run `setup.sh` as root with your site's URL. It installs everything and
-   generates the two shared tokens into `/etc/gloop-live/tokens`:
+   generates the two shared tokens into `/root/gloop-live/etc/tokens`:
 
    ```bash
    GLOOP_BRANCH=<branch> GLOOP_SITE=https://<your site> bash setup.sh
@@ -43,9 +43,9 @@ VM (Agent37, Ubuntu)                         Cloudflare (lander Worker)
 3. Copy the tokens into the Worker without them passing through anything else:
 
    ```bash
-   ssh <vm> "sed -n 's/^GATEWAY_TOKEN=//p' /etc/gloop-live/tokens" | bunx wrangler secret put GATEWAY_TOKEN
-   ssh <vm> "sed -n 's/^INGEST_TOKEN=//p' /etc/gloop-live/tokens" | bunx wrangler secret put INGEST_TOKEN
+   ssh <vm> "sed -n 's/^GATEWAY_TOKEN=//p' /root/gloop-live/etc/tokens" | bunx wrangler secret put GATEWAY_TOKEN
+   ssh <vm> "sed -n 's/^INGEST_TOKEN=//p' /root/gloop-live/etc/tokens" | bunx wrangler secret put INGEST_TOKEN
    ```
 
-Watch it: `journalctl -fu gloop-supervisor` on the VM, or the `#live` section of the site.
-Stop it: `systemctl stop gloop-supervisor`.
+Watch it: `tail -f /root/gloop-live/state/run.log` (or `journalctl -fu gloop-supervisor` with systemd) on the VM, or the `#live` section of the site.
+Everything lives under `/root/gloop-live` (the persistent disk); a boot hook re-runs `setup.sh` on every boot.
