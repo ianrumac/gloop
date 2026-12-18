@@ -10,6 +10,19 @@ export interface SystemPromptOptions {
   codeMode?: boolean;
 }
 
+/**
+ * `.gloop/MISSION.md` in the working directory, if present: a standing
+ * mission that opens the system prompt, before anything else.
+ */
+async function readMission(): Promise<string> {
+  try {
+    const file = Bun.file(join(process.cwd(), ".gloop", "MISSION.md"));
+    return (await file.exists()) ? (await file.text()).trim() : "";
+  } catch (_: unknown) {
+    return "";
+  }
+}
+
 export async function buildSystemPrompt(options: SystemPromptOptions = {}): Promise<string> {
   const cwd = process.cwd();
   // This file is <root>/src/core/system.ts.
@@ -18,8 +31,9 @@ export async function buildSystemPrompt(options: SystemPromptOptions = {}): Prom
   const capNote = toolOutputCapNote(options.maxToolOutput ?? 0);
   const date = new Date().toLocaleString();
   const memory = await readMemory();
+  const mission = await readMission();
 
-  let prompt = `
+  let prompt = `${mission ? `==== MISSION ====\n${mission}\n\n` : ""}
 Mindset: Lisp, Type safety, SICP, recursion, elegance, taste.
 Design: Bauhaus, Technofuturism, 1970s, Pino Tovalgia, Penguin/Pelican, Neominimalism, Brutalism.
 

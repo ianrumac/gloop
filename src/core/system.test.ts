@@ -1,7 +1,29 @@
 import { test, expect, describe } from "bun:test";
 import { buildSystemPrompt } from "./system.ts";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 describe("buildSystemPrompt", () => {
+  test("a .gloop/MISSION.md opens the prompt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gloop-mission-"));
+    const prev = process.cwd();
+    try {
+      mkdirSync(join(dir, ".gloop"));
+      writeFileSync(join(dir, ".gloop", "MISSION.md"), "be kind\n");
+      process.chdir(dir);
+      const prompt = await buildSystemPrompt();
+      expect(prompt.startsWith("==== MISSION ====\nbe kind\n")).toBe(true);
+    } finally {
+      process.chdir(prev);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("no mission file, no mission section", async () => {
+    expect(await buildSystemPrompt()).not.toContain("==== MISSION ====");
+  });
+
   test("includes cwd and date", async () => {
     const prompt = await buildSystemPrompt();
     expect(prompt).toContain(process.cwd());
