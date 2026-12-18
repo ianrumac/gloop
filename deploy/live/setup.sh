@@ -77,6 +77,10 @@ if [ ! -d "$WORLD/.gloop/src/.git" ]; then
   git -C "$WORLD/.gloop/src" tag -f gloop-last-good
 fi
 [ -f "$WORLD/.gloop/live-model" ] || echo "${MODELS%%,*}" > "$WORLD/.gloop/live-model"
+# A standing mission ($ETC/mission.md) opens a new world's system prompt.
+if [ -f "$ETC/mission.md" ] && [ ! -f "$WORLD/.gloop/MISSION.md" ]; then
+  cp "$ETC/mission.md" "$WORLD/.gloop/MISSION.md"
+fi
 chown -R "$AGENT:$AGENT" "$AGENT_HOME" "$STATE"
 if [ ! -d "$WORLD/.gloop/src/node_modules" ]; then
   runuser -u "$AGENT" -- env HOME="$AGENT_HOME" bash -c "cd '$WORLD/.gloop/src' && ~/.bun/bin/bun install --silent"

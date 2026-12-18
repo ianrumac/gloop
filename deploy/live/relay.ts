@@ -54,6 +54,7 @@ const sources: Source[] = [
     fromSessionEvent(line, SECRETS).filter((ev) => {
       // Tools are re-announced on every start: only pass on real changes.
       if (ev.type !== "tools") return true;
+      if (!ev.text.trim()) return false;
       if (ev.text === lastTools) return false;
       const first = lastTools === "";
       lastTools = ev.text;
