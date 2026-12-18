@@ -167,6 +167,7 @@ function toolArgsText(args: unknown): string {
   const a = args as Record<string, unknown>;
   if (typeof a.command === "string") return a.command;
   if (typeof a.code === "string") return a.code;
+  if (typeof a.patch === "string") return a.patch;
   const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : undefined;
   if (path) {
     const rest = Object.entries(a).filter(([k]) => k !== "path" && k !== "file_path");

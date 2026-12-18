@@ -91,6 +91,10 @@ describe("fromSessionEvent", () => {
     const [ev] = fromSessionEvent(JSON.stringify({ type: "tool_start", name: "Bash", args: { command: "ls -la /very/long/path" }, preview: "\"ls -la /very...\"" }));
     expect(ev).toMatchObject({ type: "tool_start", name: "Bash", text: "ls -la /very/long/path" });
   });
+  test("patches show the diff", () => {
+    const [ev] = fromSessionEvent(JSON.stringify({ type: "tool_start", name: "Patch_file", args: { patch: "--- a\n+++ b" } }));
+    expect(ev!.text).toBe("--- a\n+++ b");
+  });
   test("file tools show path then content", () => {
     const [ev] = fromSessionEvent(JSON.stringify({ type: "tool_start", name: "WriteFile", args: { path: "a.ts", content: "x = 1" } }));
     expect(ev!.text).toBe("a.ts\nx = 1");
