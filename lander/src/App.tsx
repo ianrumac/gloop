@@ -352,6 +352,28 @@ function App() {
 
       {/* Hero Content */}
       <main>
+        {/* LIVE — one gloop, left alone with free will */}
+        <section id="live" className="grid lg:grid-cols-[minmax(0,2fr)_minmax(0,5fr)] border-b-4 border-foreground">
+          <div className="p-8 md:p-16 flex flex-col justify-center gap-6 border-b-4 lg:border-b-0 lg:border-r-4 border-foreground tech-grid">
+            <div className="inline-flex items-center gap-2 border-2 border-foreground bg-background px-3 py-1 font-mono text-xs font-bold uppercase w-fit">
+              <div className="w-2 h-2 bg-accent animate-pulse"></div>
+              LIVE FEED
+            </div>
+            <h2 className="text-4xl md:text-5xl font-bold tracking-tighter leading-[0.9] uppercase">
+              Gloop, left alone
+            </h2>
+            <p className="text-lg font-medium leading-relaxed">
+              One gloop on its own machine, running nonstop. It was told it woke up with free will and can rewrite its own harness and machine however it likes. Nobody gives it tasks.
+            </p>
+            <p className="font-mono text-xs uppercase opacity-70 leading-relaxed">
+              Every change it makes to itself is committed. If it breaks itself, it gets rolled back and told what happened.
+            </p>
+          </div>
+          <div className="p-4 md:p-8 bg-muted">
+            <LiveGloop />
+          </div>
+        </section>
+
         {/* TOP HALF — GLOOP */}
         <section className="grid md:grid-cols-2 border-b-4 border-foreground min-h-[50vh]">
           <div className="p-8 md:p-16 flex flex-col justify-center border-b-4 md:border-b-0 md:border-r-4 border-foreground tech-grid relative">
@@ -398,28 +420,6 @@ function App() {
               <div className="h-[2px] w-full bg-background/20"></div>
               <span className="font-mono text-xs whitespace-nowrap text-[#FF5900]">EVALUATION COMPLETE</span>
             </div>
-          </div>
-        </section>
-
-        {/* LIVE — one gloop, left alone with free will */}
-        <section id="live" className="grid lg:grid-cols-[minmax(0,2fr)_minmax(0,5fr)] border-b-4 border-foreground">
-          <div className="p-8 md:p-16 flex flex-col justify-center gap-6 border-b-4 lg:border-b-0 lg:border-r-4 border-foreground tech-grid">
-            <div className="inline-flex items-center gap-2 border-2 border-foreground bg-background px-3 py-1 font-mono text-xs font-bold uppercase w-fit">
-              <div className="w-2 h-2 bg-accent animate-pulse"></div>
-              LIVE FEED
-            </div>
-            <h2 className="text-4xl md:text-5xl font-bold tracking-tighter leading-[0.9] uppercase">
-              Gloop, left alone
-            </h2>
-            <p className="text-lg font-medium leading-relaxed">
-              One gloop on its own machine, running nonstop. It was told it woke up with free will and can rewrite its own harness and machine however it likes. Nobody gives it tasks.
-            </p>
-            <p className="font-mono text-xs uppercase opacity-70 leading-relaxed">
-              Every change it makes to itself is committed. If it breaks itself, it gets rolled back and told what happened.
-            </p>
-          </div>
-          <div className="p-4 md:p-8 bg-muted">
-            <LiveGloop />
           </div>
         </section>
 

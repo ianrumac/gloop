@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 interface LiveEvent {
   id: number;
@@ -26,10 +26,30 @@ function time(ts: number): string {
   return new Date(ts).toISOString().slice(11, 19);
 }
 
+const CLIP_CHARS = 500;
+
 function clip(text: string, lines: number): string {
   const all = text.split('\n');
-  if (all.length <= lines) return text;
-  return all.slice(0, lines).join('\n') + `\n… ${all.length - lines} more lines`;
+  let out = all.length <= lines ? text : all.slice(0, lines).join('\n');
+  if (out.length > CLIP_CHARS) out = out.slice(0, CLIP_CHARS).trimEnd() + '…';
+  if (all.length > lines) out += `\n… ${all.length - lines} more lines`;
+  return out;
+}
+
+/** Reasoning: a short preview, the rest on click. */
+function Thinking({ ev, stamp }: { ev: LiveEvent; stamp?: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const preview = ev.text.length > 220 ? ev.text.slice(0, 220).trimEnd() + '…' : ev.text;
+  const long = preview !== ev.text || ev.text.split('\n').length > 2;
+  return (
+    <div
+      onClick={() => long && setOpen((o) => !o)}
+      className={`text-[#6f6f6f] italic whitespace-pre-wrap ${long ? 'cursor-pointer hover:text-[#8f8f8c]' : ''}`}
+      title={long ? (open ? 'Collapse' : 'Expand') : undefined}
+    >
+      {stamp}∴ {open ? ev.text : clip(preview, 2)}
+    </div>
+  );
 }
 
 function Line({ ev }: { ev: LiveEvent }) {
@@ -45,7 +65,7 @@ function Line({ ev }: { ev: LiveEvent }) {
         </div>
       );
     case 'thinking':
-      return <div className="text-[#6f6f6f] italic whitespace-pre-wrap">{stamp}∴ {clip(ev.text, 6)}</div>;
+      return <Thinking ev={ev} stamp={stamp} />;
     case 'wake':
       return (
         <div className="text-[#8f8f8c] whitespace-pre-wrap border-y border-[#F4F4F0]/10 py-1 my-2">
@@ -89,6 +109,151 @@ function Line({ ev }: { ev: LiveEvent }) {
     default:
       return <div className="text-[#666] whitespace-pre-wrap">{stamp}[{ev.type}] {clip(ev.text, 4)}</div>;
   }
+}
+
+const TOOLISH = new Set(['tool_start', 'tool_output', 'tool_done', 'tool_error']);
+
+/** One tool call: what it ran, why (thinking just before it), and what came back. */
+interface Call {
+  key: number;
+  start?: LiveEvent;
+  thinking: LiveEvent[];
+  outputs: LiveEvent[];
+  failed: boolean;
+}
+
+type Item = { kind: 'event'; ev: LiveEvent } | { kind: 'calls'; key: number; calls: Call[] };
+
+/**
+ * Group runs of tool calls.  A run continues through thinking that leads
+ * into another tool call, so a model working step by step still reads as
+ * one batch; anything it says out loud ends the batch.
+ */
+function buildItems(events: LiveEvent[]): Item[] {
+  const items: Item[] = [];
+  let run: Call[] = [];
+  let pendingThinking: LiveEvent[] = [];
+  const flush = () => {
+    if (run.length) items.push({ kind: 'calls', key: run[0]!.key, calls: run });
+    run = [];
+  };
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]!;
+    if (ev.type === 'thinking') {
+      let j = i + 1;
+      while (j < events.length && events[j]!.type === 'thinking') j++;
+      if (j < events.length && TOOLISH.has(events[j]!.type)) {
+        pendingThinking.push(ev);
+        continue;
+      }
+    }
+    if (!TOOLISH.has(ev.type)) {
+      flush();
+      for (const t of pendingThinking) items.push({ kind: 'event', ev: t });
+      pendingThinking = [];
+      items.push({ kind: 'event', ev });
+      continue;
+    }
+    if (ev.type === 'tool_start') {
+      if (!run.length) for (const t of pendingThinking) items.push({ kind: 'event', ev: t });
+      run.push({ key: ev.id, start: ev, thinking: run.length ? pendingThinking : [], outputs: [], failed: false });
+      pendingThinking = [];
+      continue;
+    }
+    let call = run[run.length - 1];
+    if (!call) {
+      call = { key: ev.id, thinking: [], outputs: [], failed: false };
+      run.push(call);
+    }
+    if (ev.type === 'tool_error' || ev.ok === false) call.failed = true;
+    if (ev.type !== 'tool_error') call.outputs.push(ev);
+  }
+  flush();
+  for (const t of pendingThinking) items.push({ kind: 'event', ev: t });
+  return items;
+}
+
+function firstLine(text: string, max = 90): string {
+  const line = text.split('\n')[0] ?? '';
+  return line.length > max ? line.slice(0, max) + '…' : line;
+}
+
+function ToolCall({ call, compact }: { call: Call; compact: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ev = call.start;
+  const name = ev?.name ?? 'tool';
+  const args = ev?.text ?? '';
+  const output = call.outputs.map((o) => o.text).filter(Boolean).join('\n');
+  const long = args.split('\n').length > 3 || output.split('\n').length > 4 || args.length > CLIP_CHARS || output.length > CLIP_CHARS;
+  const showBody = compact ? open : true;
+  return (
+    <div className="group">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="text-left w-full whitespace-pre-wrap hover:bg-[#F4F4F0]/5 cursor-pointer"
+        title={open ? 'Collapse' : 'Expand'}
+      >
+        {ev && <span className="text-[#555] select-none mr-3">{time(ev.ts)}</span>}
+        <span className={`font-bold ${call.failed ? 'text-bauhaus-red' : 'text-accent'}`}>{open ? '▾' : '▸'} {name}</span>{' '}
+        <span className="text-[#bbbbbb]">{showBody ? (open ? args : clip(args, 3)) : firstLine(args)}</span>
+        {compact && !open && <span className={call.failed ? 'text-bauhaus-red' : 'text-[#555]'}>{call.failed ? '  ✖' : '  ✓'}</span>}
+      </button>
+      {showBody && (
+        <div className="pl-[5.5rem]">
+          {open && call.thinking.map((t) => <Thinking key={t.id} ev={t} />)}
+          {output && (
+            <div className={`whitespace-pre-wrap ${call.failed ? 'text-bauhaus-red' : 'text-[#777]'}`}>{open ? output : clip(output, 4)}</div>
+          )}
+          {!open && long && !compact && (
+            <button type="button" onClick={() => setOpen(true)} className="text-[#555] hover:text-[#bbbbbb] underline decoration-dotted cursor-pointer">
+              show all
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolBatch({ calls, active }: { calls: Call[]; active: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (calls.length === 1) return <ToolCall call={calls[0]!} compact={false} />;
+  const counts = new Map<string, number>();
+  for (const c of calls) {
+    const n = c.start?.name ?? 'tool';
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  }
+  const summary = [...counts].map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(' · ');
+  const failed = calls.filter((c) => c.failed).length;
+  const last = calls[calls.length - 1]!;
+  const first = calls[0]!.start;
+  return (
+    <div className="border-l-2 border-accent/40 pl-2 -ml-[10px]">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="text-left w-full whitespace-pre-wrap hover:bg-[#F4F4F0]/5 cursor-pointer"
+        title={open ? 'Collapse tool calls' : 'Expand tool calls'}
+      >
+        {first && <span className="text-[#555] select-none mr-3">{time(first.ts)}</span>}
+        <span className="text-accent font-bold">{open ? '▾' : '▸'} {calls.length} tool calls</span>
+        <span className="text-[#8f8f8c]">  {summary}</span>
+        {failed > 0 && <span className="text-bauhaus-red">  ✖ {failed}</span>}
+        {active && <span className="inline-block w-2 h-2 bg-accent animate-pulse ml-2 align-middle"></span>}
+        {!open && last.start && (
+          <span className="block text-[#666] pl-[5.5rem]">
+            {active ? 'running ' : 'last '}{last.start.name}: {firstLine(last.start.text, 80)}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="space-y-1 mt-1">
+          {calls.map((c) => <ToolCall key={c.key} call={c} compact />)}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function LiveGloop() {
@@ -149,6 +314,7 @@ export function LiveGloop() {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [events]);
 
+  const items = useMemo(() => buildItems(events), [events]);
   const lastTs = events.length ? events[events.length - 1]!.ts : 0;
   const shown: Status = status === 'live' && now - lastTs > QUIET_MS ? 'quiet' : status;
   const label = { connecting: 'CONNECTING', live: 'LIVE', quiet: 'THINKING…', offline: 'OFFLINE' }[shown];
@@ -176,7 +342,11 @@ export function LiveGloop() {
         {events.length === 0 ? (
           <div className="text-[#666]">{shown === 'offline' ? 'gloop is unreachable right now.' : 'waiting for gloop to wake up…'}</div>
         ) : (
-          events.map((ev) => <Line key={ev.id} ev={ev} />)
+          items.map((it, i) =>
+            it.kind === 'event'
+              ? <Line key={it.ev.id} ev={it.ev} />
+              : <ToolBatch key={`c${it.key}`} calls={it.calls} active={shown === 'live' && i === items.length - 1} />,
+          )
         )}
       </div>
     </div>
