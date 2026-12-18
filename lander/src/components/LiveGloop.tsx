@@ -309,10 +309,27 @@ export function LiveGloop() {
     };
   }, []);
 
-  useEffect(() => {
+  const content = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState(true);
+  const toBottom = () => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  // Stay pinned to the newest line whenever the feed changes size: new
+  // events, late font loads, batches collapsing.  Scrolling up unpins.
+  useEffect(() => {
+    if (stick.current) toBottom();
   }, [events]);
+  useEffect(() => {
+    const el = content.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) toBottom();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const items = useMemo(() => buildItems(events), [events]);
   const lastTs = events.length ? events[events.length - 1]!.ts : 0;
@@ -336,9 +353,11 @@ export function LiveGloop() {
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          setPinned(stick.current);
         }}
-        className="flex-1 overflow-y-auto p-4 font-mono text-xs md:text-sm leading-relaxed space-y-1"
+        className="flex-1 overflow-y-auto p-4 font-mono text-xs md:text-sm leading-relaxed relative"
       >
+        <div ref={content} className="space-y-1">
         {events.length === 0 ? (
           <div className="text-[#666]">{shown === 'offline' ? 'gloop is unreachable right now.' : 'waiting for gloop to wake up…'}</div>
         ) : (
@@ -347,6 +366,20 @@ export function LiveGloop() {
               ? <Line key={it.ev.id} ev={it.ev} />
               : <ToolBatch key={`c${it.key}`} calls={it.calls} active={shown === 'live' && i === items.length - 1} />,
           )
+        )}
+        </div>
+        {!pinned && (
+          <button
+            type="button"
+            onClick={() => {
+              stick.current = true;
+              setPinned(true);
+              toBottom();
+            }}
+            className="sticky bottom-0 float-right bg-accent text-accent-foreground font-mono text-xs font-bold uppercase px-3 py-1 cursor-pointer"
+          >
+            ↓ latest
+          </button>
         )}
       </div>
     </div>
