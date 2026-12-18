@@ -11,7 +11,7 @@
  * sides of the fence.
  */
 
-import { jsonToolCallsToToolCalls as parseCalls } from "@hypen-space/gloop-loop"
+import { argumentSchema, jsonToolCallsToToolCalls as parseCalls, requiresConfirmation } from "@hypen-space/gloop-loop"
 import { Effect, Option, Ref } from "effect"
 import type {
   JsonTool,
@@ -33,8 +33,9 @@ export type { ToolArgument, ToolCall, ToolResult }
  * Tool — a named effectful operation.
  *
  * - `execute` returns an Effect whose error channel is a subtype of
- *   `AgentError`. Failures fold into `ToolResult { success: false }` at
- *   the interpreter boundary — the model can retry.
+ *   `AgentError`. Recoverable failures become `ToolResult { success: false }`
+ *   for model feedback. `FatalAgentError` and errors classified by the
+ *   host's `isFatal` abort the turn.
  * - `askPermission` returns `Some(reason)` to gate the call behind a
  *   confirmation prompt, or `None` to run immediately.
  *
@@ -45,6 +46,10 @@ export interface Tool<E extends AgentError = AgentError, R = never> {
   readonly name: string
   readonly description: string
   readonly arguments: ReadonlyArray<ToolArgument>
+  readonly maxOutputChars?: number
+  readonly retryable?: boolean
+  readonly sdk?: string
+  readonly returns?: string
   readonly askPermission?: (args: Record<string, string>) => Option.Option<string>
   readonly execute: (args: Record<string, string>, ctx?: ToolContext) => Effect.Effect<string, E, R>
 }
@@ -60,20 +65,25 @@ export type AnyTool = Tool<AgentError, never>
 // JSON bridge
 // ============================================================================
 
-export const toJsonTool = (tool: AnyTool): JsonTool => ({
-  type: "function",
-  function: {
-    name: tool.name,
-    description: tool.description,
-    parameters: {
-      type: "object",
-      properties: Object.fromEntries(
-        tool.arguments.map((a) => [a.name, { ...(a.schema ?? { type: a.type ?? "string" }), description: a.description }]),
-      ),
-      required: tool.arguments.filter(a => !a.optional).map((a) => a.name),
+export const toJsonTool = (tool: AnyTool): JsonTool => {
+  const required: string[] = []
+  const properties = Object.fromEntries(tool.arguments.map((argument) => {
+    if (!argument.optional) required.push(argument.name)
+    return [argument.name, { ...argumentSchema(argument), description: argument.description }]
+  }))
+  return {
+    type: "function",
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: {
+        type: "object",
+        properties,
+        ...(required.length > 0 && { required }),
+      },
     },
-  },
-})
+  }
+}
 
 /**
  * Convert provider-reported JSON tool calls into the `ToolCall` shape used
@@ -84,35 +94,30 @@ export const toJsonTool = (tool: AnyTool): JsonTool => ({
  * Arguments that are not valid JSON yield `args = {}` plus `parseError`:
  * the interpreter answers such a call with an error instead of executing
  * it — a response truncated mid-arguments must never be guessed into e.g.
- * a shell command.  (Matches gloop-loop's parser.)
+ * a shell command. Pass `truncated` when the provider hit its token limit
+ * so parse errors can explain why the model should split its next call.
  */
 export const jsonToolCallsToToolCalls = (
   calls: ReadonlyArray<JsonToolCall>,
   lookup: (name: string) => Option.Option<AnyTool>,
+  truncated = false,
 ): ReadonlyArray<ToolCall> =>
-  parseCalls([...calls], { get: (name) => Option.getOrUndefined(lookup(name)) })
+  parseCalls([...calls], { get: (name) => Option.getOrUndefined(lookup(name)) }, truncated)
 
 // ============================================================================
 // Confirmation heuristics — shared with gloop-loop's Bash rm guard
 // ============================================================================
 
-const DANGEROUS_BASH_PATTERNS: ReadonlyArray<RegExp> = [
-  /\brm\s+-rf?\b/,
-  /\brm\s+-fr?\b/,
-  /\brmdir\s/,
-  />\s*\/dev\/sd[a-z]/,
-  /\bmkfs\b/,
-  /\bdd\s+.*of=/,
-]
+// Keep the adapter's additional checks for disk operations.
+const DISK_OPERATIONS = [/>\s*\/dev\/sd[a-z]/, /\bmkfs\b/, /\bdd\s+.*of=/]
 
 /** Returns the reason to confirm, or None if the call can run as-is. */
 export const legacyBashConfirm = (call: ToolCall): Option.Option<string> => {
   if (call.name !== "Bash") return Option.none()
   const cmd = call.args.command ?? ""
-  for (const pat of DANGEROUS_BASH_PATTERNS) {
-    if (pat.test(cmd)) return Option.some(`Run potentially destructive command: ${cmd}`)
-  }
-  return Option.none()
+  return requiresConfirmation(call) !== null || DISK_OPERATIONS.some((pat) => pat.test(cmd))
+    ? Option.some(`Run potentially destructive command: ${cmd}`)
+    : Option.none()
 }
 
 // ============================================================================
@@ -121,6 +126,7 @@ export const legacyBashConfirm = (call: ToolCall): Option.Option<string> => {
 
 export interface ToolRegistry {
   readonly register: <E extends AgentError>(tool: Tool<E>) => Effect.Effect<void>
+  readonly registerMany: (tools: ReadonlyArray<AnyTool>) => Effect.Effect<void>
   readonly unregister: (name: string) => Effect.Effect<void>
   readonly get: (name: string) => Effect.Effect<Option.Option<AnyTool>>
   readonly has: (name: string) => Effect.Effect<boolean>
@@ -152,11 +158,19 @@ export const makeToolRegistry = (
         yield* Ref.update(ref, (m) => {
           const next = new Map(m)
           // Widen at the storage boundary: every E extends AgentError.
-          next.set(tool.name, tool as unknown as AnyTool)
+          next.set(tool.name, tool)
           return next
         })
       },
     )
+
+    const registerMany: ToolRegistry["registerMany"] = (tools) =>
+      Ref.update(ref, (m) => {
+        if (tools.length === 0) return m
+        const next = new Map(m)
+        for (const tool of tools) next.set(tool.name, tool)
+        return next
+      })
 
     const unregister = Effect.fn("ToolRegistry.unregister")(function* (name: string) {
       yield* Effect.annotateCurrentSpan("toolName", name)
@@ -169,7 +183,7 @@ export const makeToolRegistry = (
     })
 
     const get = (name: string) =>
-      Ref.get(ref).pipe(Effect.map((m) => Option.fromNullable(m.get(name))))
+      Ref.get(ref).pipe(Effect.map((m) => Option.fromNullishOr(m.get(name))))
 
     const has = (name: string) => Ref.get(ref).pipe(Effect.map((m) => m.has(name)))
 
@@ -185,11 +199,12 @@ export const makeToolRegistry = (
     )
 
     const snapshotLookup = Ref.get(ref).pipe(
-      Effect.map((m) => (name: string) => Option.fromNullable(m.get(name))),
+      Effect.map((m) => (name: string) => Option.fromNullishOr(m.get(name))),
     )
 
     return {
       register,
+      registerMany,
       unregister,
       get,
       has,

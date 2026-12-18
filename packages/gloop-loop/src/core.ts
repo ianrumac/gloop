@@ -21,6 +21,7 @@ export type {
   Reasoning,
   AIRequestConfig,
   AIResponse,
+  FinishReason,
   StreamResult,
   Usage,
   AIProvider,
@@ -41,7 +42,7 @@ export type {
 } from "./tools/types.js";
 
 export { ToolRegistry } from "./tools/registry.js";
-export { jsonToolCallsToToolCalls } from "./tools/parser.js";
+export { jsonToolCallsToToolCalls, normalizeToolCallIds } from "./tools/parser.js";
 export { requiresConfirmation } from "./tools/validator.js";
 export { truncateOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "./tools/output.js";
 
@@ -208,7 +209,7 @@ export { EventLog, MemoryEventStore, parseJsonlEvents } from "./log.js";
 
 // --- State: rebuild everything from the log ---
 export type { AgentState, TurnRecord } from "./state.js";
-export { initialState, reduce, projectState, messagesToRequeue } from "./state.js";
+export { addUsage, initialState, reduce, projectState, messagesToRequeue } from "./state.js";
 
 // --- Retry ---
 export type { RetryPolicy, RetryConfig, RetryAttemptInfo, WithRetryOptions } from "./retry.js";
@@ -277,6 +278,6 @@ export type {
 
 // --- AgentLoop: high-level actor-style entry point ---
 export { AgentLoop } from "./actor.js";
-export type { AgentLoopOptions, ContextOptions, HydrateOptions } from "./actor.js";
+export type { AgentLoopOptions, ContextOptions, HydrateOptions, ResumeOptions } from "./actor.js";
 
 export { createDynamicWorkerExecutor, type DynamicWorkerLoader } from "./codemode/dynamic-worker.js";

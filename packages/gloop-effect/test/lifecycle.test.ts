@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it } from "bun:test"
-import { Effect, Either, Fiber, Stream } from "effect"
+import { Effect, Result, Fiber, Stream } from "effect"
 import {
   Agent,
   AgentInterruptedError,
@@ -22,8 +22,8 @@ describe("Agent.interrupt", () => {
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub", system: "t" })
         // Fork sendSync and schedule an interrupt shortly after.
-        const sendFiber = yield* Effect.fork(
-          Effect.either(agent.sendSync("hi")),
+        const sendFiber = yield* Effect.forkChild(
+          Effect.result(agent.sendSync("hi")),
         )
         yield* Effect.sleep("60 millis")
         yield* agent.interrupt
@@ -32,9 +32,9 @@ describe("Agent.interrupt", () => {
       layer,
     )
 
-    expect(Either.isLeft(result)).toBe(true)
-    if (Either.isLeft(result)) {
-      expect(result.left).toBeInstanceOf(AgentInterruptedError)
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) {
+      expect(result.failure).toBeInstanceOf(AgentInterruptedError)
     }
   })
 
@@ -47,7 +47,7 @@ describe("Agent.interrupt", () => {
       Effect.gen(function* () {
         const agent = yield* Agent.make({ model: "stub", system: "t" })
         const collected: AgentEvent[] = []
-        const listener = yield* Effect.fork(
+        const listener = yield* Effect.forkChild(
           agent.events.pipe(
             Stream.takeUntil((e) => e._tag === "TurnEnd"),
             Stream.runForEach((e) =>
@@ -58,8 +58,8 @@ describe("Agent.interrupt", () => {
           ),
         )
 
-        const sendFiber = yield* Effect.fork(
-          Effect.either(agent.sendSync("hi")),
+        const sendFiber = yield* Effect.forkChild(
+          Effect.result(agent.sendSync("hi")),
         )
         yield* Effect.sleep("60 millis")
         yield* agent.interrupt
@@ -123,12 +123,12 @@ it("a plain send with a colliding ID cannot settle the next sendSync", async () 
     Effect.gen(function* () {
       const agent = yield* Agent.make({ model: "stub", system: "t" })
       yield* agent.send({ id: "msg_1" as import("../src/index.js").MessageId, role: "user", content: "first" })
-      return yield* Effect.either(agent.sendSync("second"))
+      return yield* Effect.result(agent.sendSync("second"))
     }),
     StubProviderLayer([
       { chunks: ["ok"], chunkDelayMillis: 20 },
       { chunks: ["partial"], finishReason: "length" },
     ]),
   )
-  expect(Either.isLeft(result)).toBe(true)
+  expect(Result.isFailure(result)).toBe(true)
 })

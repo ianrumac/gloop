@@ -66,9 +66,10 @@ export function createJsonlEventStore(
     acquireWriter,
     append: event => appendMany([event]),
     appendMany,
-    async load() {
+    async load(signal) {
       try {
-        const text = await readFile(path, "utf-8");
+        const text = await readFile(path, { encoding: "utf-8", signal });
+        signal?.throwIfAborted();
         separateTail = text.length > 0 && !text.endsWith("\n");
         return parseJsonlEvents(text);
       } catch (err) {

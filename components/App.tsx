@@ -5,6 +5,7 @@ import { markedTerminal } from "marked-terminal";
 import type { AgentLoop, AgentEvent } from "../src/core/core.ts";
 import { formatUsageLine, type UsageView } from "../src/core/ui.ts";
 import { rebootResumeMessage } from "../src/core/session.ts";
+import { ToolSummary, ToolHistory, useToolHistory } from "./ToolHistory.tsx";
 import ToolExecution from "./ToolExecution.tsx";
 import type { ToolStatus } from "./ToolExecution.tsx";
 import ConfirmDialog from "./ConfirmDialog.tsx";
@@ -48,6 +49,7 @@ type CommittedEntry =
   | { kind: "notice"; id: string; text: string; tone?: "warn" | "info" }
   | { kind: "user"; id: string; content: string }
   | { kind: "assistant"; id: string; content: string }
+  | { kind: "tools"; id: string; text: string }
   | { kind: "tool"; id: string; name: string; preview: string; status: ToolStatus; output?: string }
   | { kind: "memory"; id: string; type: "remember" | "forget"; content: string }
   | { kind: "system-refresh"; id: string };
@@ -106,6 +108,15 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
     setCommitted(items => items.slice(committed.length));
     setPage(p => p + 1);
   }, [committed]);
+  const { record, finish, recent, summary } = useToolHistory();
+  // Flush pending successes before each visible transcript entry. Empty
+  // model responses between tool batches do not split the group.
+  const commit = useCallback((...entries: CommittedEntry[]) => {
+    const text = finish();
+    if (text) entries.unshift({ kind: "tools", id: uid(), text });
+    if (entries.length) setCommitted(items => [...items, ...entries]);
+  }, [finish]);
+
   // Live (running) tools — shown with spinners in the dynamic area.
   const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
   // Streaming assistant text for the current turn.
@@ -162,26 +173,27 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           break;
 
         case "turn_end":
+          commit();
           // Any still-live tools become "interrupted" committed entries.
           if (liveToolsRef.current.length > 0) {
             const drained = liveToolsRef.current;
             liveToolsRef.current = [];
             setLiveTools([]);
-            setCommitted((c) => [
-              ...c,
-              ...drained.map((t) => ({
-                kind: "tool" as const,
+            commit(
+              ...drained.map((t): CommittedEntry => ({
+                kind: "tool",
                 id: t.id,
                 name: t.name,
                 preview: t.preview,
-                status: "error" as ToolStatus,
+                status: "error",
                 output: "interrupted",
               })),
-            ]);
+            );
           }
           break;
 
         case "stream_chunk":
+          if (!streamBufRef.current && event.text) commit();
           streamBufRef.current += event.text;
           if (!streamTimerRef.current) {
             streamTimerRef.current = setTimeout(() => {
@@ -195,7 +207,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           const final = streamBufRef.current.trim();
           clearStreaming();
           if (final) {
-            setCommitted((c) => [...c, { kind: "assistant", id: uid(), content: final }]);
+            commit({ kind: "assistant", id: uid(), content: final });
           }
           break;
         }
@@ -204,22 +216,21 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
         // Their individual tool calls are not shown — they overlap with the
         // turn's own and with each other.
         case "job_start":
-          setCommitted((c) => [
-            ...c,
-            { kind: "notice", id: uid(), tone: "info", text: `⧗ job ${event.id} started — ${event.kind}: ${event.title.slice(0, 80)}` },
-          ]);
+          commit({
+            kind: "notice",
+            id: uid(),
+            tone: "info",
+            text: `⧗ job ${event.id} started — ${event.kind}: ${event.title.slice(0, 80)}`,
+          });
           break;
 
         case "job_done":
-          setCommitted((c) => [
-            ...c,
-            {
-              kind: "notice",
-              id: uid(),
-              tone: event.status === "done" ? "info" : "warn",
-              text: `● job ${event.id} ${event.status} after ${Math.round(event.durationMs / 1000)}s — ${event.kind}: ${event.title.slice(0, 60)}`,
-            },
-          ]);
+          commit({
+            kind: "notice",
+            id: uid(),
+            tone: event.status === "done" ? "info" : "warn",
+            text: `● job ${event.id} ${event.status} after ${Math.round(event.durationMs / 1000)}s — ${event.kind}: ${event.title.slice(0, 60)}`,
+          });
           break;
 
         case "tool_start": {
@@ -238,15 +249,12 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           break;
 
         case "retry":
-          setCommitted((c) => [
-            ...c,
-            {
-              kind: "notice",
-              id: uid(),
-              tone: "warn",
-              text: `↻ ${event.boundary === "llm" ? "model call" : (event.name ?? "tool")} failed (${event.error.message.split("\n")[0]!.slice(0, 80)}) — retrying in ${(event.delayMs / 1000).toFixed(1)}s (${event.attempt + 1}/${event.maxAttempts})`,
-            },
-          ]);
+          commit({
+            kind: "notice",
+            id: uid(),
+            tone: "warn",
+            text: `↻ ${event.boundary === "llm" ? "model call" : (event.name ?? "tool")} failed (${event.error.message.split("\n")[0]!.slice(0, 80)}) — retrying in ${(event.delayMs / 1000).toFixed(1)}s (${event.attempt + 1}/${event.maxAttempts})`,
+          });
           break;
 
         case "tool_done": {
@@ -257,70 +265,55 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
           liveToolsRef.current = liveToolsRef.current.filter((t) => t.id !== event.id);
           setLiveTools(liveToolsRef.current);
           if (isAutoCompaction(event.name, tool.preview)) {
-            setCommitted((c) => [
-              ...c,
-              {
-                kind: "notice",
-                id: uid(),
-                tone: event.ok ? "info" : "warn",
-                text: `● ${tool.preview} → ${event.output.split("\n")[0]!.slice(0, 120)}`,
-              },
-            ]);
+            commit({
+              kind: "notice",
+              id: uid(),
+              tone: event.ok ? "info" : "warn",
+              text: `● ${tool.preview} → ${event.output.split("\n")[0]!.slice(0, 120)}`,
+            });
             break;
           }
-          const status: ToolStatus = event.ok
-            ? "success"
-            : event.output === "denied by user"
-              ? "denied"
-              : "error";
-          setCommitted((c) => [
-            ...c,
-            {
-              kind: "tool",
-              id: event.id,
-              name: event.name,
-              preview: tool.preview,
-              status,
-              output: event.output,
-            },
-          ]);
+          if (event.ok) {
+            record({ id: event.id, name: event.name, preview: tool.preview });
+            break;
+          }
+          const status: ToolStatus = event.output === "denied by user" ? "denied" : "error";
+          commit({
+            kind: "tool",
+            id: event.id,
+            name: event.name,
+            preview: tool.preview,
+            status,
+            output: event.output,
+          });
           break;
         }
 
         case "memory":
-          setCommitted((c) => [
-            ...c,
-            { kind: "memory", id: uid(), type: event.op, content: event.content },
-          ]);
+          commit({ kind: "memory", id: uid(), type: event.op, content: event.content });
           break;
 
         case "system_refreshed":
-          setCommitted((c) => [...c, { kind: "system-refresh", id: uid() }]);
+          commit({ kind: "system-refresh", id: uid() });
           break;
 
         case "task_complete":
           // The assistant's final summary — render as an assistant message.
           if (event.summary.trim()) {
-            setCommitted((c) => [
-              ...c,
-              { kind: "assistant", id: uid(), content: event.summary },
-            ]);
+            commit({ kind: "assistant", id: uid(), content: event.summary });
           }
           break;
 
         case "interrupted":
           clearStreaming();
-          setCommitted((c) => [...c, { kind: "assistant", id: uid(), content: "[Interrupted]" }]);
+          commit({ kind: "assistant", id: uid(), content: "[Interrupted]" });
           break;
 
         case "error":
           // RebootError / fatal errors are handled via wireRebootHandler in
           // bin/index.ts — they never fire as `error` events.
           clearStreaming();
-          setCommitted((c) => [
-            ...c,
-            { kind: "assistant", id: uid(), content: formatError(event.error) },
-          ]);
+          commit({ kind: "assistant", id: uid(), content: formatError(event.error) });
           break;
 
         case "fatal":
@@ -351,7 +344,7 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
       agent.offEvent(listener);
       cancelStreamRender();
     };
-  }, [agent]);
+  }, [agent, commit, record]);
 
   // ============================================================================
   // INPUT HANDLERS
@@ -361,10 +354,10 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
     (input: string) => {
       if (!agent.isRunning()) return;
       // Commit the user entry immediately — feels responsive.
-      setCommitted((c) => [...c, { kind: "user", id: uid(), content: input }]);
+      commit({ kind: "user", id: uid(), content: input });
       agent.send(input);
     },
-    [agent],
+    [agent, commit],
   );
 
   const handleEscape = useCallback(() => {
@@ -441,6 +434,8 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
                   <Text>{renderMd(entry.content)}</Text>
                 </Box>
               );
+            case "tools":
+              return <ToolSummary key={entry.id} text={entry.text} />;
             case "tool":
               return (
                 <ToolExecution
@@ -473,6 +468,8 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
 
       {/* Dynamic area — re-rendered each frame, stays at bottom */}
 
+      {summary ? <ToolSummary text={summary} /> : null}
+
       {/* Running tools (spinners) */}
       {liveTools.map((tool) => (
         <ToolExecution
@@ -501,6 +498,8 @@ export default function App({ model, rebootReason, resumed, agent, contextWindow
       {/* Confirm / AskUser dialogs */}
       {confirmReq ? <ConfirmDialog command={confirmReq.command} onResolve={handleConfirm} /> : null}
       {askReq ? <AskUserDialog question={askReq.question} onAnswer={handleAnswer} /> : null}
+
+      <ToolHistory items={recent} active={!confirmReq && !askReq} />
 
       {/* Token usage — dim, once the provider has reported any */}
       {formatUsageLine(usage) ? (

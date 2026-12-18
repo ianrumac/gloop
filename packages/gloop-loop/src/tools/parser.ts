@@ -2,6 +2,17 @@ import { typeMismatch } from "./schema.js";
 import type { ToolCall, ToolArgument } from "./types.js";
 import type { JsonToolCall } from "../ai/types.js";
 
+/** Keep the first occurrence of each provider ID. Give missing and repeated
+ * IDs their own result slots without changing the provider's response. */
+export function normalizeToolCallIds(calls: readonly JsonToolCall[]): JsonToolCall[] {
+  const seen = new Set<string>();
+  return calls.map((call) => {
+    const id = call.id && !seen.has(call.id) ? call.id : crypto.randomUUID();
+    seen.add(id);
+    return id === call.id ? call : { ...call, id };
+  });
+}
+
 /** Minimal tool lookup interface — any object with `.get(name)` will do. */
 export interface ToolLookup {
   get(name: string): { readonly arguments: ReadonlyArray<ToolArgument> } | undefined;
@@ -21,6 +32,7 @@ export interface ToolLookup {
 export function jsonToolCallsToToolCalls(
   jsonCalls: JsonToolCall[],
   registry: ToolLookup,
+  truncated = false,
 ): ToolCall[] {
   return jsonCalls.map((jc) => {
     const args: Record<string, string> = {};
@@ -30,6 +42,9 @@ export function jsonToolCallsToToolCalls(
     let parseError: string | undefined;
 
     // An empty string is how many providers spell "no arguments".
+    // When the provider ran out of tokens, an empty argument delta might
+    // be the start of a call. Don't run a tool with unintended defaults.
+    if (truncated && !raw.trim()) parseError = "missing arguments";
     if (raw.trim()) {
       try {
         const parsed = JSON.parse(raw);
@@ -68,9 +83,12 @@ export function jsonToolCallsToToolCalls(
         }
       }
     }
-    if (jc.function.name === "CompleteTask" && !parseError &&
+    if (tool && jc.function.name === "CompleteTask" && !parseError &&
         (typeof input.summary !== "string" || !input.summary.trim())) {
       parseError = "expected a non-empty summary";
+    }
+    if (truncated && parseError !== undefined) {
+      parseError += "; the response hit the max_tokens limit, so the arguments were probably cut off — split large content into smaller calls";
     }
     return {
       name: jc.function.name,

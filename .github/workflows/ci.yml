@@ -43,6 +43,25 @@ jobs:
         run: GLOOP_LIVE_TEST=1 bun test test/integration.test.ts
         timeout-minutes: 5
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Exercise Dynamic Workers locally
+        working-directory: packages/gloop-loop/examples/worker
+        timeout-minutes: 3
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          bun run tsc --noEmit --target esnext --module nodenext --skipLibCheck --strict smoke.ts
+          # npm can change into the workspace root before launching Wrangler.
+          npx --yes wrangler@4.147.0 dev smoke.ts --cwd "$PWD" --local --ip 127.0.0.1 --port 8787 --show-interactive-dev-session=false &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 45 --retry-connrefused --retry-delay 1 --max-time 10 http://127.0.0.1:8787/ |
+            grep -Fx 'worker smoke passed'
+
   cli:
     name: gloop CLI
     runs-on: ubuntu-latest
@@ -85,13 +104,18 @@ jobs:
         run: bun install --frozen-lockfile
         working-directory: .
 
-      # gloop-effect's tsc resolves gloop-loop through its built types.
+      # The package build and README examples consume the loop declarations.
       - name: Build gloop-loop
         run: bun run build
         working-directory: packages/gloop-loop
 
-      - name: Typecheck
+      - name: Typecheck Effect source, tests and scripts
         run: bun run typecheck
 
+      - name: Build and verify public API examples
+        run: |
+          bun run build
+          bun run check:examples
+
       - name: Tests
-        run: bun test
+        run: bun test --coverage

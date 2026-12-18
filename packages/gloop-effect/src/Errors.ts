@@ -6,7 +6,7 @@
  * this package is transport-agnostic — add them at the RPC layer.
  */
 
-import { Schema } from "effect"
+import { Cause, Schema } from "effect"
 
 // ============================================================================
 // Provider
@@ -17,7 +17,7 @@ export class AIProviderError extends Schema.TaggedError<AIProviderError>()(
   {
     message: Schema.String,
     /** Which provider surface failed: "complete" or "stream". */
-    op: Schema.optional(Schema.Literal("complete", "stream")),
+    op: Schema.optional(Schema.Literals(["complete", "stream"])),
     /** Model id at the time of failure, when available. */
     model: Schema.optional(Schema.String),
     /** Provider name (e.g. "openrouter"). */
@@ -73,7 +73,7 @@ export class FatalAgentError extends Schema.TaggedError<FatalAgentError>()(
     message: Schema.String,
     /** Where the fatal error originated — informs the host's recovery path. */
     phase: Schema.optional(
-      Schema.Literal("turn", "tool", "provider", "interpreter", "unknown"),
+      Schema.Literals(["turn", "tool", "provider", "interpreter", "unknown"]),
     ),
     cause: Schema.optional(Schema.Unknown),
   },
@@ -87,7 +87,7 @@ export class FileIOError extends Schema.TaggedError<FileIOError>()(
   "FileIOError",
   {
     path: Schema.String,
-    op: Schema.Literal("read", "write", "exists", "delete"),
+    op: Schema.Literals(["read", "write", "exists", "delete"]),
     message: Schema.String,
     cause: Schema.optional(Schema.Unknown),
   },
@@ -106,7 +106,7 @@ export class ShellExecError extends Schema.TaggedError<ShellExecError>()(
 export class MemoryError extends Schema.TaggedError<MemoryError>()(
   "MemoryError",
   {
-    op: Schema.Literal("remember", "forget", "read"),
+    op: Schema.Literals(["remember", "forget", "read"]),
     message: Schema.String,
     cause: Schema.optional(Schema.Unknown),
   },
@@ -131,3 +131,24 @@ export type AgentError =
   | FileIOError
   | ShellExecError
   | MemoryError
+
+// A tool can fail while a sibling or finalizer fails independently. Do not
+// let an earlier recoverable failure hide a later fatal one.
+export function selectFailure(cause: Cause.Cause<AgentError>, isFatal?: (error: AgentError) => boolean) {
+  const errors: AgentError[] = []
+  for (const reason of cause.reasons) {
+    if (Cause.isInterruptReason(reason)) continue
+    const error = Cause.isFailReason(reason) ? reason.error : reason.defect
+    if (error instanceof FatalAgentError) return { error, fatal: true }
+    if (!Cause.isFailReason(reason)) continue
+    const failure = reason.error
+    if (failure._tag === "FatalAgentError") return { error: failure, fatal: true }
+    if (failure._tag === "ToolExecutionError" && failure.cause instanceof FatalAgentError) {
+      return { error: failure.cause, fatal: true }
+    }
+    errors.push(failure)
+  }
+  const classified = isFatal && errors.find(isFatal)
+  if (classified) return { error: classified, fatal: true }
+  if (errors.length && !Cause.hasDies(cause)) return { error: errors[0]!, fatal: false }
+}

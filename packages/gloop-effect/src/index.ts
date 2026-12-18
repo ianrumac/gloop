@@ -55,6 +55,7 @@ export {
   jsonToolCallsToToolCalls,
   legacyBashConfirm,
   type Tool,
+  type AnyTool,
   type ToolArgument,
   type ToolCall,
   type ToolResult,
@@ -129,6 +130,16 @@ export {
 // --- Re-exports from gloop-loop (shared surface) --------------------------
 export type {
   Skill,
+  ToolContext,
+  ArgumentType,
+  JsonSchema,
+  FileMemoryOptions,
+  Usage,
+  Reasoning,
+  ReasoningConfig,
+  ReasoningEffort,
+  ReasoningDetail,
+  FinishReason,
   SpawnResult,
   Form,
   Message as AIMessage,
@@ -146,6 +157,7 @@ export type {
 export {
   // Form constructors
   Think,
+  Continue,
   Invoke,
   Confirm,
   Ask,
@@ -171,3 +183,6 @@ export {
   thinkInputFromSkillSubcommand,
   createInvokeSkillTool,
 } from "@hypen-space/gloop-loop"
+
+// --- Scoped interoperability with the shared Promise engine ----------------
+export { makeLoop, resumeLoop, LoopError, type LoopHandle } from "./Loop.js"

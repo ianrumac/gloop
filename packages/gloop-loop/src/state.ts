@@ -224,7 +224,7 @@ function step(s: AgentState, e: LogEvent, own: OwnedArrays | null): AgentState {
       return {
         ...s,
         pendingCall: undefined,
-        continuation: { message: pending.message, llmCalls: pending.llmCalls },
+        continuation: { message: pending.message, llmCalls: pending.llmCalls, batch: pending.batch },
         history: pushed<Message>(s.history, { role: "tool", toolCallId: pending.toolCallId, content: e.result }, own),
       };
     }

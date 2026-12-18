@@ -46,16 +46,33 @@ export type ModelId = Schema.Schema.Type<typeof ModelId>
 // Message
 // ============================================================================
 
-export const MessageRole = Schema.Literal("system", "user", "assistant")
+export const MessageRole = Schema.Literals(["system", "user", "assistant", "tool"])
 export type MessageRole = Schema.Schema.Type<typeof MessageRole>
+
+const JsonToolCall = Schema.Struct({
+  id: Schema.String,
+  type: Schema.Literal("function"),
+  function: Schema.Struct({ name: Schema.String, arguments: Schema.String }),
+})
+
+// Providers may require opaque fields such as signatures and encrypted data
+// to survive a round trip through an application's history store.
+const ReasoningDetail = Schema.StructWithRest(
+  Schema.Struct({ type: Schema.String }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
 
 export const Message = Schema.Struct({
   role: MessageRole,
   content: Schema.String,
+  toolCalls: Schema.optional(Schema.mutable(Schema.Array(JsonToolCall))),
+  toolCallId: Schema.optional(Schema.String),
+  reasoning: Schema.optional(Schema.String),
+  reasoningDetails: Schema.optional(Schema.mutable(Schema.Array(ReasoningDetail))),
 })
 export type Message = Schema.Schema.Type<typeof Message>
 
-export const AgentMessageRole = Schema.Literal("user", "system")
+export const AgentMessageRole = Schema.Literals(["user", "system"])
 export type AgentMessageRole = Schema.Schema.Type<typeof AgentMessageRole>
 
 /** Inbound message (id may be absent — the actor assigns one on enqueue). */
@@ -81,12 +98,18 @@ export type EnqueuedAgentMessage = Schema.Schema.Type<typeof EnqueuedAgentMessag
 export const ToolArgument = Schema.Struct({
   name: Schema.String,
   description: Schema.String,
+  optional: Schema.optional(Schema.Boolean),
+  type: Schema.optional(Schema.Literals(["string", "number", "integer", "boolean", "array", "object"])),
+  schema: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 })
 export type ToolArgument = Schema.Schema.Type<typeof ToolArgument>
 
 export const ToolCall = Schema.Struct({
   name: Schema.String,
-  args: Schema.Record({ key: Schema.String, value: Schema.String }),
+  args: Schema.Record(Schema.String, Schema.String),
+  input: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  id: Schema.optional(Schema.String),
+  parseError: Schema.optional(Schema.String),
 })
 export type ToolCall = Schema.Schema.Type<typeof ToolCall>
 
@@ -94,6 +117,9 @@ export const ToolResult = Schema.Struct({
   name: Schema.String,
   output: Schema.String,
   success: Schema.Boolean,
+  id: Schema.optional(Schema.String),
+  deferCompletion: Schema.optional(Schema.Boolean),
+  data: Schema.optional(Schema.Unknown),
 })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
 
@@ -107,6 +133,8 @@ export const SpawnResult = Schema.Struct({
   exitCode: Schema.Number,
   stdout: Schema.String,
   stderr: Schema.String,
+  agent: Schema.optional(Schema.String),
+  log: Schema.optional(Schema.String),
 })
 export type SpawnResult = Schema.Schema.Type<typeof SpawnResult>
 
@@ -114,7 +142,7 @@ export type SpawnResult = Schema.Schema.Type<typeof SpawnResult>
 // AgentError — re-exported as a Schema so events can carry typed errors
 // ============================================================================
 
-export const AgentErrorSchema = Schema.Union(
+export const AgentErrorSchema = Schema.Union([
   AIProviderError,
   ToolNotFoundError,
   ToolExecutionError,
@@ -124,7 +152,7 @@ export const AgentErrorSchema = Schema.Union(
   FileIOError,
   ShellExecError,
   MemoryError,
-)
+])
 export type AgentErrorSchema = Schema.Schema.Type<typeof AgentErrorSchema>
 
 // ============================================================================
@@ -174,7 +202,7 @@ export const ToolDoneEvent = Schema.TaggedStruct("ToolDone", {
 export type ToolDoneEvent = Schema.Schema.Type<typeof ToolDoneEvent>
 
 export const MemoryEvent = Schema.TaggedStruct("Memory", {
-  op: Schema.Literal("remember", "forget"),
+  op: Schema.Literals(["remember", "forget"]),
   content: Schema.String,
 })
 export type MemoryEvent = Schema.Schema.Type<typeof MemoryEvent>
@@ -212,7 +240,7 @@ export const AskRequestEvent = Schema.TaggedStruct("AskRequest", {
 })
 export type AskRequestEvent = Schema.Schema.Type<typeof AskRequestEvent>
 
-export const AgentEvent = Schema.Union(
+export const AgentEvent = Schema.Union([
   TurnStartEvent,
   TurnEndEvent,
   BusyEvent,
@@ -230,7 +258,7 @@ export const AgentEvent = Schema.Union(
   FatalEvent,
   ConfirmRequestEvent,
   AskRequestEvent,
-)
+])
 export type AgentEvent = Schema.Schema.Type<typeof AgentEvent>
 
 export type AgentEventOf<T extends AgentEvent["_tag"]> = Extract<
@@ -247,5 +275,13 @@ export const AgentConfig = Schema.Struct({
   system: Schema.optional(Schema.String),
   maxTokens: Schema.optional(Schema.Number),
   contextPruneInterval: Schema.optional(Schema.Number),
+  maxIterations: Schema.optional(Schema.Number),
+  maxToolOutputChars: Schema.optional(Schema.Number),
+  llmIdleTimeoutMs: Schema.optional(Schema.Number),
+  eventBufferSize: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  reasoning: Schema.optional(Schema.Struct({
+    effort: Schema.optional(Schema.Literals(["xhigh", "high", "medium", "low", "minimal", "none"])),
+    summary: Schema.optional(Schema.String),
+  })),
 })
 export type AgentConfig = Schema.Schema.Type<typeof AgentConfig>

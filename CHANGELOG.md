@@ -2,6 +2,15 @@
 
 All notable changes to `gloop` are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0]
+
+### Added
+- Press **Ctrl+O** to browse the last 100 successful tool calls. Use the up and down arrows to page through their previews.
+
+### Changed
+- The interactive CLI groups consecutive successful tool calls into one summary between messages. Running tools, failures, denials and approval prompts stay visible. Headless output and the session log keep individual events.
+- The CLI now uses `@hypen-space/gloop-loop` 0.10.0.
+
 ## [0.8.0]
 
 ### Added

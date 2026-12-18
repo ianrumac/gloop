@@ -1,4 +1,5 @@
 import type { CodeExecutor, ExecutorSdk, RunCodeResult } from "./index.js";
+import { raceAbort } from "../core/abort.js";
 
 /** Structural subset of Cloudflare's WorkerLoader. No runtime or Node dependencies. */
 export interface DynamicWorkerLoader {
@@ -44,16 +45,16 @@ export function createDynamicWorkerExecutor(
         return { error: sdk.signal.aborted ? "Code run ended" : String(error) };
       }
     });
-    const cancel = () => request[Symbol.dispose]?.();
-    sdk.signal.addEventListener("abort", cancel, { once: true });
     try {
-      const result = await request;
+      // Some transports leave the response pending after the remote caller
+      // disconnects. Stop waiting even when no cancellation hook is provided.
+      const result = await raceAbort(sdk.signal, request);
       if (typeof result?.ok !== "boolean" || typeof result.output !== "string") {
         throw new TypeError("Invalid response from code worker");
       }
       return { ok: result.ok, output: result.output };
     } finally {
-      sdk.signal.removeEventListener("abort", cancel);
+      if (sdk.signal.aborted) request[Symbol.dispose]?.();
     }
   };
 }

@@ -16,6 +16,7 @@
  * a parent and the sub-agents it forks end up in one causal graph.
  */
 
+import { raceAbort } from "./core/abort.js";
 import {
   type AgentEvent,
   type EventEnvelope,
@@ -35,7 +36,8 @@ export interface EventStore {
   append(event: LogEvent): void | Promise<void>;
   appendMany?(events: LogEvent[]): Promise<void>;
   /** Return every event previously persisted, in order. */
-  load(): LogEvent[] | Promise<LogEvent[]>;
+  /** A cancelled load must not write to the session. Stop reading when possible. */
+  load(signal?: AbortSignal): LogEvent[] | Promise<LogEvent[]>;
 }
 
 /** In-memory store — useful for tests and for cloning a log. */
@@ -147,13 +149,17 @@ export class EventLog {
    * dropped; `seq` continues after the highest loaded value so ids stay
    * unique across restarts.
    */
-  async load(): Promise<LogEvent[]> {
+  async load(signal?: AbortSignal): Promise<LogEvent[]> {
+    signal?.throwIfAborted();
     if (this.loaded || !this.store) {
       this.loaded = true;
       return this.events();
     }
     // A failing load leaves the log unloaded so the caller can retry.
-    const persisted = await this.store.load();
+    // Race before seeding the log. A store that ignores cancellation may
+    // finish late, after another writer has acquired this session.
+    const persisted = await raceAbort(signal, Promise.resolve(this.store.load(signal)));
+    signal?.throwIfAborted();
     this.loaded = true;
     for (const event of persisted) {
       if (!event || typeof event.seq !== "number" || typeof event.eventId !== "string") continue;

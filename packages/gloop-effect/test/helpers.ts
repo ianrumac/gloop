@@ -4,9 +4,9 @@
  * boilerplate so test bodies read like straight Effects.
  */
 
-import { Effect, Layer, Stream } from "effect"
-import type { JsonToolCall } from "@hypen-space/gloop-loop"
-import { AIProvider, type AIProviderImpl } from "../src/index.js"
+import { Effect, Layer, Stream, type Scope } from "effect"
+import type { AIRequestConfig, AIResponse, JsonToolCall } from "@hypen-space/gloop-loop"
+import { AIProvider, AIProviderError, type AIProviderImpl } from "../src/index.js"
 
 // ----------------------------------------------------------------------------
 // Scripted responses
@@ -15,7 +15,7 @@ import { AIProvider, type AIProviderImpl } from "../src/index.js"
 export interface ScriptedResponse {
   readonly chunks: ReadonlyArray<string>
   readonly reasoning?: import("@hypen-space/gloop-loop").Reasoning
-  readonly finishReason?: import("@hypen-space/gloop-loop").FinishReason
+  readonly finishReason?: AIResponse["finishReason"]
   readonly toolCalls?: ReadonlyArray<JsonToolCall>
   /**
    * If set, the stream fails *after* yielding this many chunks.
@@ -34,7 +34,7 @@ export interface StubOptions {
 
 export interface StubProvider extends AIProviderImpl {
   readonly callCount: () => number
-  readonly calls: () => ReadonlyArray<{ model: string }>
+  readonly calls: () => ReadonlyArray<AIRequestConfig>
 }
 
 /**
@@ -43,7 +43,7 @@ export interface StubProvider extends AIProviderImpl {
  */
 export const makeStubProvider = (opts: StubOptions): StubProvider => {
   let index = 0
-  const calls: Array<{ model: string }> = []
+  const calls: AIRequestConfig[] = []
 
   const next = (): ScriptedResponse => {
     const item = opts.script[Math.min(index, opts.script.length - 1)]
@@ -60,18 +60,19 @@ export const makeStubProvider = (opts: StubOptions): StubProvider => {
     name: "stub",
     complete: (req) => {
       const r = next()
-      if (opts.record !== false) calls.push({ model: req.model })
+      if (opts.record !== false) calls.push(req)
       return Effect.succeed({
         id: `stub_${index}`,
         model: req.model,
         content: r.chunks.join(""),
-        finishReason: (r.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop",
+        reasoning: r.reasoning,
+        finishReason: r.finishReason === undefined ? ((r.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop") : r.finishReason,
         toolCalls: r.toolCalls ? [...r.toolCalls] : undefined,
       })
     },
     stream: (req) => {
       const r = next()
-      if (opts.record !== false) calls.push({ model: req.model })
+      if (opts.record !== false) calls.push(req)
       const delay = r.chunkDelayMillis ?? 0
       const chunkStream = Stream.fromIterable(r.chunks).pipe(
         delay > 0
@@ -81,13 +82,16 @@ export const makeStubProvider = (opts: StubOptions): StubProvider => {
           : (s) => s,
       )
       return {
-        chunks: chunkStream,
+        chunks: r.chunksThenError === undefined ? chunkStream : chunkStream.pipe(
+          Stream.take(r.chunksThenError),
+          Stream.concat(Stream.fail(new AIProviderError({ message: "Scripted stream failed", op: "stream" }))),
+        ),
         result: Effect.succeed({
           id: `stub_${index}`,
           model: req.model,
           content: r.chunks.join(""),
           reasoning: r.reasoning,
-          finishReason: r.finishReason ?? ((r.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop"),
+          finishReason: r.finishReason === undefined ? ((r.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop") : r.finishReason,
           toolCalls: r.toolCalls ? [...r.toolCalls] : undefined,
         }),
         cancel: Effect.void,
@@ -110,7 +114,7 @@ export const StubProviderLayer = (script: ReadonlyArray<ScriptedResponse>) =>
 // ----------------------------------------------------------------------------
 
 export const runTest = <A, E>(
-  program: Effect.Effect<A, E, AIProvider>,
+  program: Effect.Effect<A, E, AIProvider | Scope.Scope>,
   layer: Layer.Layer<AIProvider> = StubProviderLayer([{ chunks: ["ok"] }]),
 ): Promise<A> =>
   Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(layer)))
