@@ -44,6 +44,19 @@ function Line({ ev }: { ev: LiveEvent }) {
           <span className="text-[#bbbbbb]">{clip(ev.text, 8)}</span>
         </div>
       );
+    case 'thinking':
+      return <div className="text-[#6f6f6f] italic whitespace-pre-wrap">{stamp}∴ {clip(ev.text, 6)}</div>;
+    case 'wake':
+      return (
+        <div className="text-[#8f8f8c] whitespace-pre-wrap border-y border-[#F4F4F0]/10 py-1 my-2">
+          {stamp}☼ {clip(ev.text, 3)}
+        </div>
+      );
+    case 'tools':
+      return <div className="text-bauhaus-yellow whitespace-pre-wrap">{stamp}⚙ tools now: {ev.text}</div>;
+    case 'tool_error':
+      return <div className="text-bauhaus-red whitespace-pre-wrap pl-[5.5rem]">✖ {ev.text}</div>;
+    case 'tool_output':
     case 'tool_done':
       return (
         <div className={`whitespace-pre-wrap pl-[5.5rem] ${ev.ok === false ? 'text-bauhaus-red' : 'text-[#777]'}`}>

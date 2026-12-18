@@ -152,3 +152,76 @@ export function chooseModel(
   const i = allowed.indexOf(preferred);
   return allowed[(i + Math.floor(consecutiveFailures / 2)) % allowed.length]!;
 }
+
+/**
+ * Events from the headless output log worth showing once the session log is
+ * relayed too: supervisor events, errors and subagent jobs.  The rest
+ * (assistant text, tool calls) comes richer from the session log.
+ */
+export function keepFromStreamFile(type: string): boolean {
+  return type.startsWith("sup_") || ["error", "retry", "reboot", "interrupted", "shutdown", "job_start", "job_done", "raw"].includes(type);
+}
+
+function toolArgsText(args: unknown): string {
+  if (!args || typeof args !== "object") return str(args);
+  const a = args as Record<string, unknown>;
+  if (typeof a.command === "string") return a.command;
+  if (typeof a.code === "string") return a.code;
+  const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : undefined;
+  if (path) {
+    const rest = Object.entries(a).filter(([k]) => k !== "path" && k !== "file_path");
+    if (rest.length === 0) return path;
+    const body = rest.map(([, v]) => (typeof v === "string" ? v : str(v))).join("\n");
+    return `${path}\n${body}`;
+  }
+  return str(a);
+}
+
+/**
+ * Turn one line of gloop's session log (the event-sourced log the agent
+ * lives in) into stream events: its thinking, what it says, the full tool
+ * calls and their outputs, memory and tool changes.  Bookkeeping events
+ * (llm_request, seq markers, …) are dropped.
+ */
+export function fromSessionEvent(line: string, secrets: readonly string[] = []): StreamEvent[] {
+  let raw: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(line);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    raw = parsed as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  const ts = typeof raw.ts === "number" ? raw.ts : Date.now();
+  const ev = (type: string, text: string, extra: Partial<StreamEvent> = {}): StreamEvent => ({
+    ts, type, text: truncate(redact(text, secrets)), ...extra,
+  });
+  switch (raw.type) {
+    case "assistant_message": {
+      const out: StreamEvent[] = [];
+      const details = Array.isArray(raw.reasoningDetails) ? raw.reasoningDetails : [];
+      const thinking = details
+        .map((d) => (d && typeof d === "object" && typeof (d as { text?: unknown }).text === "string" ? (d as { text: string }).text : ""))
+        .filter(Boolean)
+        .join("\n");
+      if (thinking.trim()) out.push(ev("thinking", thinking.trim()));
+      const content = str(raw.content).trim();
+      if (content) out.push(ev("assistant", content));
+      return out;
+    }
+    case "user_message":
+      return [ev("wake", str(raw.content))];
+    case "tool_start":
+      return [ev("tool_start", toolArgsText(raw.args ?? raw.preview), typeof raw.name === "string" ? { name: raw.name } : {})];
+    case "tool_message":
+      return [ev("tool_output", str(raw.content))];
+    case "tool_done":
+      return raw.ok === false ? [ev("tool_error", typeof raw.name === "string" ? `${raw.name} failed` : "tool failed")] : [];
+    case "memory":
+      return [ev(raw.op === "forget" ? "forget" : "remember", str(raw.content))];
+    case "tools_changed":
+      return [ev("tools", Array.isArray(raw.names) ? raw.names.join(", ") : str(raw.names))];
+    default:
+      return [];
+  }
+}

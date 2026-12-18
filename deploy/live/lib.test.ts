@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { backoffMs, chooseModel, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
+import { backoffMs, chooseModel, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
 
 describe("redact", () => {
   test("scrubs known secrets and key shapes", () => {
@@ -79,4 +79,37 @@ describe("chooseModel", () => {
     expect(chooseModel(allowed, null, 1)).toBe("a/one");
     expect(chooseModel(allowed, null, 2)).toBe("b/two");
   });
+});
+
+describe("fromSessionEvent", () => {
+  test("assistant message with reasoning gives thinking then text", () => {
+    const evs = fromSessionEvent(JSON.stringify({ type: "assistant_message", ts: 1, content: "Hello", reasoningDetails: [{ type: "reasoning.text", text: "hmm" }] }));
+    expect(evs.map((e) => e.type)).toEqual(["thinking", "assistant"]);
+    expect(evs[0]!.text).toBe("hmm");
+  });
+  test("tool start shows the full command", () => {
+    const [ev] = fromSessionEvent(JSON.stringify({ type: "tool_start", name: "Bash", args: { command: "ls -la /very/long/path" }, preview: "\"ls -la /very...\"" }));
+    expect(ev).toMatchObject({ type: "tool_start", name: "Bash", text: "ls -la /very/long/path" });
+  });
+  test("file tools show path then content", () => {
+    const [ev] = fromSessionEvent(JSON.stringify({ type: "tool_start", name: "WriteFile", args: { path: "a.ts", content: "x = 1" } }));
+    expect(ev!.text).toBe("a.ts\nx = 1");
+  });
+  test("tool output, memory, tools", () => {
+    expect(fromSessionEvent(JSON.stringify({ type: "tool_message", content: "out" }))[0]).toMatchObject({ type: "tool_output", text: "out" });
+    expect(fromSessionEvent(JSON.stringify({ type: "memory", op: "remember", content: "x" }))[0]!.type).toBe("remember");
+    expect(fromSessionEvent(JSON.stringify({ type: "tools_changed", names: ["A", "B"] }))[0]!.text).toBe("A, B");
+  });
+  test("drops bookkeeping and successful tool_done", () => {
+    expect(fromSessionEvent(JSON.stringify({ type: "llm_request" }))).toEqual([]);
+    expect(fromSessionEvent(JSON.stringify({ type: "tool_done", ok: true }))).toEqual([]);
+    expect(fromSessionEvent("garbage")).toEqual([]);
+  });
+});
+
+test("keepFromStreamFile", () => {
+  expect(keepFromStreamFile("sup_commit")).toBe(true);
+  expect(keepFromStreamFile("error")).toBe(true);
+  expect(keepFromStreamFile("assistant")).toBe(false);
+  expect(keepFromStreamFile("tool_done")).toBe(false);
 });

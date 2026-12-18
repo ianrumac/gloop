@@ -132,7 +132,13 @@ export class LiveStream extends DurableObject<Env> {
     if (pathname === "/live/ingest" && req.method === "POST") {
       let incoming: unknown;
       try {
-        incoming = ((await req.json()) as { events?: unknown }).events;
+        const body = (await req.json()) as { events?: unknown; reset?: unknown };
+        // The relay's owner can wipe the backlog (e.g. before a backfill).
+        if (body.reset === true) {
+          this.sql.exec("DELETE FROM events");
+          return json({ ok: true, reset: true });
+        }
+        incoming = body.events;
       } catch {
         return json({ error: "invalid JSON" }, 400);
       }
