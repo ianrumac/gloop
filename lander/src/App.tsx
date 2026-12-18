@@ -369,8 +369,11 @@ function App() {
               Every change it makes to itself is committed. If it breaks itself, it gets rolled back and told what happened.
             </p>
           </div>
-          <div className="p-4 md:p-8 bg-muted">
+          <div className="p-4 md:p-8 bg-muted flex flex-col gap-3">
             <LiveGloop />
+            <a href="/log/" className="self-end font-mono text-xs uppercase font-bold tracking-widest hover:text-accent hover:underline decoration-2 underline-offset-4">
+              Full log →
+            </a>
           </div>
         </section>
 

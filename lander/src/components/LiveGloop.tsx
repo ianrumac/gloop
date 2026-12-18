@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 interface LiveEvent {
   id: number;
@@ -12,6 +12,9 @@ interface LiveEvent {
 type Status = 'connecting' | 'live' | 'quiet' | 'offline';
 
 const MAX_EVENTS = 600;
+/** The full-log page keeps far more in memory. */
+const MAX_EVENTS_FULL = 50_000;
+const HISTORY_PAGE = 500;
 /** No event for this long while connected: gloop is thinking (or stuck). */
 const QUIET_MS = 3 * 60 * 1000;
 
@@ -22,18 +25,81 @@ function streamUrl(): string {
   return `${proto}://${location.host}/live/ws`;
 }
 
+/** HTTP URL for a /live/* path, on the same host as the stream. */
+function apiUrl(path: string): string {
+  const u = new URL(streamUrl());
+  u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+  u.pathname = path;
+  return u.toString();
+}
+
+/** Merge two id-sorted event lists, dropping duplicates. */
+function merge(a: LiveEvent[], b: LiveEvent[]): LiveEvent[] {
+  if (!a.length) return b;
+  if (!b.length) return a;
+  const byId = new Map<number, LiveEvent>();
+  for (const e of a) byId.set(e.id, e);
+  for (const e of b) byId.set(e.id, e);
+  return [...byId.values()].sort((x, y) => x.id - y.id);
+}
+
 function time(ts: number): string {
   return new Date(ts).toISOString().slice(11, 19);
 }
 
 const CLIP_CHARS = 500;
 
-function clip(text: string, lines: number): string {
+interface Clipped {
+  text: string;
+  /** Lines hidden by the line limit. */
+  hiddenLines: number;
+  /** Whether characters were cut by the length limit. */
+  cut: boolean;
+}
+
+function clipParts(text: string, lines: number): Clipped {
   const all = text.split('\n');
   let out = all.length <= lines ? text : all.slice(0, lines).join('\n');
-  if (out.length > CLIP_CHARS) out = out.slice(0, CLIP_CHARS).trimEnd() + '…';
-  if (all.length > lines) out += `\n… ${all.length - lines} more lines`;
-  return out;
+  const cut = out.length > CLIP_CHARS;
+  if (cut) out = out.slice(0, CLIP_CHARS).trimEnd();
+  return { text: out, hiddenLines: Math.max(0, all.length - lines), cut };
+}
+
+/**
+ * A preview of `text` cut to `lines` lines; the "… N more lines" marker
+ * expands it in place (or calls `onExpand`, for a parent that opens a
+ * whole tool call), and "show less" folds it back.
+ */
+function More({ text, lines, onExpand }: { text: string; lines: number; onExpand?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const c = clipParts(text, lines);
+  const clipped = c.cut || c.hiddenLines > 0;
+  const toggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!open && onExpand) onExpand();
+    else setOpen((o) => !o);
+  };
+  const marker = 'text-[#8f8f8c] underline decoration-dotted cursor-pointer hover:text-[#F4F4F0]';
+  if (!clipped) return <>{text}</>;
+  if (open) {
+    return (
+      <>
+        {text}
+        {'\n'}
+        <span role="button" onClick={toggle} className={marker}>show less</span>
+      </>
+    );
+  }
+  return (
+    <>
+      {c.text}
+      {c.cut && '…'}
+      {'\n'}
+      <span role="button" onClick={toggle} className={marker} title="Expand">
+        {c.hiddenLines ? `… ${c.hiddenLines} more line${c.hiddenLines === 1 ? '' : 's'}` : '… more'}
+      </span>
+    </>
+  );
 }
 
 /** Reasoning: a short preview, the rest on click. */
@@ -47,7 +113,7 @@ function Thinking({ ev, stamp }: { ev: LiveEvent; stamp?: React.ReactNode }) {
       className={`text-[#6f6f6f] italic whitespace-pre-wrap ${long ? 'cursor-pointer hover:text-[#8f8f8c]' : ''}`}
       title={long ? (open ? 'Collapse' : 'Expand') : undefined}
     >
-      {stamp}∴ {open ? ev.text : clip(preview, 2)}
+      {stamp}∴ {open ? ev.text : <More text={ev.text} lines={2} onExpand={() => setOpen(true)} />}
     </div>
   );
 }
@@ -61,7 +127,7 @@ function Line({ ev }: { ev: LiveEvent }) {
       return (
         <div className="whitespace-pre-wrap">
           {stamp}<span className="text-accent font-bold">▸ {ev.name ?? 'tool'}</span>{' '}
-          <span className="text-[#bbbbbb]">{clip(ev.text, 8)}</span>
+          <span className="text-[#bbbbbb]"><More text={ev.text} lines={8} /></span>
         </div>
       );
     case 'thinking':
@@ -69,7 +135,7 @@ function Line({ ev }: { ev: LiveEvent }) {
     case 'wake':
       return (
         <div className="text-[#8f8f8c] whitespace-pre-wrap border-y border-[#F4F4F0]/10 py-1 my-2">
-          {stamp}☼ {clip(ev.text, 3)}
+          {stamp}☼ <More text={ev.text} lines={3} />
         </div>
       );
     case 'tools':
@@ -80,7 +146,7 @@ function Line({ ev }: { ev: LiveEvent }) {
     case 'tool_done':
       return (
         <div className={`whitespace-pre-wrap pl-[5.5rem] ${ev.ok === false ? 'text-bauhaus-red' : 'text-[#777]'}`}>
-          {clip(ev.text, 6) || (ev.ok === false ? 'error' : 'ok')}
+          {ev.text ? <More text={ev.text} lines={6} /> : ev.ok === false ? 'error' : 'ok'}
         </div>
       );
     case 'error':
@@ -107,7 +173,7 @@ function Line({ ev }: { ev: LiveEvent }) {
     case 'sup_boot':
       return <div className="text-[#555] whitespace-pre-wrap">{stamp}{ev.type === 'complete' ? '— turn done —' : ev.text}</div>;
     default:
-      return <div className="text-[#666] whitespace-pre-wrap">{stamp}[{ev.type}] {clip(ev.text, 4)}</div>;
+      return <div className="text-[#666] whitespace-pre-wrap">{stamp}[{ev.type}] <More text={ev.text} lines={4} /></div>;
   }
 }
 
@@ -184,7 +250,6 @@ function ToolCall({ call, compact }: { call: Call; compact: boolean }) {
   const name = ev?.name ?? 'tool';
   const args = ev?.text ?? '';
   const output = call.outputs.map((o) => o.text).filter(Boolean).join('\n');
-  const long = args.split('\n').length > 3 || output.split('\n').length > 4 || args.length > CLIP_CHARS || output.length > CLIP_CHARS;
   const showBody = compact ? open : true;
   return (
     <div className="group">
@@ -196,19 +261,14 @@ function ToolCall({ call, compact }: { call: Call; compact: boolean }) {
       >
         {ev && <span className="text-[#555] select-none mr-3">{time(ev.ts)}</span>}
         <span className={`font-bold ${call.failed ? 'text-bauhaus-red' : 'text-accent'}`}>{open ? '▾' : '▸'} {name}</span>{' '}
-        <span className="text-[#bbbbbb]">{showBody ? (open ? args : clip(args, 3)) : firstLine(args)}</span>
+        <span className="text-[#bbbbbb]">{showBody ? (open ? args : <More text={args} lines={3} onExpand={() => setOpen(true)} />) : firstLine(args)}</span>
         {compact && !open && <span className={call.failed ? 'text-bauhaus-red' : 'text-[#555]'}>{call.failed ? '  ✖' : '  ✓'}</span>}
       </button>
       {showBody && (
         <div className="pl-[5.5rem]">
           {open && call.thinking.map((t) => <Thinking key={t.id} ev={t} />)}
           {output && (
-            <div className={`whitespace-pre-wrap ${call.failed ? 'text-bauhaus-red' : 'text-[#777]'}`}>{open ? output : clip(output, 4)}</div>
-          )}
-          {!open && long && !compact && (
-            <button type="button" onClick={() => setOpen(true)} className="text-[#555] hover:text-[#bbbbbb] underline decoration-dotted cursor-pointer">
-              show all
-            </button>
+            <div className={`whitespace-pre-wrap ${call.failed ? 'text-bauhaus-red' : 'text-[#777]'}`}>{open ? output : <More text={output} lines={4} onExpand={() => setOpen(true)} />}</div>
           )}
         </div>
       )}
@@ -256,8 +316,16 @@ function ToolBatch({ calls, active }: { calls: Call[]; active: boolean }) {
   );
 }
 
-export function LiveGloop() {
+/**
+ * The live terminal.  `full` is the /log/ page: whole-screen, and it loads
+ * earlier events as you scroll up, back to the start of gloop's life.
+ */
+export function LiveGloop({ full = false }: { full?: boolean }) {
+  const cap = full ? MAX_EVENTS_FULL : MAX_EVENTS;
   const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const prepend = useRef<{ height: number; top: number } | null>(null);
   const [status, setStatus] = useState<Status>('connecting');
   const [viewers, setViewers] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
@@ -281,12 +349,15 @@ export function LiveGloop() {
       ws.onmessage = (msg) => {
         const data = JSON.parse(msg.data as string) as { kind: string; events?: LiveEvent[]; viewers?: number };
         if (typeof data.viewers === 'number') setViewers(data.viewers);
-        if (data.kind === 'backlog' && data.events) setEvents(data.events.slice(-MAX_EVENTS));
+        if (data.kind === 'backlog' && data.events) {
+          const backlog = data.events;
+          setEvents((prev) => merge(prev, backlog).slice(-cap));
+        }
         if (data.kind === 'events' && data.events) {
           const incoming = data.events;
           setEvents((prev) => {
             const last = prev.length ? prev[prev.length - 1]!.id : 0;
-            return [...prev, ...incoming.filter((e) => e.id > last)].slice(-MAX_EVENTS);
+            return [...prev, ...incoming.filter((e) => e.id > last)].slice(-cap);
           });
         }
         setStatus('live');
@@ -331,6 +402,32 @@ export function LiveGloop() {
     return () => ro.disconnect();
   }, []);
 
+  // Full log: fetch the page before the oldest event we have, keeping the
+  // reader's place on screen while it is prepended.
+  const loadOlder = async () => {
+    if (!full || loadingOlder || !hasMore || !events.length) return;
+    setLoadingOlder(true);
+    try {
+      const res = await fetch(apiUrl('/live/history') + `?before=${events[0]!.id}&limit=${HISTORY_PAGE}`);
+      const data = (await res.json()) as { events: LiveEvent[]; more: boolean };
+      const el = scroller.current;
+      if (el) prepend.current = { height: el.scrollHeight, top: el.scrollTop };
+      setEvents((prev) => merge(data.events, prev).slice(0, cap));
+      setHasMore(data.more);
+    } catch {
+      /* try again on the next scroll */
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const p = prepend.current;
+    if (!el || !p) return;
+    el.scrollTop = p.top + (el.scrollHeight - p.height);
+    prepend.current = null;
+  }, [events]);
+
   const items = useMemo(() => buildItems(events), [events]);
   const lastTs = events.length ? events[events.length - 1]!.ts : 0;
   const shown: Status = status === 'live' && now - lastTs > QUIET_MS ? 'quiet' : status;
@@ -338,14 +435,14 @@ export function LiveGloop() {
   const dot = { connecting: 'bg-[#666]', live: 'bg-accent animate-pulse', quiet: 'bg-bauhaus-yellow', offline: 'bg-bauhaus-red' }[shown];
 
   return (
-    <div className="bg-[#111111] border-4 border-foreground flex flex-col h-[70vh] min-h-[420px]">
+    <div className={`bg-[#111111] border-4 border-foreground flex flex-col ${full ? 'h-full min-h-0' : 'h-[70vh] min-h-[420px]'}`}>
       <div className="flex items-center justify-between px-4 py-2 border-b-2 border-[#F4F4F0]/20 font-mono text-xs uppercase tracking-widest text-[#F4F4F0]">
         <span className="flex items-center gap-2">
           <span className={`w-2 h-2 ${dot}`}></span>
           {label}
         </span>
         <span className="text-[#666]">
-          gloop@world:~ {viewers !== null && `· ${viewers} watching`}
+          gloop@world:~ {viewers !== null && `· ${viewers} watching`}{full && ` · ${events.length} events`}
         </span>
       </div>
       <div
@@ -354,10 +451,20 @@ export function LiveGloop() {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           setPinned(stick.current);
+          if (full && el.scrollTop < 150) void loadOlder();
         }}
         className="flex-1 overflow-y-auto p-4 font-mono text-xs md:text-sm leading-relaxed relative"
       >
         <div ref={content} className="space-y-1">
+        {full && events.length > 0 && (
+          <div className="text-[#555] text-center py-2">
+            {loadingOlder ? 'loading earlier…' : hasMore ? (
+              <button type="button" onClick={() => void loadOlder()} className="underline decoration-dotted cursor-pointer hover:text-[#bbbbbb]">
+                load earlier
+              </button>
+            ) : '— the beginning of this life —'}
+          </div>
+        )}
         {events.length === 0 ? (
           <div className="text-[#666]">{shown === 'offline' ? 'gloop is unreachable right now.' : 'waiting for gloop to wake up…'}</div>
         ) : (

@@ -3,6 +3,7 @@
  *
  *   GET  /live/ws        WebSocket: recent backlog, then every new event
  *   GET  /live/recent    JSON: recent events (no-WebSocket fallback)
+ *   GET  /live/history   JSON: older events, ?before=<id>&limit=<n> (the /log/ page)
  *   POST /live/ingest    the VM's relay pushes events (Bearer INGEST_TOKEN)
  *   *    /llm/v1/*       OpenRouter gateway for the VM (Bearer GATEWAY_TOKEN):
  *                        holds the real key and only allows ALLOWED_MODELS,
@@ -22,7 +23,8 @@ export interface Env {
 }
 
 const BACKLOG = 300;
-const KEEP = 5000;
+const KEEP = 500_000;
+const PAGE_MAX = 1000;
 const OPENROUTER = "https://openrouter.ai/api/v1";
 
 function bearer(req: Request): string {
@@ -131,6 +133,18 @@ export class LiveStream extends DurableObject<Env> {
     }
 
     if (pathname === "/live/recent") return json({ events: this.recent() });
+
+    // Older events, oldest first: ?before=<id>&limit=<n>.
+    if (pathname === "/live/history") {
+      const q = new URL(req.url).searchParams;
+      const before = Number(q.get("before")) || Number.MAX_SAFE_INTEGER;
+      const limit = Math.min(PAGE_MAX, Math.max(1, Number(q.get("limit")) || 500));
+      const rows = this.sql
+        .exec<{ id: number; body: string }>("SELECT id, body FROM events WHERE id < ? ORDER BY id DESC LIMIT ?", before, limit)
+        .toArray();
+      const events = rows.reverse().map((r) => ({ id: r.id, ...(JSON.parse(r.body) as StreamEvent) }));
+      return json({ events, more: rows.length === limit });
+    }
 
     if (pathname === "/live/ingest" && req.method === "POST") {
       let incoming: unknown;
