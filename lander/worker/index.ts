@@ -78,6 +78,9 @@ async function gateway(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ error: { message: "not allowed" } }, 403);
   }
 
+  if (!env.OPENROUTER_API_KEY) {
+    return json({ error: { message: "gateway has no OPENROUTER_API_KEY: set it with `wrangler secret put OPENROUTER_API_KEY`" } }, 503);
+  }
   const upstream = await fetch(OPENROUTER + path + url.search, {
     method: req.method,
     headers: {

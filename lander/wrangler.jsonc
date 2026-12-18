@@ -2,6 +2,8 @@
   "name": "gloop",
   "main": "worker/index.ts",
   "compatibility_date": "2026-02-20",
+  // Keep variables set in the dashboard across deploys.
+  "keep_vars": true,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
