@@ -166,6 +166,8 @@ function Line({ ev }: { ev: LiveEvent }) {
     case 'remember':
     case 'forget':
       return <div className="text-[#8fb3ff] whitespace-pre-wrap">{stamp}{ev.type === 'remember' ? '+ memory: ' : '− memory: '}{ev.text}</div>;
+    case 'sup_sleep':
+      return <div className="text-[#555] whitespace-pre-wrap">{stamp}☾ {ev.text}</div>;
     case 'usage':
     case 'start':
     case 'complete':

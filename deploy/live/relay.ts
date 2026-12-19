@@ -35,6 +35,8 @@ let lastTools = "";
 
 interface Source {
   path: string;
+  /** Inode of the file last read: a new one means it was replaced. */
+  ino: number;
   offsetFile: string;
   offset: number;
   partial: string;
@@ -46,7 +48,7 @@ function source(path: string, offsetFile: string, parse: Source["parse"]): Sourc
   try {
     offset = Number(readFileSync(offsetFile, "utf8")) || 0;
   } catch { /* fresh start: from the top */ }
-  return { path, offsetFile, offset, partial: "", parse };
+  return { path, offsetFile, offset, ino: 0, partial: "", parse };
 }
 
 const sources: Source[] = [
@@ -72,7 +74,14 @@ let failures = 0;
 
 function readNew(src: Source): void {
   if (!existsSync(src.path)) return;
-  const size = statSync(src.path).size;
+  const st = statSync(src.path);
+  const size = st.size;
+  if (src.ino && st.ino !== src.ino) {
+    // A new file in its place (e.g. a fresh session log): read it all.
+    src.offset = 0;
+    src.partial = "";
+  }
+  src.ino = st.ino;
   if (size < src.offset) {
     // Truncated or replaced: skip to the end rather than replay it all.
     src.offset = size;

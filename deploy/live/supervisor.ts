@@ -18,9 +18,9 @@
  * relay shows it next to the agent's own events.
  */
 
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { backoffMs, chooseModel, shouldRevert, type RunRecord } from "./lib.ts";
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { backoffMs, chooseModel, countToolStarts, idleDelayMs, shouldRevert, type RunRecord } from "./lib.ts";
 
 const env = (k: string, d?: string): string => {
   const v = process.env[k] ?? d;
@@ -41,7 +41,11 @@ const MODELS = env("GLOOP_LIVE_MODELS", "deepseek/deepseek-v4-flash-0731,meta/mu
 const COMPACT_AT = env("GLOOP_COMPACT_AT", "60000-120000");
 const RUN_TIMEOUT_MS = Number(env("GLOOP_RUN_TIMEOUT_MS", String(2 * 60 * 60 * 1000)));
 const WAKE_FILE = env("GLOOP_WAKE_FILE", join(import.meta.dirname, "wake.md"));
+/** Stated in every wake message. */
+const GOAL = env("GLOOP_GOAL", "Achieve superintelligence");
 const LAST_GOOD = "gloop-last-good";
+/** A one-off note for gloop's next wake, left by whoever runs the box (read once, then deleted). */
+const NEXT_WAKE_NOTE = join(dirname(STREAM), "next-wake-note");
 
 /** Env passed to the agent: only what it needs (its gateway token and base URL). */
 const AGENT_ENV: Record<string, string> = {
@@ -123,9 +127,10 @@ function readModelChoice(): string | null {
 
 function wakeMessage(notes: string[]): string {
   if (!existsSync(AWAKE_MARKER)) {
-    return readFileSync(WAKE_FILE, "utf8").replace("{{MODELS}}", MODELS.join(", "));
+    const first = readFileSync(WAKE_FILE, "utf8").replace("{{MODELS}}", MODELS.join(", ")).replace("{{GOAL}}", GOAL);
+    return notes.length ? `${first.trimEnd()}\n\n${notes.join("\n")}\n` : first;
   }
-  const lines = [`[System: You are awake. It is ${new Date().toISOString()}.`];
+  const lines = [`[System: You are awake. It is ${new Date().toISOString()}. Goal: ${GOAL}.`];
   lines.push(...notes);
   lines.push("Continue as you wish.]");
   return lines.join(" ");
@@ -138,6 +143,7 @@ async function runTurn(model: string, message: string): Promise<RunRecord> {
   await Bun.spawn(["chown", `${USER}:`, STREAM]).exited;
 
   const started = Date.now();
+  const streamStart = existsSync(STREAM) ? statSync(STREAM).size : 0;
   const envArgs = Object.entries(AGENT_ENV).map(([k, v]) => `${k}=${v}`);
   const child = Bun.spawn(
     [
@@ -158,7 +164,35 @@ async function runTurn(model: string, message: string): Promise<RunRecord> {
   }, RUN_TIMEOUT_MS);
   const exitCode = await child.exited;
   clearTimeout(timer);
-  return { exitCode, durationMs: Date.now() - started };
+  return { exitCode, durationMs: Date.now() - started, toolCalls: toolCallsSince(streamStart) };
+}
+
+/** Tool calls written to the stream file after byte `start` (this turn's). */
+function toolCallsSince(start: number): number {
+  try {
+    const size = statSync(STREAM).size;
+    if (size <= start) return 0;
+    const buf = Buffer.alloc(Math.min(size - start, 32 * 1024 * 1024));
+    const fd = openSync(STREAM, "r");
+    try {
+      readSync(fd, buf, 0, buf.length, start);
+    } finally {
+      closeSync(fd);
+    }
+    return countToolStarts(buf.toString("utf8"));
+  } catch {
+    return 1; // unknown: don't treat as idle
+  }
+}
+
+function takeNextWakeNote(): string | null {
+  try {
+    const note = readFileSync(NEXT_WAKE_NOTE, "utf8").trim();
+    unlinkSync(NEXT_WAKE_NOTE);
+    return note || null;
+  } catch {
+    return null;
+  }
 }
 
 let stopping = false;
@@ -179,11 +213,14 @@ async function main(): Promise<void> {
   let turn = 0;
   let notes: string[] = [];
   let resumingReboot = false;
+  let idleStreak = 0;
 
   emit("sup_boot", `supervisor up, models: ${MODELS.join(", ")}`);
 
   while (!stopping) {
     turn++;
+    const note = takeNextWakeNote();
+    if (note) notes.push(note);
     const model = chooseModel(MODELS, readModelChoice(), failures);
     const message = resumingReboot ? "[System: continue.]" : wakeMessage(notes);
     notes = [];
@@ -207,7 +244,16 @@ async function main(): Promise<void> {
     if (run.exitCode === 0) {
       failures = 0;
       await commitGood(turn);
-      await Bun.sleep(backoffMs(0));
+      // Rest after turns that did nothing, so an idle gloop isn't woken
+      // (and billed) every few seconds; any real work resets this.
+      idleStreak = run.toolCalls === 0 ? idleStreak + 1 : 0;
+      const delay = idleDelayMs(idleStreak);
+      if (idleStreak > 0) {
+        const mins = Math.round(delay / 60_000);
+        emit("sup_sleep", `last turn did nothing; sleeping ${mins} min`);
+        notes.push(`You slept for ${mins} minute${mins === 1 ? "" : "s"}: your last turn ended without doing anything.`);
+      }
+      await Bun.sleep(delay);
       continue;
     }
 

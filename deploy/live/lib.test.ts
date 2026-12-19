@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { backoffMs, chooseModel, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
+import { backoffMs, chooseModel, countToolStarts, idleDelayMs, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
 
 describe("redact", () => {
   test("scrubs known secrets and key shapes", () => {
@@ -58,6 +58,26 @@ describe("shouldRevert", () => {
     expect(shouldRevert([fastFail, fastFail, { exitCode: 1, durationMs: 120_000 }], true)).toBe(false);
     expect(shouldRevert([fastFail, fastFail, { exitCode: 75, durationMs: 10 }], true)).toBe(false);
   });
+});
+
+test("idle delay grows to hourly and resets at zero", () => {
+  expect(idleDelayMs(0)).toBe(2000);
+  expect(idleDelayMs(1)).toBe(60_000);
+  expect(idleDelayMs(2)).toBe(300_000);
+  expect(idleDelayMs(3)).toBe(1_800_000);
+  expect(idleDelayMs(4)).toBe(3_600_000);
+  expect(idleDelayMs(99)).toBe(3_600_000);
+});
+
+test("countToolStarts", () => {
+  const chunk = [
+    JSON.stringify({ type: "assistant", content: "hi" }),
+    JSON.stringify({ type: "tool_start", name: "Bash" }),
+    JSON.stringify({ type: "tool_done", name: "Bash" }),
+    JSON.stringify({ type: "tool_start", name: "ReadFile" }),
+  ].join("\n");
+  expect(countToolStarts(chunk)).toBe(2);
+  expect(countToolStarts("")).toBe(0);
 });
 
 test("backoff grows and caps", () => {

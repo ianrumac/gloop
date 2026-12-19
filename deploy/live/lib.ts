@@ -110,6 +110,8 @@ export function splitLines(buffer: string): { lines: string[]; rest: string } {
 export interface RunRecord {
   exitCode: number;
   durationMs: number;
+  /** Tool calls the turn made (from the stream file); 0 = an idle turn. */
+  toolCalls?: number;
 }
 
 /**
@@ -127,6 +129,21 @@ export function shouldRevert(
   const fastMs = opts.fastMs ?? 60_000;
   if (!harnessChanged || history.length < threshold) return false;
   return history.slice(-threshold).every((r) => r.exitCode !== 0 && r.exitCode !== 75 && r.durationMs < fastMs);
+}
+
+/** Tool calls in a chunk of the stream file. */
+export function countToolStarts(text: string): number {
+  return text.split("\n").filter((l) => l.includes('"type":"tool_start"')).length;
+}
+
+/**
+ * Wait before the next wake after `idleStreak` turns in a row that did
+ * nothing (no tool calls): 1 min, 5 min, 30 min, then hourly.  A turn that
+ * does something resets the streak and the next wake comes right away.
+ */
+export function idleDelayMs(idleStreak: number): number {
+  const steps = [2_000, 60_000, 5 * 60_000, 30 * 60_000, 60 * 60_000];
+  return steps[Math.min(Math.max(idleStreak, 0), steps.length - 1)]!;
 }
 
 /** Backoff before the next run after consecutive failures. */
