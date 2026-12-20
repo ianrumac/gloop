@@ -8,6 +8,8 @@
  *   *    /llm/v1/*       OpenRouter gateway for the VM (Bearer GATEWAY_TOKEN):
  *                        holds the real key and only allows ALLOWED_MODELS,
  *                        so a key leaked on stream is worth very little.
+ *                        Rate-limited to RATE_PER_MINUTE completions across
+ *                        gloop and all its subagents (see RateLimiter).
  */
 
 import { DurableObject } from "cloudflare:workers";
@@ -16,16 +18,25 @@ import { redact, truncate, type StreamEvent } from "../../deploy/live/lib.ts";
 export interface Env {
   ASSETS: Fetcher;
   LIVE: DurableObjectNamespace<LiveStream>;
+  LIMIT: DurableObjectNamespace<RateLimiter>;
   OPENROUTER_API_KEY: string;
   GATEWAY_TOKEN: string;
   INGEST_TOKEN: string;
   ALLOWED_MODELS: string;
+  /** Completions per minute through the gateway, shared by every caller.  "0" = unlimited. */
+  RATE_PER_MINUTE?: string;
+  /** Upstream API root; defaults to OpenRouter (overridden only to test against a mock). */
+  UPSTREAM_URL?: string;
 }
 
 const BACKLOG = 300;
 const KEEP = 500_000;
 const PAGE_MAX = 1000;
 const OPENROUTER = "https://openrouter.ai/api/v1";
+/** Longest a call may wait for its slot; past this the gateway answers 429. */
+const MAX_WAIT_MS = 10 * 60_000;
+/** While a streamed call waits, an empty chunk this often keeps the client's idle timer from firing. */
+const KEEPALIVE_MS = 15_000;
 
 function bearer(req: Request): string {
   const h = req.headers.get("authorization") ?? "";
@@ -61,6 +72,7 @@ async function gateway(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname.slice("/llm/v1".length);
   const allowed = env.ALLOWED_MODELS.split(",").map((s) => s.trim()).filter(Boolean);
   let body: string | undefined;
+  let streamed = false;
 
   if (req.method === "POST") {
     if (path !== "/chat/completions") return json({ error: { message: "only chat completions are allowed" } }, 403);
@@ -71,6 +83,7 @@ async function gateway(req: Request, env: Env, url: URL): Promise<Response> {
     } catch {
       return json({ error: { message: "invalid JSON" } }, 400);
     }
+    streamed = payload.stream === true;
     const requested = [payload.model, ...(Array.isArray(payload.models) ? payload.models : [])];
     const bad = requested.find((m) => typeof m !== "string" || !allowed.includes(m));
     if (bad !== undefined) {
@@ -83,19 +96,96 @@ async function gateway(req: Request, env: Env, url: URL): Promise<Response> {
   if (!env.OPENROUTER_API_KEY) {
     return json({ error: { message: "gateway has no OPENROUTER_API_KEY: set it with `wrangler secret put OPENROUTER_API_KEY`" } }, 503);
   }
-  const upstream = await fetch(OPENROUTER + path + url.search, {
-    method: req.method,
-    headers: {
-      authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-      "content-type": "application/json",
-      "x-title": "gloop live",
-    },
-    body,
-  });
-  return new Response(upstream.body, {
-    status: upstream.status,
-    headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
-  });
+  const callUpstream = () =>
+    fetch((env.UPSTREAM_URL || OPENROUTER) + path + url.search, {
+      method: req.method,
+      headers: {
+        authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+        "content-type": "application/json",
+        "x-title": "gloop live",
+      },
+      body,
+    });
+  const passThrough = (upstream: Response) =>
+    new Response(upstream.body, {
+      status: upstream.status,
+      headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
+    });
+
+  // Only completions are rate-limited; model listings are free.
+  const perMinute = Number(env.RATE_PER_MINUTE ?? "2");
+  if (req.method !== "POST" || !(perMinute > 0)) return passThrough(await callUpstream());
+
+  const waitMs = await env.LIMIT.get(env.LIMIT.idFromName("gateway")).reserve(perMinute, MAX_WAIT_MS);
+  if (waitMs < 0) {
+    return new Response(JSON.stringify({ error: { message: `rate limit: queue is over ${MAX_WAIT_MS / 60_000} min long, try later` } }), {
+      status: 429,
+      headers: { "content-type": "application/json", "retry-after": "60" },
+    });
+  }
+  if (waitMs === 0) return passThrough(await callUpstream());
+  if (!streamed) {
+    await scheduler.wait(waitMs);
+    return passThrough(await callUpstream());
+  }
+
+  // A streamed call that must wait: answer at once and send empty chunks
+  // until its slot comes, so the client sees a live stream rather than an
+  // idle one, then relay the real stream.
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  const keepalive = () =>
+    enc.encode(
+      `data: ${JSON.stringify({
+        id: "gloop-gateway-wait",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "gateway",
+        choices: [{ index: 0, delta: {}, finish_reason: null }],
+      })}\n\n`,
+    );
+  const pump = (async () => {
+    try {
+      const until = Date.now() + waitMs;
+      await writer.write(keepalive());
+      while (Date.now() < until) {
+        await scheduler.wait(Math.min(KEEPALIVE_MS, until - Date.now()));
+        if (Date.now() < until) await writer.write(keepalive());
+      }
+      const upstream = await callUpstream();
+      if (!upstream.ok || !upstream.body) {
+        const text = await upstream.text();
+        await writer.write(enc.encode(`data: ${JSON.stringify({ error: { code: upstream.status, message: text.slice(0, 500) } })}\n\n`));
+        await writer.close();
+        return;
+      }
+      await writer.releaseLock();
+      await upstream.body.pipeTo(writable);
+    } catch {
+      try { await writer.abort(); } catch { /* the client went away */ }
+    }
+  })();
+  void pump; // runs on while the client reads the stream
+  return new Response(readable, { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+}
+
+/**
+ * Hands out completion slots evenly spaced in time (60s / perMinute apart),
+ * shared by every caller.  `reserve` returns how long the caller must wait
+ * for its slot, or -1 when the queue is already longer than `maxWaitMs`.
+ */
+export class RateLimiter extends DurableObject<Env> {
+  private nextFree = 0;
+
+  async reserve(perMinute: number, maxWaitMs: number): Promise<number> {
+    const now = Date.now();
+    const slot = Math.max(now, this.nextFree);
+    const wait = slot - now;
+    if (wait > maxWaitMs) return -1;
+    this.nextFree = slot + 60_000 / perMinute;
+    return wait;
+  }
 }
 
 interface StoredEvent extends StreamEvent {

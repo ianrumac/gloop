@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { backoffMs, chooseModel, countToolStarts, idleDelayMs, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
+import { backoffMs, chooseModel, countToolStarts, idleDelayMs, lastPromptTokens, shouldRotate, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
 
 describe("redact", () => {
   test("scrubs known secrets and key shapes", () => {
@@ -77,14 +77,32 @@ test("countToolStarts", () => {
     JSON.stringify({ type: "tool_start", name: "ReadFile" }),
   ].join("\n");
   expect(countToolStarts(chunk)).toBe(2);
+  const compactOnly = [
+    JSON.stringify({ type: "tool_start", name: "ManageContext", preview: "auto-compacting at ~247976 tokens" }),
+    JSON.stringify({ type: "assistant", content: "Rest state holds" }),
+  ].join("\n");
+  expect(countToolStarts(compactOnly)).toBe(0);
   expect(countToolStarts("")).toBe(0);
+});
+
+test("lastPromptTokens takes the latest call", () => {
+  const tail = ['{"type":"llm_response","usage":{"promptTokens":100}}', '{"type":"llm_response","usage":{"promptTokens":250}}'].join("\n");
+  expect(lastPromptTokens(tail)).toBe(250);
+  expect(lastPromptTokens("nothing")).toBeNull();
+});
+
+test("shouldRotate", () => {
+  const limits = { maxPromptTokens: 200_000, maxLogBytes: 200e6 };
+  expect(shouldRotate({ promptTokens: 150_000, logBytes: 1e6 }, limits)).toBeNull();
+  expect(shouldRotate({ promptTokens: 1_048_253, logBytes: 1e6 }, limits)).toBe("context");
+  expect(shouldRotate({ promptTokens: null, logBytes: 863e6 }, limits)).toBe("log");
 });
 
 test("backoff grows and caps", () => {
   expect(backoffMs(0)).toBe(2000);
   expect(backoffMs(1)).toBe(5000);
   expect(backoffMs(3)).toBe(20000);
-  expect(backoffMs(50)).toBe(300000);
+  expect(backoffMs(50)).toBe(1_800_000);
 });
 
 describe("chooseModel", () => {

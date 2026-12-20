@@ -155,6 +155,7 @@ function Line({ ev }: { ev: LiveEvent }) {
     case 'sup_timeout':
       return <div className="text-bauhaus-red whitespace-pre-wrap">{stamp}✖ {ev.text}</div>;
     case 'sup_revert':
+    case 'sup_rotate':
     case 'sup_reboot':
     case 'reboot':
     case 'sup_commit':

@@ -132,8 +132,41 @@ export function shouldRevert(
 }
 
 /** Tool calls in a chunk of the stream file. */
+/**
+ * Tool calls in a chunk of the stream file that count as doing something.
+ * ManageContext is left out: automatic compaction logs itself as one at the
+ * start of every turn, so counting it made idle turns look busy.
+ */
 export function countToolStarts(text: string): number {
-  return text.split("\n").filter((l) => l.includes('"type":"tool_start"')).length;
+  let n = 0;
+  for (const l of text.split("\n")) {
+    if (!l.includes('"type":"tool_start"')) continue;
+    try {
+      if ((JSON.parse(l) as { name?: unknown }).name === "ManageContext") continue;
+    } catch { /* count it */ }
+    n++;
+  }
+  return n;
+}
+
+/** The prompt size of the last model call found in a tail of the session log. */
+export function lastPromptTokens(tail: string): number | null {
+  const all = [...tail.matchAll(/"promptTokens":(\d+)/g)];
+  return all.length ? Number(all[all.length - 1]![1]) : null;
+}
+
+/**
+ * Should the session log be set aside for a fresh one?  When the context
+ * has grown past what compaction can bring back, or the log is so big that
+ * loading it risks running the box out of memory.
+ */
+export function shouldRotate(
+  state: { promptTokens: number | null; logBytes: number },
+  limits: { maxPromptTokens: number; maxLogBytes: number },
+): "context" | "log" | null {
+  if (state.promptTokens !== null && state.promptTokens > limits.maxPromptTokens) return "context";
+  if (state.logBytes > limits.maxLogBytes) return "log";
+  return null;
 }
 
 /**
@@ -149,7 +182,7 @@ export function idleDelayMs(idleStreak: number): number {
 /** Backoff before the next run after consecutive failures. */
 export function backoffMs(consecutiveFailures: number): number {
   if (consecutiveFailures <= 0) return 2_000;
-  return Math.min(5 * 60_000, 5_000 * 2 ** (consecutiveFailures - 1));
+  return Math.min(30 * 60_000, 5_000 * 2 ** (consecutiveFailures - 1));
 }
 
 /**

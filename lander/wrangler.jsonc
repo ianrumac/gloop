@@ -11,11 +11,19 @@
     "run_worker_first": ["/live/*", "/llm/*"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "LIVE", "class_name": "LiveStream" }]
+    "bindings": [
+      { "name": "LIVE", "class_name": "LiveStream" },
+      { "name": "LIMIT", "class_name": "RateLimiter" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveStream"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["LiveStream"] },
+    { "tag": "v2", "new_sqlite_classes": ["RateLimiter"] }
+  ],
   "vars": {
-    "ALLOWED_MODELS": "deepseek/deepseek-v4-flash-0731,meta/muse-ember"
+    "ALLOWED_MODELS": "deepseek/deepseek-v4-flash-0731,meta/muse-ember",
+    // Completions per minute, shared by gloop and all its subagents.
+    "RATE_PER_MINUTE": "2"
   }
   // Secrets (wrangler secret put): OPENROUTER_API_KEY, GATEWAY_TOKEN, INGEST_TOKEN
 }

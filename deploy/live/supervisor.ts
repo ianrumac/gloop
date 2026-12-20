@@ -18,9 +18,9 @@
  * relay shows it next to the agent's own events.
  */
 
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { backoffMs, chooseModel, countToolStarts, idleDelayMs, shouldRevert, type RunRecord } from "./lib.ts";
+import { backoffMs, chooseModel, countToolStarts, idleDelayMs, lastPromptTokens, shouldRevert, shouldRotate, type RunRecord } from "./lib.ts";
 
 const env = (k: string, d?: string): string => {
   const v = process.env[k] ?? d;
@@ -41,6 +41,11 @@ const MODELS = env("GLOOP_LIVE_MODELS", "deepseek/deepseek-v4-flash-0731,meta/mu
 const COMPACT_AT = env("GLOOP_COMPACT_AT", "60000-120000");
 const RUN_TIMEOUT_MS = Number(env("GLOOP_RUN_TIMEOUT_MS", String(2 * 60 * 60 * 1000)));
 const WAKE_FILE = env("GLOOP_WAKE_FILE", join(import.meta.dirname, "wake.md"));
+/** Past these, the session log is set aside and gloop starts a fresh session. */
+const MAX_PROMPT_TOKENS = Number(env("GLOOP_MAX_PROMPT_TOKENS", "200000"));
+const MAX_LOG_BYTES = Number(env("GLOOP_MAX_LOG_MB", "200")) * 1e6;
+/** Set-aside session logs kept next to the live one (newest first). */
+const KEEP_OLD_LOGS = Number(env("GLOOP_KEEP_OLD_LOGS", "3"));
 /** Stated in every wake message. */
 const GOAL = env("GLOOP_GOAL", "Achieve superintelligence");
 const LAST_GOOD = "gloop-last-good";
@@ -185,6 +190,45 @@ function toolCallsSince(start: number): number {
   }
 }
 
+function readTail(path: string, bytes: number): string {
+  const size = statSync(path).size;
+  const len = Math.min(size, bytes);
+  const buf = Buffer.alloc(len);
+  const fd = openSync(path, "r");
+  try {
+    readSync(fd, buf, 0, len, size - len);
+  } finally {
+    closeSync(fd);
+  }
+  return buf.toString("utf8");
+}
+
+/**
+ * Before a wake: if the context has outgrown compaction or the log has
+ * grown big enough to risk the box's memory, set the log aside so gloop
+ * starts a fresh session.  Returns a note for gloop, or null.
+ */
+async function rotateIfNeeded(): Promise<string | null> {
+  if (!existsSync(LIFE_LOG)) return null;
+  const logBytes = statSync(LIFE_LOG).size;
+  const promptTokens = lastPromptTokens(readTail(LIFE_LOG, 4 * 1024 * 1024));
+  const why = shouldRotate({ promptTokens, logBytes }, { maxPromptTokens: MAX_PROMPT_TOKENS, maxLogBytes: MAX_LOG_BYTES });
+  if (!why) return null;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const kept = join(dirname(LIFE_LOG), `life-${stamp}.jsonl`);
+  await asAgent(["mv", LIFE_LOG, kept]);
+  await asAgent(["rm", "-rf", `${LIFE_LOG}.lock`]);
+  // Keep only the newest few set-aside logs.
+  const old = readdirSync(dirname(LIFE_LOG)).filter((n) => /^life-.+\.jsonl$/.test(n)).sort().reverse();
+  for (const name of old.slice(KEEP_OLD_LOGS)) await asAgent(["rm", "-f", join(dirname(LIFE_LOG), name)]);
+  const rel = `.gloop/sessions/life-${stamp}.jsonl`;
+  const cause = why === "context"
+    ? `your context had reached ${promptTokens} tokens, past the ${MAX_PROMPT_TOKENS} limit, and compaction was not bringing it back down`
+    : `your session log had grown to ${Math.round(logBytes / 1e6)} MB, past the ${Math.round(MAX_LOG_BYTES / 1e6)} MB limit`;
+  emit("sup_rotate", `fresh session: ${cause}`);
+  return `The supervisor started you a fresh session: ${cause}. Your previous session log is saved at ${rel}; your files and harness are untouched.`;
+}
+
 function takeNextWakeNote(): string | null {
   try {
     const note = readFileSync(NEXT_WAKE_NOTE, "utf8").trim();
@@ -219,6 +263,10 @@ async function main(): Promise<void> {
 
   while (!stopping) {
     turn++;
+    if (!resumingReboot) {
+      const rotated = await rotateIfNeeded();
+      if (rotated) notes.push(rotated);
+    }
     const note = takeNextWakeNote();
     if (note) notes.push(note);
     const model = chooseModel(MODELS, readModelChoice(), failures);
