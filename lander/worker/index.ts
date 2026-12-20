@@ -176,14 +176,16 @@ async function gateway(req: Request, env: Env, url: URL): Promise<Response> {
  * for its slot, or -1 when the queue is already longer than `maxWaitMs`.
  */
 export class RateLimiter extends DurableObject<Env> {
-  private nextFree = 0;
-
+  // Kept in storage, not just memory: an idle object is evicted, and an
+  // in-memory slot was forgotten after ~30 quiet seconds, letting every
+  // other call through at once.
   async reserve(perMinute: number, maxWaitMs: number): Promise<number> {
     const now = Date.now();
-    const slot = Math.max(now, this.nextFree);
+    const nextFree = (await this.ctx.storage.get<number>("nextFree")) ?? 0;
+    const slot = Math.max(now, nextFree);
     const wait = slot - now;
     if (wait > maxWaitMs) return -1;
-    this.nextFree = slot + 60_000 / perMinute;
+    await this.ctx.storage.put("nextFree", slot + 60_000 / perMinute);
     return wait;
   }
 }
