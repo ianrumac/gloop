@@ -20,7 +20,7 @@
 
 import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { backoffMs, chooseModel, countToolStarts, idleDelayMs, lastPromptTokens, shouldRevert, shouldRotate, type RunRecord } from "./lib.ts";
+import { backoffMs, chooseModel, countToolStarts, hitCallLimit, idleDelayMs, lastPromptTokens, shouldRevert, shouldRotate, type RunRecord } from "./lib.ts";
 
 const env = (k: string, d?: string): string => {
   const v = process.env[k] ?? d;
@@ -141,7 +141,7 @@ function wakeMessage(notes: string[]): string {
   return lines.join(" ");
 }
 
-async function runTurn(model: string, message: string): Promise<RunRecord> {
+async function runTurn(model: string, message: string): Promise<RunRecord & { callLimit: boolean }> {
   // Guard: never let two agents share the life log.
   await Bun.spawn(["pkill", "-u", USER, "-f", ".gloop/src/src/core/headless.ts"]).exited;
   // The agent appends to the stream too, so it must own the file.
@@ -169,14 +169,20 @@ async function runTurn(model: string, message: string): Promise<RunRecord> {
   }, RUN_TIMEOUT_MS);
   const exitCode = await child.exited;
   clearTimeout(timer);
-  return { exitCode, durationMs: Date.now() - started, toolCalls: toolCallsSince(streamStart) };
+  const out = streamSince(streamStart);
+  return {
+    exitCode,
+    durationMs: Date.now() - started,
+    toolCalls: out === null ? 1 : countToolStarts(out), // unknown: don't treat as idle
+    callLimit: out !== null && exitCode !== 0 && hitCallLimit(out),
+  };
 }
 
-/** Tool calls written to the stream file after byte `start` (this turn's). */
-function toolCallsSince(start: number): number {
+/** What the turn wrote to the stream file after byte `start`, or null if unreadable. */
+function streamSince(start: number): string | null {
   try {
     const size = statSync(STREAM).size;
-    if (size <= start) return 0;
+    if (size <= start) return "";
     const buf = Buffer.alloc(Math.min(size - start, 32 * 1024 * 1024));
     const fd = openSync(STREAM, "r");
     try {
@@ -184,9 +190,9 @@ function toolCallsSince(start: number): number {
     } finally {
       closeSync(fd);
     }
-    return countToolStarts(buf.toString("utf8"));
+    return buf.toString("utf8");
   } catch {
-    return 1; // unknown: don't treat as idle
+    return null;
   }
 }
 
@@ -276,6 +282,20 @@ async function main(): Promise<void> {
 
     const run = await runTurn(model, message);
     if (stopping) break;
+
+    // A turn cut off by gloop's per-turn model-call limit is a normal end
+    // (the gateway's rate limit already bounds cost), not a crash: no
+    // backoff, no rollback, and gloop is woken straight away to carry on.
+    // The harness is not tagged good here; it may be mid-edit.
+    if (run.callLimit) {
+      history.push({ ...run, exitCode: 0 });
+      if (history.length > 20) history.shift();
+      failures = 0;
+      emit("sup_limit", "turn reached the per-turn call limit; waking again");
+      notes.push("Your last turn was cut off at the per-turn model-call limit. Carry on where you left off.");
+      await Bun.sleep(backoffMs(0));
+      continue;
+    }
     history.push(run);
     if (history.length > 20) history.shift();
 

@@ -149,6 +149,11 @@ export function countToolStarts(text: string): number {
   return n;
 }
 
+/** Did this turn's stream output end on gloop's per-turn model-call limit (MaxIterationsError)? */
+export function hitCallLimit(text: string): boolean {
+  return /exceeded \d+ LLM calls in a single turn/.test(text);
+}
+
 /** The prompt size of the last model call found in a tail of the session log. */
 export function lastPromptTokens(tail: string): number | null {
   const all = [...tail.matchAll(/"promptTokens":(\d+)/g)];

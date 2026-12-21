@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { backoffMs, chooseModel, countToolStarts, idleDelayMs, lastPromptTokens, shouldRotate, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
+import { backoffMs, chooseModel, countToolStarts, hitCallLimit, idleDelayMs, lastPromptTokens, shouldRotate, fromSessionEvent, keepFromStreamFile, redact, shouldRevert, splitLines, toStreamEvent, truncate } from "./lib.ts";
 
 describe("redact", () => {
   test("scrubs known secrets and key shapes", () => {
@@ -83,6 +83,11 @@ test("countToolStarts", () => {
   ].join("\n");
   expect(countToolStarts(compactOnly)).toBe(0);
   expect(countToolStarts("")).toBe(0);
+});
+
+test("hitCallLimit spots the per-turn limit and nothing else", () => {
+  expect(hitCallLimit(JSON.stringify({ type: "error", message: "Agent loop exceeded 100 LLM calls in a single turn — aborting to prevent a runaway loop" }))).toBe(true);
+  expect(hitCallLimit(JSON.stringify({ type: "error", message: "No API key in the Authorization header" }))).toBe(false);
 });
 
 test("lastPromptTokens takes the latest call", () => {
